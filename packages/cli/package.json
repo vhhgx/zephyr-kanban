@@ -1,0 +1,34 @@
+{
+  "name": "zephyr-kanban",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first AI development workflow board",
+  "type": "module",
+  "bin": {
+    "zephyr-kanban": "./dist/bin.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "tsdown && node scripts/stage-web.mjs",
+    "dev": "tsx src/bin.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastify/static": "^10.1.3",
+    "better-sqlite3": "^13.0.3",
+    "commander": "^15.0.0",
+    "fastify": "^5.12.3"
+  },
+  "devDependencies": {
+    "@zephyr-kanban/core": "workspace:*",
+    "tsdown": "^0.23.0",
+    "tsx": "^4.23.13",
+    "typescript": "6.0.3"
+  }
+}

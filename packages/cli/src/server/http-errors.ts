@@ -1,0 +1,27 @@
+import { DomainError } from '@zephyr-kanban/core'
+import type { FastifyInstance } from 'fastify'
+
+const STATUS_BY_CODE = {
+  validation: 400,
+  invalid_transition: 409,
+  conflict: 409,
+  not_found: 404,
+} as const
+
+export function installErrorHandler(server: FastifyInstance): void {
+  server.setErrorHandler((error, _request, reply) => {
+    if (error instanceof DomainError) {
+      return reply.status(STATUS_BY_CODE[error.code]).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details === undefined ? {} : { details: error.details }),
+        },
+      })
+    }
+    server.log.error(error)
+    return reply.status(500).send({
+      error: { code: 'internal_error', message: 'The request could not be completed' },
+    })
+  })
+}
