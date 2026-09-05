@@ -7,11 +7,11 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "pnpm --filter @zephyr-kanban/core build && pnpm --filter @zephyr-kanban/web build && pnpm --filter zephyr-kanban build",
+    "build": "pnpm --filter @zephyr-kanban/core build && pnpm --filter @zephyr-kanban/web build && pnpm --filter zephyr-kanban build && pnpm --filter @zephyr-kanban/harness-plugin build && pnpm --filter @zephyr-kanban/mobile build",
     "dev": "pnpm --filter zephyr-kanban dev -- web",
     "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "check": "pnpm typecheck && pnpm test && pnpm build"
+    "check": "pnpm typecheck && pnpm test && pnpm --filter @zephyr-kanban/core test:coverage && pnpm build"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
@@ -21,7 +21,9 @@
   },
   "pnpm": {
     "onlyBuiltDependencies": [
-      "better-sqlite3"
+      "argon2",
+      "better-sqlite3",
+      "node-pty"
     ]
   }
 }

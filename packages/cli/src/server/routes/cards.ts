@@ -47,6 +47,16 @@ function isColumnKey(value: string): value is ColumnKey {
 }
 
 export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): void {
+  server.get<{ Params: CardParams }>('/api/v1/cards/:id', async request => {
+    const card = core.repository.getCard(request.params.id)
+    if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.id })
+    return {
+      card,
+      comments: core.comments.list(card.id),
+      executions: core.workflow.executions(card.id),
+    }
+  })
+
   server.post<{ Body: CreateCardBody }>('/api/v1/cards', async (request, reply) => {
     const projectId = requiredString(request.body?.projectId, 'projectId')
     const type = requiredString(request.body?.type, 'type')
@@ -88,11 +98,37 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
       if (rawActor !== undefined && (typeof rawActor !== 'string' || !actors.includes(rawActor as TransitionActor))) {
         throw new DomainError('validation', 'Transition actor is invalid', { triggeredBy: rawActor })
       }
-      return core.cards.move(request.params.id, {
+      return await core.workflow.move(request.params.id, {
         toColumnKey,
         requestId,
         ...(typeof rawActor === 'string' ? { triggeredBy: rawActor as TransitionActor } : {}),
       })
     },
   )
+
+  server.post<{ Params: CardParams; Body: { body?: unknown } }>('/api/v1/cards/:id/comments', async (request, reply) => {
+    const body = requiredString(request.body?.body, 'body')
+    return reply.status(201).send({ comment: core.comments.add(request.params.id, body) })
+  })
+
+  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/approve', async request => (
+    core.workflow.approve(request.params.id, requiredString(request.body?.requestId, 'requestId'))
+  ))
+
+  server.post<{ Params: CardParams; Body: { requestId?: unknown; feedback?: unknown } }>('/api/v1/cards/:id/reject', async request => (
+    core.workflow.reject(
+      request.params.id,
+      requiredString(request.body?.requestId, 'requestId'),
+      requiredString(request.body?.feedback, 'feedback'),
+    )
+  ))
+
+  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/continue', async request => ({
+    trigger: core.workflow.continue(request.params.id, requiredString(request.body?.requestId, 'requestId')),
+  }))
+
+  server.post<{ Params: CardParams }>('/api/v1/cards/:id/stop', async request => {
+    await core.workflow.stop(request.params.id)
+    return { ok: true }
+  })
 }

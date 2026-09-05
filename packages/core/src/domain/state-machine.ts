@@ -5,7 +5,7 @@ import { DomainError, invariant } from './errors.js'
 const ALLOWED_TRANSITIONS: Readonly<Record<ColumnKey, readonly ColumnKey[]>> = {
   project: [],
   backlog: ['review', 'ready'],
-  review: ['backlog', 'ready'],
+  review: ['backlog', 'ready', 'done'],
   ready: ['backlog', 'dev'],
   dev: ['ready', 'test'],
   test: ['ready', 'dev', 'release'],

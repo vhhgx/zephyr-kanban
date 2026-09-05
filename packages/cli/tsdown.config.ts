@@ -9,5 +9,6 @@ export default defineConfig({
   platform: 'node',
   deps: {
     alwaysBundle: ['@zephyr-kanban/core'],
+    neverBundle: ['argon2'],
   },
 })

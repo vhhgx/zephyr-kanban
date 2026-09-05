@@ -74,4 +74,26 @@ describe('CardService', () => {
     expect(transitionCount.count).toBe(0)
     core.close()
   })
+
+  it('assigns workflow-specific default columns', () => {
+    const project = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const requirement = core.cards.create({ projectId: project.id, type: 'requirement', title: 'Discuss export' })
+    const acceptance = core.cards.create({ projectId: project.id, type: 'acceptance', title: 'Verify export' })
+
+    expect(requirement.columnKey).toBe('backlog')
+    expect(acceptance.columnKey).toBe('test')
+    core.close()
+  })
+
+  it('rejects missing projects and empty transition request ids', () => {
+    expect(() => core.cards.create({ projectId: 'missing', type: 'task', title: 'Orphan task' }))
+      .toThrowError(DomainError)
+    const project = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Build the API' })
+    expect(() => core.cards.move(card.id, { toColumnKey: 'dev', requestId: '   ' }))
+      .toThrowError(DomainError)
+    expect(() => core.cards.move('missing', { toColumnKey: 'dev', requestId: 'missing-card' }))
+      .toThrowError(DomainError)
+    core.close()
+  })
 })

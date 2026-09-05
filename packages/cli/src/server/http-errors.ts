@@ -5,7 +5,10 @@ const STATUS_BY_CODE = {
   validation: 400,
   invalid_transition: 409,
   conflict: 409,
+  forbidden: 403,
   not_found: 404,
+  unauthorized: 401,
+  unavailable: 503,
 } as const
 
 export function installErrorHandler(server: FastifyInstance): void {

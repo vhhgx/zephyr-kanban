@@ -7,10 +7,16 @@ export interface SetupOptions {
   readonly database?: string
 }
 
-export function setup(options: SetupOptions = {}): string {
+export interface SetupResult {
+  readonly database: string
+  readonly setupToken: string | null
+}
+
+export function setup(options: SetupOptions = {}): SetupResult {
   const filename = options.database ?? databasePath()
   mkdirSync(dirname(filename), { recursive: true })
   const core = createKanbanCore(filename)
+  const setupToken = core.auth.isConfigured() ? null : core.auth.createSetupToken().token
   core.close()
-  return filename
+  return { database: filename, setupToken }
 }

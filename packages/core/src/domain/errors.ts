@@ -1,7 +1,10 @@
 export type DomainErrorCode =
   | 'conflict'
+  | 'forbidden'
   | 'invalid_transition'
   | 'not_found'
+  | 'unauthorized'
+  | 'unavailable'
   | 'validation'
 
 export class DomainError extends Error {

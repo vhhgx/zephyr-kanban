@@ -1,0 +1,67 @@
+body[data-zephyr-kanban-plugin] [data-zephyr-kanban-plugin] {
+  box-sizing: border-box;
+  color: var(--dsw-alias-label-primary);
+}
+
+body[data-zephyr-kanban-plugin] .zk-entry {
+  width: 100%;
+  padding: 4px 6px;
+}
+
+body[data-zephyr-kanban-plugin] .zk-trigger {
+  background: var(--dsw-specific-sidebar-fill);
+  width: 100%;
+  min-height: 38px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  border: 1px solid #0000;
+  border-radius: 6px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  display: flex;
+}
+
+body[data-zephyr-kanban-plugin] .zk-trigger.zk-active {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-brand-primary);
+}
+
+body[data-zephyr-kanban-plugin] .zk-overlay {
+  z-index: 100;
+  background: var(--dsw-alias-bg-base);
+  grid-template-rows: 48px minmax(0, 1fr);
+  display: grid;
+  position: fixed;
+  inset: 0;
+}
+
+body[data-zephyr-kanban-plugin] .zk-overlay > header {
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 14px;
+  display: flex;
+}
+
+body[data-zephyr-kanban-plugin] .zk-overlay button {
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-specific-input-major);
+  width: 34px;
+  height: 34px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  border-radius: 5px;
+  place-items: center;
+  padding: 0;
+  display: grid;
+}
+
+body[data-zephyr-kanban-plugin] .zk-overlay iframe {
+  background: var(--dsw-alias-bg-overlay);
+  border: 0;
+  width: 100%;
+  height: 100%;
+}

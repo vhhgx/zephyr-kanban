@@ -30,6 +30,15 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
       throw new DomainError('validation', 'Project path must be an existing directory', { path: projectPath })
     }
     const project = core.projects.create({ name, path: projectPath })
+    core.knowledge.initialize(project.id)
+    core.workflow.reviewProject(project.id)
     return reply.status(201).send({ project })
   })
+
+  server.post<{ Params: ProjectParams; Body: { requestId?: unknown } }>('/api/v1/projects/:id/review', async request => ({
+    trigger: core.workflow.reviewProject(
+      request.params.id,
+      typeof request.body?.requestId === 'string' ? request.body.requestId : undefined,
+    ),
+  }))
 }
