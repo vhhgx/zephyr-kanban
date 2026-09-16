@@ -1,59 +1,242 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { draggable } from '@atlaskit/pragmatic-drag-and-drop/element/adapter'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter'
+import { combine } from '@atlaskit/pragmatic-drag-and-drop/utils/combine'
 import {
   Bug,
+  Bot,
   CheckCheck,
   CircleDot,
   FileText,
   FolderKanban,
+  Maximize2,
   MessageSquareText,
+  Archive,
+  Pause,
+  Play,
+  RefreshCw,
+  ScanSearch,
+  Sparkles,
+  StickyNote,
+  TerminalSquare,
 } from '@lucide/vue'
-import type { Card, ColumnKey } from '@zephyr-kanban/core'
+import type { Card, CardActivity, ColumnKey, ProjectStatus } from '@zephyr-kanban/core'
+import { cardCode } from '../../card-code.ts'
 
 const props = defineProps<{
   card: Card
   pending: boolean
   moveTargets: readonly { key: ColumnKey; name: string }[]
+  projectName: string
+  projectPath?: string
+  activeProjectId?: string | null
+  projectStatus?: ProjectStatus | undefined
+  activity?: CardActivity | undefined
 }>()
 
-const emit = defineEmits<{ open: [card: Card]; move: [cardId: string, target: ColumnKey] }>()
+const emit = defineEmits<{
+  open: [card: Card, anchor: HTMLElement, forceOverview?: boolean]
+  openSession: [card: Card]
+  move: [cardId: string, target: ColumnKey, beforeCardId?: string]
+  openTool: [kind: 'terminal' | 'agent', projectId: string]
+  archive: [cardId: string]
+  projectAction: [action: 'review' | 'toggle-status' | 'archive' | 'set-active', projectId: string]
+}>()
 
 const root = ref<HTMLElement | null>(null)
+const menu = ref<HTMLElement | null>(null)
 const dragging = ref(false)
+const contextMenu = ref<{ x: number; y: number } | null>(null)
 let cleanup: (() => void) | undefined
+let mediaQuery: MediaQueryList | undefined
+
+function listenToViewportChanges(): void {
+  const query = mediaQuery as (MediaQueryList & {
+    addListener?: (listener: (event: MediaQueryListEvent) => void) => void
+  }) | undefined
+  if (query === undefined) return
+  if (typeof query.addEventListener === 'function') query.addEventListener('change', handleViewportChange)
+  else query.addListener?.(handleViewportChange)
+}
+
+function stopListeningToViewportChanges(): void {
+  const query = mediaQuery as (MediaQueryList & {
+    removeListener?: (listener: (event: MediaQueryListEvent) => void) => void
+  }) | undefined
+  if (query === undefined) return
+  if (typeof query.removeEventListener === 'function') query.removeEventListener('change', handleViewportChange)
+  else query.removeListener?.(handleViewportChange)
+}
+
+function closeContextMenu(): void {
+  contextMenu.value = null
+}
+
+function openContextMenuAt(x: number, y: number): void {
+  contextMenu.value = { x, y }
+  void nextTick(() => {
+    const rect = menu.value?.getBoundingClientRect()
+    if (rect === undefined || contextMenu.value === null) return
+    contextMenu.value = {
+      x: Math.max(8, Math.min(contextMenu.value.x, window.innerWidth - rect.width - 8)),
+      y: Math.max(8, Math.min(contextMenu.value.y, window.innerHeight - rect.height - 8)),
+    }
+  })
+}
+
+function openContextMenu(event: MouseEvent): void {
+  event.preventDefault()
+  // 系统长按也会触发 contextmenu（Android）；标记以避免随后的 click 误打开详情。
+  longPressFired = true
+  cancelLongPress()
+  openContextMenuAt(event.clientX, event.clientY)
+}
+
+// 移动端长按卡片唤出菜单；短按仍是打开详情，长按后的 click 会被吞掉。
+let longPressTimer: ReturnType<typeof setTimeout> | undefined
+let longPressFired = false
+let pressStart: { x: number; y: number } | null = null
+
+function cancelLongPress(): void {
+  if (longPressTimer !== undefined) clearTimeout(longPressTimer)
+  longPressTimer = undefined
+  pressStart = null
+}
+
+function handlePointerDown(event: PointerEvent): void {
+  if (event.button === 2) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  if (event.pointerType !== 'touch') return
+  pressStart = { x: event.clientX, y: event.clientY }
+  longPressFired = false
+  const { x, y } = pressStart
+  longPressTimer = setTimeout(() => {
+    longPressFired = true
+    openContextMenuAt(x, y)
+  }, 500)
+}
+
+function handlePressMove(event: PointerEvent): void {
+  if (pressStart === null) return
+  if (Math.abs(event.clientX - pressStart.x) > 10 || Math.abs(event.clientY - pressStart.y) > 10) cancelLongPress()
+}
+
+function openFromTap(): void {
+  if (longPressFired) {
+    longPressFired = false
+    return
+  }
+  if (root.value === null) return
+  // 需求池卡片点击直达该卡会话的 Agent GUI；其余卡片与长按菜单「打开卡片详情」仍开详情浮窗。
+  if (props.card.type === 'requirement' && props.card.columnKey === 'backlog') emit('openSession', props.card)
+  else emit('open', props.card, root.value, false)
+}
+
+function teardownDragAndDrop(): void {
+  cleanup?.()
+  cleanup = undefined
+}
+
+function setupDragAndDrop(): void {
+  teardownDragAndDrop()
+  if (root.value === null || props.card.type === 'project' || mediaQuery?.matches === true) return
+  cleanup = combine(
+    draggable({
+      element: root.value,
+      getInitialData: () => ({
+        kind: 'zephyr-card',
+        cardId: props.card.id,
+        sourceColumnKey: props.card.columnKey,
+      }),
+      onDragStart: () => { dragging.value = true },
+      onDrop: () => { dragging.value = false },
+    }),
+    dropTargetForElements({
+      element: root.value,
+      getData: () => ({ kind: 'zephyr-card-target', cardId: props.card.id, columnKey: props.card.columnKey }),
+      canDrop: ({ source }) => source.data.kind === 'zephyr-card'
+        && typeof source.data.cardId === 'string'
+        && source.data.cardId !== props.card.id
+        && (source.data.sourceColumnKey === props.card.columnKey
+          || props.moveTargets.some(target => target.key === props.card.columnKey)),
+      onDrop: ({ source }) => {
+        if (typeof source.data.cardId === 'string') emit('move', source.data.cardId, props.card.columnKey, props.card.id)
+      },
+    }),
+  )
+}
+
+function handleViewportChange(): void {
+  setupDragAndDrop()
+}
+
+function openFromMenu(): void {
+  // 菜单「打开卡片详情」= 概览浮窗,单项目模式下也不被「点击即切换」劫持。
+  if (root.value !== null) emit('open', props.card, root.value, true)
+  closeContextMenu()
+}
+
+function moveFromMenu(target: ColumnKey): void {
+  emit('move', props.card.id, target)
+  closeContextMenu()
+}
+
+function archiveFromMenu(): void {
+  emit('archive', props.card.id)
+  closeContextMenu()
+}
+
+function launchProjectAction(action: 'review' | 'toggle-status' | 'archive' | 'set-active'): void {
+  emit('projectAction', action, props.card.projectId)
+  closeContextMenu()
+}
+
+function launch(kind: 'terminal' | 'agent'): void {
+  emit('openTool', kind, props.card.projectId)
+  closeContextMenu()
+}
 
 const typeLabel = computed(() => ({
   project: '项目',
   requirement: '需求',
+  feature: '功能',
   bug: '缺陷',
   task: '任务',
   acceptance: '验收',
+  memo: '备忘',
 })[props.card.type])
 
 const icon = computed(() => ({
   project: FolderKanban,
   requirement: FileText,
+  feature: Sparkles,
   bug: Bug,
   task: CircleDot,
   acceptance: CheckCheck,
+  memo: StickyNote,
 })[props.card.type])
 
 onMounted(() => {
-  if (root.value === null || props.card.type === 'project' || window.matchMedia('(max-width: 620px)').matches) return
-  cleanup = draggable({
-    element: root.value,
-    getInitialData: () => ({
-      kind: 'zephyr-card',
-      cardId: props.card.id,
-      sourceColumnKey: props.card.columnKey,
-    }),
-    onDragStart: () => { dragging.value = true },
-    onDrop: () => { dragging.value = false },
-  })
+  document.addEventListener('pointerdown', closeContextMenu)
+  window.addEventListener('scroll', closeContextMenu, true)
+  window.addEventListener('resize', closeContextMenu)
+  mediaQuery = window.matchMedia('(max-width: 620px)')
+  listenToViewportChanges()
+  setupDragAndDrop()
 })
 
-onBeforeUnmount(() => cleanup?.())
+onBeforeUnmount(() => {
+  cancelLongPress()
+  teardownDragAndDrop()
+  stopListeningToViewportChanges()
+  mediaQuery = undefined
+  document.removeEventListener('pointerdown', closeContextMenu)
+  window.removeEventListener('scroll', closeContextMenu, true)
+  window.removeEventListener('resize', closeContextMenu)
+})
 </script>
 
 <template>
@@ -62,16 +245,39 @@ onBeforeUnmount(() => cleanup?.())
     class="board-card"
     :class="{ 'is-dragging': dragging, 'is-pending': pending }"
     :data-type="card.type"
+    :data-project-status="card.type === 'project' ? projectStatus : undefined"
+    @pointerdown="handlePointerDown"
+    @pointermove="handlePressMove"
+    @pointerup="cancelLongPress"
+    @pointercancel="cancelLongPress"
+    @contextmenu="openContextMenu"
   >
-    <button class="card-open" type="button" @click="emit('open', card)">
+    <button class="card-open" type="button" @click="openFromTap">
       <header class="card-meta">
         <span class="type-chip">
           <component :is="icon" :size="13" aria-hidden="true" />
           {{ typeLabel }}
         </span>
-        <span class="card-id">{{ card.id.slice(0, 6).toUpperCase() }}</span>
+        <span v-if="card.type === 'project' && card.projectId === activeProjectId" class="active-project-badge"><CircleDot :size="11" /> 操作中</span>
+        <span v-if="activity?.running" class="activity-chip activity-running" title="Agent 正在执行"><RefreshCw :size="11" class="spin" aria-hidden="true" /> 执行中</span>
+        <span v-else-if="activity?.queued" class="activity-chip activity-queued" title="队列等待中">排队</span>
+        <span v-if="activity !== undefined && activity.failed && !activity.running && !activity.queued" class="activity-chip activity-failed" title="最近一次执行失败，可在卡片详情中查看原因并重试">失败</span>
+        <span class="card-id">{{ cardCode(card) }}</span>
       </header>
-      <h3>{{ card.title }}</h3>
+      <h3>{{ card.type === 'project' ? projectName : card.title }}</h3>
+      <p v-if="card.type === 'project' && projectPath" class="project-path-line">{{ projectPath }}</p>
+      <div class="card-labels">
+        <span class="project-chip">{{ projectName }}</span>
+        <span v-if="card.sourceCardId" class="source-chip">拆分自 {{ card.sourceCardId.slice(0, 6).toUpperCase() }}</span>
+        <span v-if="card.priority !== 'none'" class="priority-chip" :data-priority="card.priority">{{ card.priority }}</span>
+        <span v-for="tag in card.tags.filter(tag => tag !== projectName && !tag.startsWith('rs:')).slice(0, 3)" :key="tag">{{ tag }}</span>
+      </div>
+      <div v-if="card.type === 'feature' && card.taskProgress" class="feature-progress" aria-label="功能任务进度">
+        <span>{{ card.taskProgress.total }} 个任务</span>
+        <span>{{ card.taskProgress.completed }} 个已完成</span>
+        <span>{{ card.taskProgress.testing }} 个待测试</span>
+        <strong>整体进度 {{ card.taskProgress.percent }}%</strong>
+      </div>
       <p v-if="card.body" class="card-summary">{{ card.body }}</p>
       <footer v-if="card.acceptanceCriteria" class="card-footer">
         <CheckCheck :size="14" aria-hidden="true" />
@@ -82,15 +288,35 @@ onBeforeUnmount(() => cleanup?.())
         <span>暂无补充指令</span>
       </footer>
     </button>
-    <select
-      v-if="card.type !== 'project' && moveTargets.length"
-      class="mobile-move"
-      aria-label="移动卡片到其他列"
-      :value="''"
-      @change="event => emit('move', card.id, (event.target as HTMLSelectElement).value as ColumnKey)"
-    >
-      <option value="" disabled>移动到…</option>
-      <option v-for="target in moveTargets" :key="target.key" :value="target.key">{{ target.name }}</option>
-    </select>
+    <Teleport to="body">
+      <menu
+        v-if="contextMenu"
+        ref="menu"
+        class="card-context-menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+        @pointerdown.stop
+      >
+        <button type="button" @click="openFromMenu"><Maximize2 :size="15" /> 打开卡片详情</button>
+        <button type="button" @click="launch('agent')"><Bot :size="15" /> 用 Agent 打开</button>
+        <button type="button" @click="launch('terminal')"><TerminalSquare :size="15" /> 在项目终端中打开</button>
+        <template v-if="card.type === 'project'">
+          <span class="context-menu-separator" />
+          <button v-if="card.type === 'project'" type="button" :disabled="card.projectId === activeProjectId" @click="launchProjectAction('set-active')"><CircleDot :size="15" /> {{ card.projectId === activeProjectId ? '当前操作项目' : '设为操作项目' }}</button>
+          <button type="button" @click="launchProjectAction('review')"><ScanSearch :size="15" /> AI 审查项目</button>
+          <button type="button" @click="launchProjectAction('toggle-status')">
+            <Play v-if="projectStatus === 'paused'" :size="15" />
+            <Pause v-else :size="15" />
+            {{ projectStatus === 'paused' ? '恢复项目' : '暂停项目' }}
+          </button>
+          <button class="context-menu-danger" type="button" @click="launchProjectAction('archive')"><Archive :size="15" /> 归档项目</button>
+        </template>
+        <template v-else>
+          <span class="context-menu-label">移动到</span>
+          <button v-for="target in moveTargets" :key="target.key" type="button" @click="moveFromMenu(target.key)">{{ target.name }}</button>
+          <span class="context-menu-separator" />
+          <button class="context-menu-danger" type="button" @click="archiveFromMenu"><Archive :size="15" /> 归档卡片</button>
+        </template>
+      </menu>
+    </Teleport>
   </article>
 </template>

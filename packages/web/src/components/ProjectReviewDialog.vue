@@ -1,0 +1,97 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { Dialog } from '@ark-ui/vue/dialog'
+import { Bot, ScanSearch, X } from '@lucide/vue'
+import type { AgentRunOptions, Project, ProjectReviewScope } from '@zephyr-kanban/core'
+import { api, type RuntimeInfo } from '../api/client.ts'
+import { adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
+import AppSelect from './AppSelect.vue'
+
+const props = defineProps<{
+  project: Project
+  startReview?: (options: AgentRunOptions) => Promise<void>
+}>()
+const emit = defineEmits<{ cancel: []; confirm: [options: AgentRunOptions] }>()
+const REVIEW_SCOPES: readonly ProjectReviewScope[] = ['architecture', 'bugs', 'dependencies', 'tests']
+const runtime = ref<RuntimeInfo | null>(null)
+const adapterType = ref('')
+const permissionMode = ref('')
+const reviewScope = ref<ProjectReviewScope[]>([...REVIEW_SCOPES])
+const error = ref<string | null>(null)
+const busy = ref(false)
+const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
+const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
+const permissionOptions = computed(() => permissionSelectOptions(adapter.value))
+
+watch(adapter, value => {
+  if (value !== null && !value.permissionModes.includes(permissionMode.value)) {
+    permissionMode.value = preferredPermissionMode(value, 'review')
+  }
+})
+
+onMounted(async () => {
+  try {
+    runtime.value = await api.runtime()
+    adapterType.value = runtime.value.adapters.find(item => item.available && item.type === runtime.value?.defaultAdapter)?.type
+      ?? runtime.value.adapters.find(item => item.available)?.type
+      ?? runtime.value.adapters[0]?.type
+      ?? ''
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '无法读取 Agent 配置'
+  }
+})
+
+async function confirm(): Promise<void> {
+  if (busy.value) return
+  const options: AgentRunOptions = {
+    ...(adapterType.value ? { adapterType: adapterType.value } : {}),
+    ...(permissionMode.value && permissionMode.value !== 'default' ? { permissionMode: permissionMode.value } : {}),
+    reviewScope: reviewScope.value,
+  }
+  if (props.startReview === undefined) {
+    emit('confirm', options)
+    return
+  }
+  busy.value = true
+  error.value = null
+  try {
+    await props.startReview(options)
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '项目审查启动失败'
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }">
+    <Teleport to="body">
+      <Dialog.Backdrop class="dialog-backdrop" />
+      <Dialog.Positioner class="dialog-positioner execution-launch-positioner">
+        <Dialog.Content class="dialog-content project-review-dialog">
+          <header class="dialog-header">
+            <div><span class="eyebrow">PROJECT REVIEW</span><Dialog.Title>审查 {{ project.name }}</Dialog.Title></div>
+            <button class="icon-button" type="button" aria-label="取消审查" title="关闭" :disabled="busy" @click="emit('cancel')"><X :size="18" /></button>
+          </header>
+          <div class="execution-target"><Bot :size="19" /><span><strong>{{ project.name }}</strong><small>cwd: {{ project.path }}</small></span></div>
+          <p v-if="error" class="inline-error">{{ error }}</p>
+          <div class="form-grid">
+            <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" :disabled="busy" aria-label="CLI Agent" /></label>
+            <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" :disabled="busy" aria-label="权限模式" /></label>
+          </div>
+          <fieldset class="review-scope"><legend>审查范围</legend>
+            <label><input v-model="reviewScope" type="checkbox" value="architecture" :disabled="busy" /> 项目用途与架构</label>
+            <label><input v-model="reviewScope" type="checkbox" value="bugs" :disabled="busy" /> 缺陷与风险</label>
+            <label><input v-model="reviewScope" type="checkbox" value="dependencies" :disabled="busy" /> 依赖与安全</label>
+            <label><input v-model="reviewScope" type="checkbox" value="tests" :disabled="busy" /> 测试与交付基线</label>
+          </fieldset>
+          <footer class="dialog-actions">
+            <button class="button button-secondary" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
+            <button class="button button-primary" type="button" :disabled="busy || !adapter?.available || reviewScope.length === 0" @click="confirm"><ScanSearch :size="16" /> {{ busy ? '正在启动审查…' : '开始审查' }}</button>
+          </footer>
+        </Dialog.Content>
+      </Dialog.Positioner>
+    </Teleport>
+  </Dialog.Root>
+</template>

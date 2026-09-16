@@ -1,17 +1,36 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { Plus, X } from '@lucide/vue'
-import type { CardType } from '@zephyr-kanban/core'
+import type { CardPriority, CardType, Project } from '@zephyr-kanban/core'
+import AppSelect from './AppSelect.vue'
 
 type CreatableCardType = Exclude<CardType, 'project'>
 
+const CARD_TYPE_OPTIONS: readonly { value: CreatableCardType; label: string }[] = [
+  { value: 'requirement', label: '需求' },
+  { value: 'feature', label: '功能' },
+  { value: 'bug', label: '缺陷' },
+  { value: 'task', label: '任务' },
+  { value: 'acceptance', label: '验收' },
+]
+const PRIORITY_OPTIONS: readonly { value: CardPriority; label: string }[] = [
+  { value: 'none', label: '无' },
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+]
+
+const props = defineProps<{ projects: readonly Project[]; currentProjectId: string | null }>()
 const emit = defineEmits<{
   create: [input: {
+    projectId: string
     type: CreatableCardType
     title: string
     body: string
     acceptanceCriteria: string
+    priority: CardPriority
+    tags: readonly string[]
   }]
 }>()
 
@@ -20,14 +39,31 @@ const type = ref<CreatableCardType>('task')
 const title = ref('')
 const body = ref('')
 const acceptanceCriteria = ref('')
+const projectId = ref(props.currentProjectId ?? props.projects[0]?.id ?? '')
+const priority = ref<CardPriority>('none')
+const tags = ref('')
+
+const projectOptions = computed(() => props.projects.map(project => ({ value: project.id, label: project.name })))
+// AppSelect 的 v-model 是 string，这里用 computed 桥接回窄类型。
+const typeModel = computed<string>({
+  get: () => type.value,
+  set: value => { type.value = value as CreatableCardType },
+})
+const priorityModel = computed<string>({
+  get: () => priority.value,
+  set: value => { priority.value = value as CardPriority },
+})
 
 function submit(): void {
-  if (!title.value.trim()) return
+  if (!title.value.trim() || !projectId.value) return
   emit('create', {
+    projectId: projectId.value,
     type: type.value,
     title: title.value,
     body: body.value,
     acceptanceCriteria: acceptanceCriteria.value,
+    priority: priority.value,
+    tags: tags.value.split(',').map(item => item.trim()).filter(Boolean),
   })
   open.value = false
   title.value = ''
@@ -58,13 +94,16 @@ function submit(): void {
           <form class="form-stack" @submit.prevent="submit">
             <div class="form-grid">
               <label>
+                <span>所属项目</span>
+                <AppSelect v-model="projectId" :options="projectOptions" aria-label="所属项目" />
+              </label>
+              <label>
                 <span>卡片类型</span>
-                <select v-model="type">
-                  <option value="requirement">需求</option>
-                  <option value="bug">缺陷</option>
-                  <option value="task">任务</option>
-                  <option value="acceptance">验收</option>
-                </select>
+                <AppSelect v-model="typeModel" :options="CARD_TYPE_OPTIONS" aria-label="卡片类型" />
+              </label>
+              <label>
+                <span>优先级</span>
+                <AppSelect v-model="priorityModel" :options="PRIORITY_OPTIONS" aria-label="优先级" />
               </label>
               <label>
                 <span>标题</span>
@@ -78,6 +117,10 @@ function submit(): void {
             <label>
               <span>验收标准</span>
               <textarea v-model="acceptanceCriteria" rows="3" />
+            </label>
+            <label>
+              <span>标签（逗号分隔）</span>
+              <input v-model="tags" maxlength="400" autocomplete="off" />
             </label>
             <footer class="dialog-actions">
               <Dialog.CloseTrigger class="button button-secondary">取消</Dialog.CloseTrigger>

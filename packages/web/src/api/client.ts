@@ -1,22 +1,48 @@
+import { uuid } from '../uuid.ts'
 import type {
   BoardSnapshot,
+  GlobalBoardSnapshot,
   Card,
+  CardTreeNode,
   CardType,
   ColumnKey,
   CreateCardRequest,
   CreateProjectRequest,
+  GlobalSettings,
   MoveCardResult,
   Project,
+  UpdateSettingsInput,
   Comment,
   Execution,
   KnowledgeEntry,
   KnowledgeFile,
+  AgentRunOptions,
+  ProjectStatus,
+  CardPriority,
+  CardChange,
+  ChecklistItem,
+  DocumentAnnotation,
+  DocumentFile,
+  DocumentReview,
+  DocumentRoot,
+  Transition,
 } from '@zephyr-kanban/core'
 
 export interface CardDetail {
   readonly card: Card
   readonly comments: readonly Comment[]
   readonly executions: readonly Execution[]
+  readonly checklist: readonly ChecklistItem[]
+  readonly subtasks: readonly CardTreeNode[]
+  readonly changes: readonly CardChange[]
+  readonly transitions: readonly Transition[]
+  readonly documentReview: (DocumentReview & { readonly annotations: readonly DocumentAnnotation[] }) | null
+}
+
+export interface ContextPreview {
+  readonly stablePrefix: string
+  readonly dynamicSuffix: string
+  readonly prompt: string
 }
 
 export interface AuthStatus {
@@ -31,6 +57,36 @@ export interface ApprovalNotification {
   readonly projectName: string
   readonly card: Card
   readonly kind: 'review' | 'acceptance'
+}
+
+export interface RuntimeAdapter {
+  readonly type: string
+  readonly permissionModes: readonly string[]
+  readonly defaultPermissionMode: string | null
+  readonly available: boolean
+  readonly version: string | null
+}
+
+export interface RuntimeInfo {
+  readonly defaultAdapter: string
+  readonly adapters: readonly RuntimeAdapter[]
+}
+
+export interface DirectoryListing {
+  readonly path: string
+  readonly parent: string | null
+  readonly directories: readonly { readonly name: string; readonly path: string }[]
+  readonly shortcuts: readonly { readonly name: string; readonly path: string }[]
+}
+
+export interface RequirementSession {
+  readonly id: string
+  readonly projectId: string | null
+  readonly title: string
+  readonly status: 'active' | 'formed' | 'converted' | 'archived'
+  readonly draftContent: string
+  readonly createdAt: number
+  readonly updatedAt: number
 }
 
 let bearerToken: string | null = null
@@ -82,6 +138,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  async createRequirementSession(projectId: string | null, title = ''): Promise<RequirementSession> {
+    return (await request<{ session: RequirementSession }>('/api/v1/requirement-sessions', { method: 'POST', body: JSON.stringify({ projectId, title }) })).session
+  },
+  async requirementSession(id: string): Promise<{ session: RequirementSession; messages: readonly { id:string; sessionId:string; role:string; content:string; createdAt:number }[] }> {
+    return await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}`)
+  },
+  async addRequirementMessage(id: string, role: 'user'|'assistant'|'system', content: string): Promise<{ id: string }> {
+    return (await request<{ message: { id: string } }>(`/api/v1/requirement-sessions/${encodeURIComponent(id)}/messages`, { method:'POST', body: JSON.stringify({ role, content }) })).message
+  },
+  async updateRequirementMessage(id: string, messageId: string, content: string): Promise<void> {
+    await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`, { method:'PATCH', body: JSON.stringify({ content }) })
+  },
+  async updateRequirementSession(id: string, status: RequirementSession['status'], draftContent: string): Promise<void> {
+    await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}`, { method:'PATCH', body: JSON.stringify({ status, draftContent }) })
+  },
   async authStatus(): Promise<AuthStatus> {
     return await request<AuthStatus>('/api/v1/auth/status')
   },
@@ -110,6 +181,10 @@ export const api = {
     return await request<BoardSnapshot>(`/api/v1/projects/${encodeURIComponent(projectId)}/board`)
   },
 
+  async globalBoard(): Promise<GlobalBoardSnapshot> {
+    return await request<GlobalBoardSnapshot>('/api/v1/board')
+  },
+
   async createProject(input: CreateProjectRequest): Promise<Project> {
     return (await request<{ project: Project }>('/api/v1/projects', {
       method: 'POST',
@@ -123,6 +198,13 @@ export const api = {
     title: string
     body?: string
     acceptanceCriteria?: string
+    columnKey?: ColumnKey
+    parentCardId?: string
+    priority?: CardPriority
+    tags?: readonly string[]
+    dueAt?: number | null
+    sessionId?: string | null
+    sessionAdapterType?: string | null
   }): Promise<Card> {
     return (await request<{ card: Card }>('/api/v1/cards', {
       method: 'POST',
@@ -130,15 +212,78 @@ export const api = {
     })).card
   },
 
-  async moveCard(cardId: string, toColumnKey: ColumnKey, requestId: string): Promise<MoveCardResult> {
+  async updateCard(cardId: string, input: {
+    title?: string
+    body?: string
+    acceptanceCriteria?: string
+    priority?: CardPriority
+    tags?: readonly string[]
+    dueAt?: number | null
+  }): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    })).card
+  },
+
+  async addSubtask(cardId: string, title: string): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}/subtasks`, {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    })).card
+  },
+
+  async addChecklistItem(cardId: string, title: string): Promise<ChecklistItem> {
+    return (await request<{ item: ChecklistItem }>(`/api/v1/cards/${encodeURIComponent(cardId)}/checklist`, {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    })).item
+  },
+
+  async updateChecklistItem(cardId: string, itemId: string, input: { title?: string; completed?: boolean }): Promise<ChecklistItem> {
+    return (await request<{ item: ChecklistItem }>(`/api/v1/cards/${encodeURIComponent(cardId)}/checklist/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    })).item
+  },
+
+  async deleteChecklistItem(cardId: string, itemId: string): Promise<void> {
+    await request(`/api/v1/cards/${encodeURIComponent(cardId)}/checklist/${encodeURIComponent(itemId)}`, { method: 'DELETE' })
+  },
+
+  async moveCard(cardId: string, toColumnKey: ColumnKey, requestId: string, options: AgentRunOptions & { beforeCardId?: string } = {}): Promise<MoveCardResult> {
     return await request<MoveCardResult>(`/api/v1/cards/${encodeURIComponent(cardId)}/transitions`, {
       method: 'POST',
-      body: JSON.stringify({ toColumnKey, requestId, triggeredBy: 'drag' }),
+      body: JSON.stringify({ toColumnKey, requestId, triggeredBy: 'drag', ...options }),
     })
+  },
+
+  async reorderCard(cardId: string, beforeCardId?: string): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}/reorder`, {
+      method: 'POST',
+      body: JSON.stringify(beforeCardId === undefined ? {} : { beforeCardId }),
+    })).card
+  },
+
+  async archivedCards(projectId?: string): Promise<readonly Card[]> {
+    const query = projectId === undefined || projectId === '' ? '' : `?projectId=${encodeURIComponent(projectId)}`
+    return (await request<{ cards: Card[] }>(`/api/v1/cards/archived${query}`)).cards
+  },
+
+  async archiveCard(cardId: string): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}/archive`, { method: 'POST' })).card
+  },
+
+  async restoreCard(cardId: string): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}/restore`, { method: 'POST' })).card
   },
 
   async card(cardId: string): Promise<CardDetail> {
     return await request<CardDetail>(`/api/v1/cards/${encodeURIComponent(cardId)}`)
+  },
+
+  async cardContext(cardId: string): Promise<ContextPreview> {
+    return await request<ContextPreview>(`/api/v1/cards/${encodeURIComponent(cardId)}/context`)
   },
 
   async addComment(cardId: string, body: string): Promise<Comment> {
@@ -151,26 +296,42 @@ export const api = {
   async approve(cardId: string): Promise<void> {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ requestId: crypto.randomUUID() }),
+      body: JSON.stringify({ requestId: uuid() }),
+    })
+  },
+
+  async convertRequirementToDocument(cardId: string): Promise<void> {
+    await request(`/api/v1/cards/${encodeURIComponent(cardId)}/convert-document`, {
+      method: 'POST', body: JSON.stringify({ requestId: uuid() }),
+    })
+  },
+
+  async digestMemo(cardId: string): Promise<void> {
+    await request(`/api/v1/cards/${encodeURIComponent(cardId)}/digest-memo`, {
+      method: 'POST', body: JSON.stringify({ requestId: uuid() }),
     })
   },
 
   async reject(cardId: string, feedback: string): Promise<void> {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/reject`, {
       method: 'POST',
-      body: JSON.stringify({ requestId: crypto.randomUUID(), feedback }),
+      body: JSON.stringify({ requestId: uuid(), feedback }),
     })
   },
 
-  async continueCard(cardId: string): Promise<void> {
+  async continueCard(cardId: string, options: AgentRunOptions = {}): Promise<void> {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/continue`, {
       method: 'POST',
-      body: JSON.stringify({ requestId: crypto.randomUUID() }),
+      body: JSON.stringify({ requestId: uuid(), ...options }),
     })
   },
 
   async stopCard(cardId: string): Promise<void> {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/stop`, { method: 'POST' })
+  },
+
+  async cancelQueued(cardId: string): Promise<number> {
+    return (await request<{ cancelled: number }>(`/api/v1/cards/${encodeURIComponent(cardId)}/cancel-queued`, { method: 'POST' })).cancelled
   },
 
   async knowledge(projectId: string): Promise<readonly KnowledgeEntry[]> {
@@ -181,8 +342,129 @@ export const api = {
     return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/${encodeURIComponent(file)}`)
   },
 
+  async updateKnowledgeFile(projectId: string, file: KnowledgeFile, content: string): Promise<{ archived: boolean; words: number; markdown: string; html: string }> {
+    return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/${encodeURIComponent(file)}`, {
+      method: 'PATCH', body: JSON.stringify({ content }),
+    })
+  },
+
+  async setKnowledgeInjected(projectId: string, file: KnowledgeFile, injected: boolean): Promise<void> {
+    await request(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/${encodeURIComponent(file)}/injected`, {
+      method: 'PATCH', body: JSON.stringify({ injected }),
+    })
+  },
+
+  async knowledgeArchives(projectId: string): Promise<readonly string[]> {
+    return (await request<{ files: string[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge-archives`)).files
+  },
+
+  async knowledgeArchive(projectId: string, name: string): Promise<{ markdown: string; html: string }> {
+    return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge-archive/${encodeURIComponent(name)}`)
+  },
+
+  async knowledgeContextPreview(projectId: string, cardId?: string | null): Promise<string> {
+    const query = cardId ? `?cardId=${encodeURIComponent(cardId)}` : ''
+    return (await request<{ prompt: string }>(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge-context${query}`)).prompt
+  },
+
   async notifications(): Promise<readonly ApprovalNotification[]> {
     return (await request<{ notifications: ApprovalNotification[] }>('/api/v1/notifications')).notifications
+  },
+
+  async runtime(): Promise<RuntimeInfo> {
+    return await request<RuntimeInfo>('/api/v1/runtime')
+  },
+
+  async settings(): Promise<GlobalSettings> {
+    return (await request<{ settings: GlobalSettings }>('/api/v1/settings')).settings
+  },
+
+  async updateSettings(input: UpdateSettingsInput): Promise<GlobalSettings> {
+    return (await request<{ settings: GlobalSettings }>('/api/v1/settings', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    })).settings
+  },
+
+  async directories(path?: string): Promise<DirectoryListing> {
+    return await request<DirectoryListing>(`/api/v1/admin/directories${path === undefined ? '' : `?path=${encodeURIComponent(path)}`}`)
+  },
+
+  async projectExecutions(projectId: string): Promise<readonly Execution[]> {
+    return (await request<{ executions: Execution[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/executions`)).executions
+  },
+
+  async reviewProject(projectId: string, options: AgentRunOptions = {}, requestId: string = uuid()): Promise<void> {
+    await request(`/api/v1/projects/${encodeURIComponent(projectId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId, ...options }),
+    })
+  },
+
+  async setProjectStatus(projectId: string, status: ProjectStatus): Promise<Project> {
+    return (await request<{ project: Project }>(`/api/v1/projects/${encodeURIComponent(projectId)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    })).project
+  },
+
+  async releaseProject(projectId: string, version?: string): Promise<readonly Card[]> {
+    return (await request<{ cards: Card[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId: uuid(), ...(version?.trim() ? { version: version.trim() } : {}) }),
+    })).cards
+  },
+
+  eventSocket(projectId: string): WebSocket {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    return new WebSocket(`${protocol}//${location.host}/ws/events?projectId=${encodeURIComponent(projectId)}`)
+  },
+
+  async documentIndex(projectId: string): Promise<{ roots: readonly DocumentRoot[]; files: readonly DocumentFile[] }> {
+    return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/document-roots`)
+  },
+
+  async addDocumentRoot(projectId: string, label: string, path: string, create = false): Promise<DocumentRoot> {
+    return (await request<{ root: DocumentRoot }>(`/api/v1/projects/${encodeURIComponent(projectId)}/document-roots`, {
+      method: 'POST',
+      body: JSON.stringify({ label, path, create }),
+    })).root
+  },
+
+  async removeDocumentRoot(projectId: string, rootId: string): Promise<void> {
+    await request(`/api/v1/projects/${encodeURIComponent(projectId)}/document-roots/${encodeURIComponent(rootId)}`, { method: 'DELETE' })
+  },
+
+  async startDocumentReview(projectId: string, filePath: string): Promise<DocumentReviewDetail> {
+    return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/document-reviews`, {
+      method: 'POST',
+      body: JSON.stringify({ filePath }),
+    })
+  },
+  async startRemoteDocumentReview(projectId: string, url: string, title?: string): Promise<DocumentReviewDetail> {
+    return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/document-reviews/remote`, { method:'POST', body: JSON.stringify({ url, title }) })
+  },
+
+  async documentReview(reviewId: string): Promise<DocumentReviewDetail> {
+    return await request(`/api/v1/document-reviews/${encodeURIComponent(reviewId)}`)
+  },
+
+  async refreshDocumentReview(reviewId: string): Promise<DocumentReviewDetail> {
+    return await request(`/api/v1/document-reviews/${encodeURIComponent(reviewId)}/refresh`, { method: 'POST' })
+  },
+
+  async addDocumentAnnotation(reviewId: string, input: { startOffset: number; endOffset: number; quote: string; sourceText: string; comment: string }): Promise<DocumentAnnotation> {
+    return (await request<{ annotation: DocumentAnnotation }>(`/api/v1/document-reviews/${encodeURIComponent(reviewId)}/annotations`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })).annotation
+  },
+
+  async resolveDocumentAnnotation(reviewId: string, annotationId: string, resolved: boolean): Promise<DocumentAnnotation> {
+    return (await request<{ annotation: DocumentAnnotation }>(`/api/v1/document-reviews/${encodeURIComponent(reviewId)}/annotations/${encodeURIComponent(annotationId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ resolved }),
+    })).annotation
   },
 
   async renderMarkdown(markdown: string): Promise<string> {
@@ -191,4 +473,10 @@ export const api = {
       body: JSON.stringify({ markdown }),
     })).html
   },
+}
+
+export interface DocumentReviewDetail {
+  readonly review: DocumentReview
+  readonly markdown: string
+  readonly annotations: readonly DocumentAnnotation[]
 }

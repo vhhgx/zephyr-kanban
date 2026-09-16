@@ -13,6 +13,7 @@ describe('API client', () => {
       path: '/workspace/atlas',
       knowledgeDirectory: '/workspace/atlas/.kanflow',
       status: 'active',
+      revision: 0,
       createdAt: 1,
       updatedAt: 1,
     }]
@@ -22,6 +23,25 @@ describe('API client', () => {
     })))
 
     await expect(api.projects()).resolves.toEqual(projects)
+  })
+
+  it('sends structured project review options', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ trigger: {} }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.reviewProject('project-1', {
+      adapterType: 'claude',
+      permissionMode: 'acceptEdits',
+      reviewScope: ['architecture', 'tests'],
+    })
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/projects/project-1/review', expect.objectContaining({
+      method: 'POST',
+      body: expect.stringContaining('"reviewScope":["architecture","tests"]'),
+    }))
   })
 
   it('normalizes server failures', async () => {

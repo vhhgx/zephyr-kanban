@@ -1,0 +1,79 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { Dialog } from '@ark-ui/vue/dialog'
+import { Bell, Check, FileCheck2, StickyNote, X } from '@lucide/vue'
+import type { Card } from '@zephyr-kanban/core'
+import { api, type ApprovalNotification } from '../api/client.ts'
+
+const props = defineProps<{ memos?: readonly Card[] }>()
+const emit = defineEmits<{ close: []; open: [card: Card]; changed: [] }>()
+const items = ref<readonly ApprovalNotification[]>([])
+const busyId = ref<string | null>(null)
+const error = ref<string | null>(null)
+
+async function load(): Promise<void> {
+  try { items.value = await api.notifications() }
+  catch (cause) { error.value = cause instanceof Error ? cause.message : '通知加载失败' }
+}
+
+async function approve(item: ApprovalNotification): Promise<void> {
+  busyId.value = item.id
+  try {
+    await api.approve(item.card.id)
+    await load()
+    emit('changed')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '审批失败'
+  } finally {
+    busyId.value = null
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <Dialog.Root open :modal="false" @open-change="event => { if (!event.open) emit('close') }">
+    <Teleport to="body">
+      <Dialog.Positioner class="notification-positioner">
+        <div class="notification-dismiss" aria-hidden="true" @pointerdown="emit('close')" />
+        <Dialog.Content class="notification-panel">
+          <header class="panel-header">
+            <div>
+              <span class="eyebrow">ACTION REQUIRED / {{ items.length }}</span>
+              <Dialog.Title><Bell :size="18" /> 待确认</Dialog.Title>
+            </div>
+            <Dialog.CloseTrigger class="icon-button" aria-label="关闭通知" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
+          </header>
+          <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+          <ol v-if="items.length" class="notification-list">
+            <li v-for="item in items" :key="item.id">
+              <button class="notification-copy" type="button" @click="emit('open', item.card)">
+                <FileCheck2 :size="16" />
+                <span>
+                  <small>{{ item.projectName }}<i class="kind-pill" :data-kind="item.kind">{{ item.kind === 'acceptance' ? '人工验收' : '文档审阅' }}</i></small>
+                  <strong>{{ item.card.title }}</strong>
+                </span>
+              </button>
+              <button class="icon-button success-icon" type="button" title="直接通过" aria-label="直接通过" :disabled="busyId === item.id" @click="approve(item)">
+                <Check :size="15" />
+              </button>
+            </li>
+          </ol>
+          <p v-else class="empty-notifications">当前没有待确认事项</p>
+          <section v-if="props.memos !== undefined && props.memos.length > 0" class="memo-notifications">
+            <p class="eyebrow">MEMO / {{ props.memos.length }}</p>
+            <ol class="notification-list">
+              <li v-for="card in props.memos" :key="card.id">
+                <button class="notification-copy" type="button" @click="emit('open', card)">
+                  <StickyNote :size="16" />
+                  <span><small>添加了一条新的备忘 · {{ new Date(card.createdAt).toLocaleString() }}</small><strong>{{ card.title }}</strong></span>
+                </button>
+              </li>
+            </ol>
+          </section>
+        </Dialog.Content>
+      </Dialog.Positioner>
+    </Teleport>
+  </Dialog.Root>
+</template>
