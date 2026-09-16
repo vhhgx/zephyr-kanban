@@ -1,11 +1,13 @@
 import {
   CARD_TYPES,
+  CARD_PRIORITIES,
   COLUMN_KEYS,
   DomainError,
   type CardType,
   type ColumnKey,
   type KanbanCore,
   type ReviewKind,
+  type CardPriority,
   type TransitionActor,
 } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
@@ -23,12 +25,37 @@ interface CreateCardBody {
   columnKey?: unknown
   reviewKind?: unknown
   sourceCardId?: unknown
+  parentCardId?: unknown
+  priority?: unknown
+  tags?: unknown
+  dueAt?: unknown
+  sessionId?: unknown
+  sessionAdapterType?: unknown
+}
+
+interface UpdateCardBody {
+  title?: unknown
+  body?: unknown
+  acceptanceCriteria?: unknown
+  priority?: unknown
+  tags?: unknown
+  dueAt?: unknown
 }
 
 interface MoveCardBody {
   toColumnKey?: unknown
+  beforeCardId?: unknown
   requestId?: unknown
   triggeredBy?: unknown
+  adapterType?: unknown
+  permissionMode?: unknown
+}
+
+interface AgentRunBody {
+  requestId?: unknown
+  adapterType?: unknown
+  permissionMode?: unknown
+  conversationOnly?: unknown
 }
 
 function requiredString(value: unknown, field: string): string {
@@ -47,14 +74,33 @@ function isColumnKey(value: string): value is ColumnKey {
 }
 
 export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): void {
+  server.get<{ Querystring: { projectId?: string } }>('/api/v1/cards/archived', async request => ({
+    cards: core.repository.listArchivedCards(request.query.projectId?.trim() || undefined),
+  }))
+
   server.get<{ Params: CardParams }>('/api/v1/cards/:id', async request => {
     const card = core.repository.getCard(request.params.id)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.id })
+    const review = card.reviewKind === 'document' ? core.repository.getDocumentReviewByCard(card.id) : null
     return {
       card,
       comments: core.comments.list(card.id),
       executions: core.workflow.executions(card.id),
+      checklist: core.cards.checklist(card.id),
+      subtasks: core.cards.tree(card.id).subtasks,
+      changes: core.repository.listCardChanges(card.id),
+      transitions: core.repository.listTransitions(card.id),
+      documentReview: review === null ? null : {
+        ...review,
+        annotations: core.repository.listDocumentAnnotations(review.id),
+      },
     }
+  })
+
+  server.get<{ Params: CardParams }>('/api/v1/cards/:id/context', async request => {
+    const card = core.repository.getCard(request.params.id)
+    if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.id })
+    return core.knowledge.context(card.id)
   })
 
   server.post<{ Body: CreateCardBody }>('/api/v1/cards', async (request, reply) => {
@@ -67,7 +113,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
       throw new DomainError('validation', 'Column key is invalid', { columnKey: rawColumn })
     }
     const rawReviewKind = request.body.reviewKind
-    if (rawReviewKind !== undefined && rawReviewKind !== 'knowledge_change') {
+    if (rawReviewKind !== undefined && rawReviewKind !== 'knowledge_change' && rawReviewKind !== 'document') {
       throw new DomainError('validation', 'Review kind is invalid', { reviewKind: rawReviewKind })
     }
     const card = core.cards.create({
@@ -79,10 +125,81 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
         ? { acceptanceCriteria: request.body.acceptanceCriteria }
         : {}),
       ...(typeof rawColumn === 'string' && isColumnKey(rawColumn) ? { columnKey: rawColumn } : {}),
-      ...(rawReviewKind === 'knowledge_change' ? { reviewKind: rawReviewKind as ReviewKind } : {}),
+      ...(rawReviewKind === 'knowledge_change' || rawReviewKind === 'document'
+        ? { reviewKind: rawReviewKind as ReviewKind }
+        : {}),
       ...(typeof request.body.sourceCardId === 'string' ? { sourceCardId: request.body.sourceCardId } : {}),
+      ...(typeof request.body.parentCardId === 'string' ? { parentCardId: request.body.parentCardId } : {}),
+      ...(typeof request.body.priority === 'string' && CARD_PRIORITIES.includes(request.body.priority as CardPriority)
+        ? { priority: request.body.priority as CardPriority }
+        : {}),
+      ...(Array.isArray(request.body.tags) && request.body.tags.every(tag => typeof tag === 'string')
+        ? { tags: request.body.tags as string[] }
+        : {}),
+      ...(request.body.dueAt === null || typeof request.body.dueAt === 'number' ? { dueAt: request.body.dueAt } : {}),
+      ...(typeof request.body.sessionId === 'string' ? { sessionId: request.body.sessionId } : {}),
+      ...(typeof request.body.sessionAdapterType === 'string' ? { sessionAdapterType: request.body.sessionAdapterType } : {}),
     })
     return reply.status(201).send({ card })
+  })
+
+  server.patch<{ Params: CardParams; Body: UpdateCardBody }>('/api/v1/cards/:id', async request => {
+    const priority = request.body?.priority
+    if (priority !== undefined && (typeof priority !== 'string' || !CARD_PRIORITIES.includes(priority as CardPriority))) {
+      throw new DomainError('validation', 'Card priority is invalid', { priority })
+    }
+    const tags = request.body?.tags
+    if (tags !== undefined && (!Array.isArray(tags) || !tags.every(tag => typeof tag === 'string'))) {
+      throw new DomainError('validation', 'Card tags are invalid')
+    }
+    const dueAt = request.body?.dueAt
+    if (dueAt !== undefined && dueAt !== null && typeof dueAt !== 'number') {
+      throw new DomainError('validation', 'Card due date is invalid')
+    }
+    return { card: core.cards.update(request.params.id, {
+      ...(typeof request.body?.title === 'string' ? { title: request.body.title } : {}),
+      ...(typeof request.body?.body === 'string' ? { body: request.body.body } : {}),
+      ...(typeof request.body?.acceptanceCriteria === 'string' ? { acceptanceCriteria: request.body.acceptanceCriteria } : {}),
+      ...(typeof priority === 'string' ? { priority: priority as CardPriority } : {}),
+      ...(Array.isArray(tags) ? { tags: tags as string[] } : {}),
+      ...(dueAt === null || typeof dueAt === 'number' ? { dueAt } : {}),
+    }) }
+  })
+
+  server.post<{ Params: CardParams; Body: { title?: unknown } }>('/api/v1/cards/:id/subtasks', async (request, reply) => {
+    const parent = core.repository.getCard(request.params.id)
+    if (parent === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.id })
+    const title = requiredString(request.body?.title, 'title')
+    const card = core.cards.create({
+      projectId: parent.projectId,
+      type: 'task',
+      title,
+      parentCardId: parent.id,
+      columnKey: parent.columnKey === 'project' || parent.columnKey === 'archive' ? 'backlog' : parent.columnKey,
+      priority: parent.priority,
+      tags: parent.tags,
+    })
+    return reply.status(201).send({ card })
+  })
+
+  server.post<{ Params: CardParams; Body: { title?: unknown } }>('/api/v1/cards/:id/checklist', async (request, reply) => (
+    reply.status(201).send({ item: core.cards.addChecklistItem(request.params.id, requiredString(request.body?.title, 'title')) })
+  ))
+
+  server.patch<{ Params: CardParams & { itemId: string }; Body: { title?: unknown; completed?: unknown; status?: unknown } }>(
+    '/api/v1/cards/:id/checklist/:itemId',
+    async request => ({
+      item: core.cards.updateChecklistItem(request.params.id, request.params.itemId, {
+        ...(typeof request.body?.title === 'string' ? { title: request.body.title } : {}),
+        ...(typeof request.body?.completed === 'boolean' ? { completed: request.body.completed } : {}),
+        ...(typeof request.body?.status === 'string' && ['pending','passed','failed','na'].includes(request.body.status) ? { status: request.body.status as 'pending'|'passed'|'failed'|'na' } : {}),
+      }),
+    }),
+  )
+
+  server.delete<{ Params: CardParams & { itemId: string } }>('/api/v1/cards/:id/checklist/:itemId', async request => {
+    core.cards.deleteChecklistItem(request.params.id, request.params.itemId)
+    return { ok: true }
   })
 
   server.post<{ Params: CardParams; Body: MoveCardBody }>(
@@ -100,11 +217,28 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
       }
       return await core.workflow.move(request.params.id, {
         toColumnKey,
+        ...(typeof request.body.beforeCardId === 'string' ? { beforeCardId: request.body.beforeCardId } : {}),
         requestId,
         ...(typeof rawActor === 'string' ? { triggeredBy: rawActor as TransitionActor } : {}),
+        ...(typeof request.body.adapterType === 'string' ? { adapterType: request.body.adapterType } : {}),
+        ...(typeof request.body.permissionMode === 'string' ? { permissionMode: request.body.permissionMode } : {}),
       })
     },
   )
+
+  server.post<{ Params: CardParams; Body: { beforeCardId?: unknown } }>('/api/v1/cards/:id/reorder', async request => ({
+    card: core.cards.reorder(request.params.id, {
+      ...(typeof request.body?.beforeCardId === 'string' ? { beforeCardId: request.body.beforeCardId } : {}),
+    }),
+  }))
+
+  server.post<{ Params: CardParams }>('/api/v1/cards/:id/archive', async request => ({
+    card: core.cards.archive(request.params.id),
+  }))
+
+  server.post<{ Params: CardParams }>('/api/v1/cards/:id/restore', async request => ({
+    card: core.cards.restore(request.params.id),
+  }))
 
   server.post<{ Params: CardParams; Body: { body?: unknown } }>('/api/v1/cards/:id/comments', async (request, reply) => {
     const body = requiredString(request.body?.body, 'body')
@@ -115,20 +249,41 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     core.workflow.approve(request.params.id, requiredString(request.body?.requestId, 'requestId'))
   ))
 
+  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/convert-document', async request => ({
+    result: core.workflow.convertRequirementToDocument(request.params.id, requiredString(request.body?.requestId, 'requestId')),
+  }))
+
+  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/digest-memo', async request => (
+    core.workflow.digestMemo(request.params.id, requiredString(request.body?.requestId, 'requestId'))
+  ))
+
   server.post<{ Params: CardParams; Body: { requestId?: unknown; feedback?: unknown } }>('/api/v1/cards/:id/reject', async request => (
     core.workflow.reject(
       request.params.id,
       requiredString(request.body?.requestId, 'requestId'),
       requiredString(request.body?.feedback, 'feedback'),
+      {
+        resumeDevelopment: request.zephyrAuthKind === 'loopback'
+          || request.zephyrPrincipal?.scopes.includes('write') === true
+          || request.zephyrPrincipal?.scopes.includes('admin') === true,
+      },
     )
   ))
 
-  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/continue', async request => ({
-    trigger: core.workflow.continue(request.params.id, requiredString(request.body?.requestId, 'requestId')),
+  server.post<{ Params: CardParams; Body: AgentRunBody }>('/api/v1/cards/:id/continue', async request => ({
+    trigger: core.workflow.continue(request.params.id, requiredString(request.body?.requestId, 'requestId'), {
+      ...(typeof request.body.adapterType === 'string' ? { adapterType: request.body.adapterType } : {}),
+      ...(typeof request.body.permissionMode === 'string' ? { permissionMode: request.body.permissionMode } : {}),
+      ...(request.body.conversationOnly === true ? { conversationOnly: true } : {}),
+    }),
   }))
 
   server.post<{ Params: CardParams }>('/api/v1/cards/:id/stop', async request => {
     await core.workflow.stop(request.params.id)
     return { ok: true }
   })
+
+  server.post<{ Params: CardParams }>('/api/v1/cards/:id/cancel-queued', async request => ({
+    cancelled: core.workflow.cancelQueued(request.params.id),
+  }))
 }

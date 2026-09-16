@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import type { AuthPrincipal, KanbanCore, TokenScope } from '@zephyr-kanban/core'
+import { DomainError, isLoopbackAddress, type AuthPrincipal, type KanbanCore, type TokenScope } from '@zephyr-kanban/core'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 
 declare module 'fastify' {
@@ -23,10 +23,32 @@ function bearerToken(request: FastifyRequest): string | undefined {
 }
 
 function requiredScope(request: FastifyRequest): TokenScope {
-  if (request.url.startsWith('/api/v1/tokens')) return 'admin'
-  if (request.url.includes('/approve') || request.url.includes('/reject')) return 'approve'
-  if (request.url.startsWith('/ws/terminal')) return 'terminal'
-  return ['GET', 'HEAD', 'OPTIONS'].includes(request.method) ? 'read' : 'write'
+  const path = request.url.split('?')[0]!
+  const readOnly = ['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+  if (path.startsWith('/api/v1/tokens')) return 'admin'
+  if (path.startsWith('/api/v1/admin/')) return 'admin'
+  if (path.startsWith('/api/v1/internal/adapters/')) return 'admin'
+  if (request.method === 'POST' && path === '/api/v1/projects') return 'admin'
+  if (!readOnly && /^\/api\/v1\/projects\/[^/]+\/document-roots(?:\/|$)/.test(path)) return 'admin'
+  if (path.includes('/approve') || path.includes('/reject')) return 'approve'
+  if (path.startsWith('/ws/terminal')) return 'terminal'
+  return readOnly ? 'read' : 'write'
+}
+
+function trustedBrowserOrigin(origin: string | undefined, host?: string): boolean {
+  if (origin === undefined) return true
+  try {
+    const parsed = new URL(origin)
+    if (host !== undefined && parsed.host === host) return true
+  } catch { return false }
+  return /^(capacitor|https?):\/\/localhost(?::\d+)?$/.test(origin)
+    || /^https?:\/\/127\.\d+\.\d+\.\d+(?::\d+)?$/.test(origin)
+    || /^https?:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin)
+    || /^https?:\/\/\[::1\](?::\d+)?$/.test(origin)
+}
+
+function isWebSocketRequest(request: FastifyRequest): boolean {
+  return request.url.startsWith('/ws/')
 }
 
 function publicApi(path: string): boolean {
@@ -37,11 +59,10 @@ function publicApi(path: string): boolean {
 }
 
 function clientAddress(request: FastifyRequest): string {
-  const forwarded = request.headers['x-forwarded-for']
-  if (forwarded === undefined) return request.ip
-  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim()
-  if (first === undefined || first === '' || first === '127.0.0.1' || first === '::1') return 'proxied-client'
-  return first
+  // The server does not have a trusted-proxy configuration.  Treating
+  // X-Forwarded-For as authoritative would let any direct client spoof a
+  // loopback address and bypass authentication.
+  return request.ip
 }
 
 function cookieOptions(request: FastifyRequest, httpOnly: boolean) {
@@ -61,6 +82,12 @@ export function installAuth(server: FastifyInstance, core: KanbanCore): void {
   server.addHook('onRequest', async (request) => {
     if (!request.url.startsWith('/api/') && !request.url.startsWith('/ws/')) return
     if (publicApi(request.url.split('?')[0]!)) return
+    if (isWebSocketRequest(request) && !trustedBrowserOrigin(
+      Array.isArray(request.headers.origin) ? request.headers.origin[0] : request.headers.origin,
+      request.headers.host,
+    )) {
+      throw new DomainError('forbidden', 'Untrusted WebSocket origin')
+    }
     const bearer = bearerToken(request)
     const result = core.authMiddleware.authorize({
       remoteAddress: clientAddress(request),
@@ -77,7 +104,7 @@ export function installAuth(server: FastifyInstance, core: KanbanCore): void {
 
   server.get('/api/v1/auth/status', async request => {
     const address = clientAddress(request)
-    const loopback = address === '127.0.0.1' || address === '::1' || address.startsWith('::ffff:127.')
+    const loopback = isLoopbackAddress(address)
     const token = bearerToken(request) ?? request.cookies[SESSION_COOKIE]
     let authenticated = loopback
     if (!authenticated && token !== undefined) {
@@ -114,10 +141,13 @@ export function installAuth(server: FastifyInstance, core: KanbanCore): void {
   })
 
   server.post('/api/v1/auth/logout', async (request, reply) => {
+    if (request.zephyrAuthKind === 'cookie' && request.zephyrPrincipal !== null) {
+      core.auth.revoke(request.zephyrPrincipal.tokenId)
+    }
     reply.clearCookie(SESSION_COOKIE, { path: '/' })
     reply.clearCookie(CSRF_COOKIE, { path: '/' })
     return { ok: true }
   })
 }
 
-export { CSRF_COOKIE, SESSION_COOKIE }
+export { CSRF_COOKIE, SESSION_COOKIE, trustedBrowserOrigin }

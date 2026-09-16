@@ -32,11 +32,12 @@
     "better-sqlite3": "^13.0.3",
     "commander": "^15.0.0",
     "fastify": "^5.12.3",
-    "node-pty": "^1.1.0",
-    "vitepress": "^1.6.4"
+    "markdown-it": "^14.1.0",
+    "node-pty": "^1.1.0"
   },
   "devDependencies": {
     "@zephyr-kanban/core": "workspace:*",
+    "@types/markdown-it": "^14.1.2",
     "tsdown": "^0.23.0",
     "tsx": "^4.23.13",
     "typescript": "6.0.3"

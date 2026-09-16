@@ -2,12 +2,18 @@ import type { KanbanCore } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
 import websocket from '@fastify/websocket'
 import { spawn as spawnPty } from 'node-pty'
+import { randomUUID } from 'node:crypto'
 import { pendingApprovals } from './routes/notifications.js'
 
 interface TerminalQuery {
   projectId?: string
+  sessionId?: string
   cols?: string
   rows?: string
+}
+
+interface EventQuery {
+  projectId?: string
 }
 
 function positiveInteger(value: string | undefined, fallback: number, maximum: number): number {
@@ -16,6 +22,18 @@ function positiveInteger(value: string | undefined, fallback: number, maximum: n
 }
 
 export async function registerRealtime(server: FastifyInstance, core: KanbanCore): Promise<void> {
+  interface TerminalSession {
+    readonly id: string
+    readonly projectId: string
+    readonly terminal: ReturnType<typeof spawnPty>
+    readonly clients: Set<any>
+    readonly output: string[]
+    cleanupTimer?: ReturnType<typeof setTimeout>
+    exited: boolean
+    exitCode: number | null
+  }
+  const terminalSessions = new Map<string, TerminalSession>()
+
   await server.register(websocket, {
     options: { maxPayload: 64 * 1024 },
   })
@@ -26,36 +44,69 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
       socket.close(1008, 'Project not found')
       return
     }
-    const shell = process.platform === 'win32' ? process.env.ComSpec ?? 'powershell.exe' : process.env.SHELL ?? '/bin/sh'
-    const terminal = spawnPty(shell, [], {
-      name: 'xterm-256color',
-      cols: positiveInteger(request.query.cols, 100, 400),
-      rows: positiveInteger(request.query.rows, 30, 200),
-      cwd: project.path,
-      env: { ...process.env, TERM: 'xterm-256color' },
-    })
-    const output = terminal.onData(data => {
-      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'output', data }))
-    })
-    const exit = terminal.onExit(event => {
-      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'exit', ...event }))
-      socket.close(1000, 'Terminal exited')
-    })
+    let session = request.query.sessionId === undefined ? undefined : terminalSessions.get(request.query.sessionId)
+    if (session !== undefined && session.projectId !== project.id) {
+      socket.close(1008, 'Terminal session belongs to another project')
+      return
+    }
+    if (session === undefined) {
+      const shell = process.platform === 'win32' ? process.env.ComSpec ?? 'powershell.exe' : process.env.SHELL ?? '/bin/sh'
+      const terminal = spawnPty(shell, [], {
+        name: 'xterm-256color',
+        cols: positiveInteger(request.query.cols, 100, 400),
+        rows: positiveInteger(request.query.rows, 30, 200),
+        cwd: project.path,
+        env: { ...process.env, TERM: 'xterm-256color' },
+      })
+      session = { id: randomUUID(), projectId: project.id, terminal, clients: new Set(), output: [], exited: false, exitCode: null }
+      terminalSessions.set(session.id, session)
+      terminal.onData(data => {
+        session!.output.push(data)
+        while (session!.output.join('').length > 262_144) session!.output.shift()
+        const frame = JSON.stringify({ type: 'output', data })
+        for (const client of session!.clients) if (client.readyState === client.OPEN) client.send(frame)
+      })
+      terminal.onExit(event => {
+        session!.exited = true
+        session!.exitCode = event.exitCode
+        const frame = JSON.stringify({ type: 'exit', ...event })
+        for (const client of session!.clients) if (client.readyState === client.OPEN) {
+          client.send(frame)
+          client.close(1000, 'Terminal exited')
+        }
+        session!.clients.clear()
+        terminalSessions.delete(session!.id)
+      })
+    }
+    if (session.cleanupTimer !== undefined) clearTimeout(session.cleanupTimer)
+    session.clients.add(socket)
+    socket.send(JSON.stringify({ type: 'session', sessionId: session.id, projectId: session.projectId }))
+    if (session.output.length > 0) socket.send(JSON.stringify({ type: 'output', data: session.output.join('') }))
+    if (session.exited) socket.send(JSON.stringify({ type: 'exit', exitCode: session.exitCode ?? 0 }))
+    const terminalSession = session
     socket.on('message', (raw: Buffer) => {
       try {
         const message = JSON.parse(raw.toString()) as { type?: string; data?: unknown; cols?: unknown; rows?: unknown }
-        if (message.type === 'input' && typeof message.data === 'string') terminal.write(message.data)
+        if (message.type === 'input' && typeof message.data === 'string') terminalSession.terminal.write(message.data)
         if (message.type === 'resize' && typeof message.cols === 'number' && typeof message.rows === 'number') {
-          terminal.resize(Math.max(2, Math.min(400, Math.floor(message.cols))), Math.max(1, Math.min(200, Math.floor(message.rows))))
+          terminalSession.terminal.resize(Math.max(2, Math.min(400, Math.floor(message.cols))), Math.max(1, Math.min(200, Math.floor(message.rows))))
+        }
+        if (message.type === 'close') {
+          terminalSession.terminal.kill()
+          terminalSessions.delete(terminalSession.id)
         }
       } catch {
         socket.send(JSON.stringify({ type: 'error', message: 'Invalid terminal frame' }))
       }
     })
     socket.on('close', () => {
-      output.dispose()
-      exit.dispose()
-      try { terminal.kill() } catch { /* process already exited */ }
+      terminalSession.clients.delete(socket)
+      if (terminalSession.clients.size === 0 && !terminalSession.exited) {
+        terminalSession.cleanupTimer = setTimeout(() => {
+          try { terminalSession.terminal.kill() } catch { /* process already exited */ }
+          terminalSessions.delete(terminalSession.id)
+        }, 15 * 60_000)
+      }
     })
   })
 
@@ -67,6 +118,25 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
     }
     send()
     const unsubscribe = core.workflow.subscribe(send)
+    socket.on('close', unsubscribe)
+  })
+
+  server.get<{ Querystring: EventQuery }>('/ws/events', { websocket: true }, (socket, request) => {
+    const projectId = request.query.projectId
+    if (projectId === undefined || core.repository.getProject(projectId) === null) {
+      socket.close(1008, 'Project not found')
+      return
+    }
+    socket.send(JSON.stringify({
+      type: 'snapshot',
+      projectId,
+      executions: core.workflow.projectExecutions(projectId),
+    }))
+    const unsubscribe = core.workflow.subscribe(event => {
+      if (event.projectId === projectId && socket.readyState === socket.OPEN) {
+        socket.send(JSON.stringify(event))
+      }
+    })
     socket.on('close', unsubscribe)
   })
 }

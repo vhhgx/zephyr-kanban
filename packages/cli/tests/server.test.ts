@@ -1,15 +1,57 @@
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 import { setup } from '../src/commands/setup.js'
+import { createKanbanCore } from '@zephyr-kanban/core'
+import { trustedBrowserOrigin } from '../src/server/auth.js'
 import { createServer } from '../src/server/create-server.js'
 
 const directories: string[] = []
+const httpServers: HttpServer[] = []
 
-afterEach(() => {
+afterEach(async () => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+  await Promise.all(httpServers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))))
 })
+
+async function bridgeHealthServer(): Promise<string> {
+  const server = createHttpServer((request, response) => {
+    if (request.headers.authorization !== 'Bearer bridge-secret') {
+      response.writeHead(403).end()
+      return
+    }
+    if (request.url === '/health') {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ service: 'zephyr-kanban-harness-bridge', adapterType: 'harness' }))
+      return
+    }
+    if (request.url === '/execute') {
+      request.resume()
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'application/x-ndjson' })
+        response.write(`${JSON.stringify({ kind: 'event', event: { type: 'session', sessionId: 'dsh-integration-session' } })}\n`)
+        response.write(`${JSON.stringify({ kind: 'event', event: { type: 'status', status: 'running' } })}\n`)
+        response.end(`${JSON.stringify({ kind: 'result', result: { summary: 'Harness integration complete', exitCode: 0, inputTokens: 20, outputTokens: 5, tokenEstimated: true } })}\n`)
+      })
+      return
+    }
+    if (request.url === '/stop') {
+      request.resume()
+      request.on('end', () => {
+        response.setHeader('content-type', 'application/json')
+        response.end(JSON.stringify({ stopped: true }))
+      })
+      return
+    }
+    response.writeHead(404).end()
+  })
+  httpServers.push(server)
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'zephyr-server-'))
@@ -26,6 +68,26 @@ function cookieHeader(response: { headers: { readonly ['set-cookie']?: unknown }
 }
 
 describe('HTTP server', () => {
+  it('rejects untrusted browser origins for WebSocket routes', () => {
+    expect(trustedBrowserOrigin('https://evil.example')).toBe(false)
+    expect(trustedBrowserOrigin('http://localhost:4178')).toBe(true)
+    expect(trustedBrowserOrigin('capacitor://localhost')).toBe(true)
+    expect(trustedBrowserOrigin(undefined)).toBe(true)
+  })
+
+  it('does not trust a spoofed X-Forwarded-For loopback address', async () => {
+    const { databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const response = await server.inject({
+      method: 'GET',
+      url: '/api/v1/projects',
+      remoteAddress: '10.20.30.40',
+      headers: { 'x-forwarded-for': '127.0.0.1' },
+    })
+    expect(response.statusCode).toBe(401)
+    await server.close()
+  })
+
   it('serves health and the project board workflow', async () => {
     const { projectPath, databaseFile } = fixture()
     const server = await createServer({ databaseFile })
@@ -73,6 +135,25 @@ describe('HTTP server', () => {
     })
     expect(response.statusCode).toBe(400)
     expect(response.json()).toMatchObject({ error: { code: 'validation' } })
+    await server.close()
+  })
+
+  it('rejects an invalid structured project review scope', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const created = await server.inject({
+      method: 'POST', url: '/api/v1/projects', payload: { name: 'Atlas', path: projectPath },
+    })
+    const projectId = (created.json() as { project: { id: string } }).project.id
+
+    const response = await server.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectId}/review`,
+      payload: { requestId: 'review-1', reviewScope: ['bugs', 'everything'] },
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toMatchObject({ error: { code: 'validation', message: 'Project review scope is invalid' } })
     await server.close()
   })
 
@@ -128,7 +209,52 @@ describe('HTTP server', () => {
     })
     expect(issuedToken.statusCode).toBe(201)
     expect(issuedToken.json()).toMatchObject({ token: { scopes: ['read', 'approve'], label: 'companion' } })
+
+    const loggedOut = await server.inject({
+      method: 'POST',
+      url: '/api/v1/auth/logout',
+      remoteAddress,
+      headers: { cookie: cookies, 'x-csrf-token': csrf },
+    })
+    expect(loggedOut.statusCode).toBe(200)
+    const revokedSession = await server.inject({
+      method: 'GET', url: '/api/v1/projects', remoteAddress, headers: { cookie: cookies },
+    })
+    expect(revokedSession.statusCode).toBe(401)
     await server.close()
+  })
+
+  it('lets approve-only tokens reject acceptance without resuming source development', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const core = createKanbanCore(databaseFile)
+    const token = core.auth.issue(['read', 'approve'], 'approval-only')
+    const project = core.projects.create({ name: 'Approval scope', path: projectPath })
+    const source = core.cards.create({ projectId: project.id, type: 'bug', title: 'Fix state', columnKey: 'test' })
+    const acceptance = core.cards.create({
+      projectId: project.id,
+      type: 'acceptance',
+      title: 'Verify state',
+      columnKey: 'test',
+      sourceCardId: source.id,
+    })
+    core.close()
+    const server = await createServer({ databaseFile })
+
+    const rejected = await server.inject({
+      method: 'POST',
+      url: `/api/v1/cards/${acceptance.id}/reject`,
+      remoteAddress: '10.0.0.8',
+      headers: { authorization: `Bearer ${token.token}` },
+      payload: { requestId: 'approval-only-reject', feedback: 'Need another pass' },
+    })
+    expect(rejected.statusCode).toBe(200)
+    await server.close()
+
+    const inspected = createKanbanCore(databaseFile)
+    expect(inspected.repository.getCard(source.id)?.columnKey).toBe('test')
+    expect(inspected.repository.getCard(acceptance.id)?.columnKey).toBe('dev')
+    expect(inspected.workflow.executions(source.id)).toHaveLength(0)
+    inspected.close()
   })
 
   it('renders card and knowledge markdown through the runtime VitePress pipeline', async () => {
@@ -144,10 +270,14 @@ describe('HTTP server', () => {
     const rendered = await server.inject({
       method: 'POST',
       url: '/api/v1/markdown/render',
-      payload: { markdown: '# Review\n\n- one\n- two' },
+      payload: { markdown: '# Review\n\nUse **workspace-write**.\n\n<script>alert(1)</script>' },
     })
     expect(rendered.statusCode).toBe(200)
-    expect((rendered.json() as { html: string }).html).toContain('<h1 id="review"')
+    const renderedHtml = (rendered.json() as { html: string }).html
+    expect(renderedHtml).toContain('<h1 data-zk-source-start="0"')
+    expect(renderedHtml).toContain('data-zk-inline-start=')
+    expect(renderedHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(renderedHtml).not.toContain('<script>')
 
     const knowledge = await server.inject({
       method: 'GET',
@@ -156,6 +286,271 @@ describe('HTTP server', () => {
     expect(knowledge.statusCode).toBe(200)
     expect(knowledge.json()).toMatchObject({ file: 'INDEX.md' })
     expect((knowledge.json() as { html: string }).html).toContain('Knowledge Index')
+    await server.close()
+  })
+
+  it('renders task list syntax as read-only checkboxes', async () => {
+    const { databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const rendered = await server.inject({
+      method: 'POST',
+      url: '/api/v1/markdown/render',
+      payload: { markdown: '- [ ] Target: CONVENTIONS.md\n- [x] 已完成项\n- [] 空框项\n- 普通列表项' },
+    })
+    expect(rendered.statusCode).toBe(200)
+    const html = (rendered.json() as { html: string }).html
+    expect(html.match(/task-checkbox/g)).toHaveLength(3)
+    expect(html.match(/task-list-item/g)?.length).toBeGreaterThanOrEqual(3)
+    expect(html).toContain('is-checked')
+    expect(html).toContain('普通列表项')
+    expect(html).not.toContain('[ ]')
+    await server.close()
+  })
+
+  it('reads and updates global settings', async () => {
+    const { databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+
+    const initial = await server.inject({ method: 'GET', url: '/api/v1/settings' })
+    expect(initial.statusCode).toBe(200)
+    expect(initial.json()).toEqual({ settings: { documentMode: 'project', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null } })
+
+    const updated = await server.inject({
+      method: 'PUT',
+      url: '/api/v1/settings',
+      payload: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs' },
+    })
+    expect(updated.statusCode).toBe(200)
+    expect(updated.json()).toEqual({ settings: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs', codexSandbox: null, defaultAdapter: null } })
+
+    const invalid = await server.inject({
+      method: 'PUT',
+      url: '/api/v1/settings',
+      payload: { defaultDocumentRoot: 'relative/docs' },
+    })
+    expect(invalid.statusCode).toBe(400)
+    await server.close()
+  })
+
+  it('serves one global board with editable card hierarchy, checklist and change history', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Atlas', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+    const createdCard = await server.inject({
+      method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Parent task' },
+    })
+    const cardId = (createdCard.json() as { card: { id: string } }).card.id
+
+    const updated = await server.inject({
+      method: 'PATCH', url: `/api/v1/cards/${cardId}`,
+      payload: { title: 'Edited parent', priority: 'high', tags: ['security', 'p0'] },
+    })
+    expect(updated.json()).toMatchObject({ card: { priority: 'high', tags: ['security', 'p0'] } })
+    await server.inject({ method: 'POST', url: `/api/v1/cards/${cardId}/checklist`, payload: { title: 'Run tests' } })
+    await server.inject({ method: 'POST', url: `/api/v1/cards/${cardId}/subtasks`, payload: { title: 'Child task' } })
+
+    const globalBoard = await server.inject({ method: 'GET', url: '/api/v1/board' })
+    expect(globalBoard.json()).toMatchObject({ projects: [{ id: projectId }], columns: expect.any(Array) })
+    const detail = await server.inject({ method: 'GET', url: `/api/v1/cards/${cardId}` })
+    expect(detail.json()).toMatchObject({
+      card: { title: 'Edited parent' },
+      checklist: [{ title: 'Run tests' }],
+      subtasks: [{ title: 'Child task', checklist: [] }],
+      changes: expect.arrayContaining([expect.objectContaining({ action: 'card.updated' })]),
+    })
+    await server.close()
+  })
+
+  it('persists card placement through the reorder endpoint', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Atlas', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+    const firstResponse = await server.inject({
+      method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'First' },
+    })
+    const secondResponse = await server.inject({
+      method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Second' },
+    })
+    const firstId = (firstResponse.json() as { card: { id: string } }).card.id
+    const secondId = (secondResponse.json() as { card: { id: string } }).card.id
+
+    const reordered = await server.inject({
+      method: 'POST', url: `/api/v1/cards/${secondId}/reorder`, payload: { beforeCardId: firstId },
+    })
+    expect(reordered.statusCode).toBe(200)
+    const board = await server.inject({ method: 'GET', url: '/api/v1/board' })
+    expect((board.json() as { cards: { id: string; columnKey: string }[] }).cards
+      .filter(card => card.columnKey === 'ready').map(card => card.id)).toEqual([secondId, firstId])
+    await server.close()
+  })
+
+  it('archives cards outside the active board and restores them with history intact', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Atlas', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+    const created = await server.inject({ method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Archive me' } })
+    const cardId = (created.json() as { card: { id: string } }).card.id
+
+    expect((await server.inject({ method: 'POST', url: `/api/v1/cards/${cardId}/archive` })).statusCode).toBe(200)
+    const active = await server.inject({ method: 'GET', url: '/api/v1/board' })
+    expect((active.json() as { cards: { id: string }[] }).cards.some(card => card.id === cardId)).toBe(false)
+    const archived = await server.inject({ method: 'GET', url: `/api/v1/cards/archived?projectId=${projectId}` })
+    expect(archived.json()).toMatchObject({ cards: [{ id: cardId, archivedAt: expect.any(Number) }] })
+
+    expect((await server.inject({ method: 'POST', url: `/api/v1/cards/${cardId}/restore` })).statusCode).toBe(200)
+    const restored = await server.inject({ method: 'GET', url: '/api/v1/board' })
+    expect((restored.json() as { cards: { id: string }[] }).cards.some(card => card.id === cardId)).toBe(true)
+    await server.close()
+  })
+
+  it('configures an external document root and creates an anchored review', async () => {
+    const { directory, projectPath, databaseFile } = fixture()
+    const docs = join(directory, 'central-docs')
+    mkdirSync(docs)
+    const filePath = join(docs, 'spec.md')
+    writeFileSync(filePath, '# API\n\nAuthenticate every request.')
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Docs', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+
+    const root = await server.inject({
+      method: 'POST', url: `/api/v1/projects/${projectId}/document-roots`, payload: { label: 'Central', path: docs },
+    })
+    expect(root.statusCode).toBe(201)
+    const index = await server.inject({ method: 'GET', url: `/api/v1/projects/${projectId}/document-roots` })
+    expect(index.json()).toMatchObject({ files: [{ relativePath: 'spec.md' }] })
+    const review = await server.inject({
+      method: 'POST', url: `/api/v1/projects/${projectId}/document-reviews`, payload: { filePath },
+    })
+    expect(review.statusCode).toBe(201)
+    expect(review.json()).toMatchObject({ review: { status: 'reviewing' }, markdown: expect.stringContaining('Authenticate') })
+    await server.close()
+  })
+
+  it('registers, renews and unregisters a live Harness bridge on loopback', async () => {
+    const { databaseFile, projectPath } = fixture()
+    const bridgeUrl = await bridgeHealthServer()
+    const server = await createServer({ databaseFile, adapterLeaseMs: 100 })
+    const payload = { registrationId: 'registration-1', bridgeUrl, token: 'bridge-secret' }
+
+    const registered = await server.inject({
+      method: 'POST', url: '/api/v1/internal/adapters/harness/register', payload,
+    })
+    expect(registered.statusCode).toBe(200)
+    expect((await server.inject({ method: 'GET', url: '/api/v1/runtime' })).json())
+      .toMatchObject({ adapters: [expect.objectContaining({ type: 'harness', available: true })] })
+
+    const projectResponse = await server.inject({
+      method: 'POST', url: '/api/v1/projects', payload: { name: 'Harness project', path: projectPath },
+    })
+    const projectId = (projectResponse.json() as { project: { id: string } }).project.id
+    const cardResponse = await server.inject({
+      method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Run through DSH' },
+    })
+    const cardId = (cardResponse.json() as { card: { id: string } }).card.id
+    expect((await server.inject({
+      method: 'POST',
+      url: `/api/v1/cards/${cardId}/transitions`,
+      payload: { toColumnKey: 'dev', requestId: 'harness-development', adapterType: 'harness', permissionMode: 'default' },
+    })).statusCode).toBe(200)
+    let card: { columnKey?: string } = {}
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      card = ((await server.inject({ method: 'GET', url: `/api/v1/cards/${cardId}` })).json() as { card: { columnKey: string } }).card
+      if (card.columnKey === 'test') break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    expect(card.columnKey).toBe('test')
+    expect(((await server.inject({ method: 'GET', url: `/api/v1/projects/${projectId}/executions` })).json() as {
+      executions: { adapterType: string; sessionId: string; status: string }[]
+    }).executions).toContainEqual(expect.objectContaining({
+      adapterType: 'harness', sessionId: 'dsh-integration-session', status: 'succeeded',
+    }))
+
+    expect((await server.inject({
+      method: 'POST', url: '/api/v1/internal/adapters/harness/register', payload,
+    })).statusCode).toBe(200)
+    expect((await server.inject({
+      method: 'POST', url: '/api/v1/internal/adapters/harness/unregister', payload: { registrationId: 'wrong' },
+    })).json()).toEqual({ unregistered: false })
+    expect((await server.inject({
+      method: 'POST', url: '/api/v1/internal/adapters/harness/unregister', payload: { registrationId: 'registration-1' },
+    })).json()).toEqual({ unregistered: true })
+    expect((await server.inject({ method: 'GET', url: '/api/v1/runtime' })).json())
+      .toMatchObject({ adapters: [] })
+    await server.close()
+  })
+
+  it('expires a Harness registration that stops renewing its loopback lease', async () => {
+    const { databaseFile } = fixture()
+    const bridgeUrl = await bridgeHealthServer()
+    const server = await createServer({ databaseFile, adapterLeaseMs: 30 })
+    await server.inject({
+      method: 'POST',
+      url: '/api/v1/internal/adapters/harness/register',
+      payload: { registrationId: 'short-lease', bridgeUrl, token: 'bridge-secret' },
+    })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect((await server.inject({ method: 'GET', url: '/api/v1/runtime' })).json()).toMatchObject({ adapters: [] })
+    await server.close()
+  })
+
+  it('rejects non-loopback and non-loopback-URL Harness registrations', async () => {
+    const { databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const remote = await server.inject({
+      method: 'POST',
+      url: '/api/v1/internal/adapters/harness/register',
+      remoteAddress: '10.0.0.8',
+      payload: { registrationId: 'remote', bridgeUrl: 'http://127.0.0.1:1', token: 'secret' },
+    })
+    expect(remote.statusCode).toBe(401)
+    const externalUrl = await server.inject({
+      method: 'POST',
+      url: '/api/v1/internal/adapters/harness/register',
+      payload: { registrationId: 'external', bridgeUrl: 'https://example.com/bridge', token: 'secret' },
+    })
+    expect(externalUrl.statusCode).toBe(400)
+    await server.close()
+  })
+
+  it('reserves filesystem-bearing project and document-root configuration for admin tokens', async () => {
+    const { directory, projectPath, databaseFile } = fixture()
+    const core = createKanbanCore(databaseFile)
+    const writer = core.auth.issue(['read', 'write', 'terminal'], 'writer')
+    const admin = core.auth.issue(['admin'], 'administrator')
+    core.close()
+    const server = await createServer({ databaseFile })
+    const remoteAddress = '10.0.0.9'
+
+    const writerProject = await server.inject({
+      method: 'POST', url: '/api/v1/projects', remoteAddress,
+      headers: { authorization: `Bearer ${writer.token}` },
+      payload: { name: 'Escalated root', path: '/' },
+    })
+    expect(writerProject.statusCode).toBe(403)
+    const adminProject = await server.inject({
+      method: 'POST', url: '/api/v1/projects', remoteAddress,
+      headers: { authorization: `Bearer ${admin.token}` },
+      payload: { name: 'Controlled project', path: projectPath },
+    })
+    expect(adminProject.statusCode).toBe(201)
+    const projectId = (adminProject.json() as { project: { id: string } }).project.id
+
+    const writerRoot = await server.inject({
+      method: 'POST', url: `/api/v1/projects/${projectId}/document-roots`, remoteAddress,
+      headers: { authorization: `Bearer ${writer.token}` },
+      payload: { label: 'Outside', path: directory },
+    })
+    expect(writerRoot.statusCode).toBe(403)
+    const adminRoot = await server.inject({
+      method: 'POST', url: `/api/v1/projects/${projectId}/document-roots`, remoteAddress,
+      headers: { authorization: `Bearer ${admin.token}` },
+      payload: { label: 'Controlled docs', path: directory },
+    })
+    expect(adminRoot.statusCode).toBe(201)
     await server.close()
   })
 })

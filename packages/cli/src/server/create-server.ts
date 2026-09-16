@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import fastifyCookie from '@fastify/cookie'
 import fastifyCors from '@fastify/cors'
 import fastifyStatic from '@fastify/static'
-import { createKanbanCore, type AgentAdapter } from '@zephyr-kanban/core'
+import { createKanbanCore } from '@zephyr-kanban/core'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { installAuth } from './auth.js'
 import { installErrorHandler } from './http-errors.js'
@@ -13,13 +13,20 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
 import { registerProjectRoutes } from './routes/projects.js'
 import { registerTokenRoutes } from './routes/tokens.js'
+import { registerRuntimeRoutes } from './routes/runtime.js'
+import { registerDocumentRoutes } from './routes/documents.js'
+import { registerFilesystemRoutes } from './routes/filesystem.js'
+import { registerAdapterRoutes } from './routes/adapters.js'
+import { registerSettingsRoutes } from './routes/settings.js'
+import { registerRequirementSessionRoutes } from './routes/requirement-sessions.js'
 
 export interface CreateServerOptions {
   readonly databaseFile: string
   readonly webRoot?: string
   readonly logger?: boolean
-  readonly adapters?: readonly unknown[]
+  readonly adapters?: readonly Parameters<ReturnType<typeof createKanbanCore>['workflow']['registerAdapter']>[0][]
   readonly defaultAdapter?: string
+  readonly adapterLeaseMs?: number
 }
 
 function defaultWebRoot(): string | undefined {
@@ -34,7 +41,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   const core = createKanbanCore(options.databaseFile, {
     ...(options.defaultAdapter === undefined ? {} : { defaultAdapter: options.defaultAdapter }),
   })
-  for (const adapter of options.adapters ?? []) core.workflow.registerAdapter(adapter as AgentAdapter)
+  for (const adapter of options.adapters ?? []) core.workflow.registerAdapter(adapter)
   installErrorHandler(server)
 
   await server.register(fastifyCookie)
@@ -44,7 +51,8 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
     origin(origin, callback) {
       if (origin === undefined
         || /^(capacitor|https?):\/\/localhost(?::\d+)?$/.test(origin)
-        || /^https?:\/\/127\.0\.0\.1(?::\d+)?$/.test(origin)) {
+        || /^https?:\/\/127\.\d+\.\d+\.\d+(?::\d+)?$/.test(origin)
+        || /^https?:\/\/\[::1\](?::\d+)?$/.test(origin)) {
         callback(null, true)
         return
       }
@@ -59,6 +67,14 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   registerKnowledgeRoutes(server, core)
   registerNotificationRoutes(server, core)
   registerTokenRoutes(server, core)
+  registerRuntimeRoutes(server, core)
+  registerDocumentRoutes(server, core)
+  registerFilesystemRoutes(server)
+  registerSettingsRoutes(server, core)
+  registerRequirementSessionRoutes(server, core)
+  registerAdapterRoutes(server, core, {
+    ...(options.adapterLeaseMs === undefined ? {} : { leaseMs: options.adapterLeaseMs }),
+  })
   await registerRealtime(server, core)
   core.workflow.recover()
 
@@ -66,7 +82,6 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   if (webRoot !== undefined && existsSync(webRoot)) {
     await server.register(fastifyStatic, {
       root: webRoot,
-      wildcard: false,
     })
     server.setNotFoundHandler((request, reply) => {
       if (request.url.startsWith('/api/')) {
@@ -77,7 +92,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   }
 
   server.addHook('onClose', async () => {
-    for (const adapter of options.adapters ?? []) await (adapter as AgentAdapter).stop()
+    for (const adapter of options.adapters ?? []) await adapter.stop()
     await core.workflow.waitForIdle()
     core.close()
   })

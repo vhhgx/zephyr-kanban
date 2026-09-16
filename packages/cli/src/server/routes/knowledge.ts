@@ -6,17 +6,10 @@ import {
   type MemoryEntryType,
 } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
-import { createMarkdownRenderer } from 'vitepress'
+import { renderMarkdown } from '../markdown.js'
 
 interface ProjectParams { id: string }
 interface FileParams extends ProjectParams { file: string }
-
-let rendererPromise: ReturnType<typeof createMarkdownRenderer> | undefined
-
-function renderer() {
-  rendererPromise ??= createMarkdownRenderer(process.cwd())
-  return rendererPromise
-}
 
 function knowledgeFile(value: string): KnowledgeFile {
   if (!(KNOWLEDGE_FILES as readonly string[]).includes(value)) {
@@ -33,18 +26,50 @@ export function registerKnowledgeRoutes(server: FastifyInstance, core: KanbanCor
   server.get<{ Params: FileParams }>('/api/v1/projects/:id/knowledge/:file', async request => {
     const file = knowledgeFile(request.params.file)
     const markdown = core.knowledge.read(request.params.id, file)
-    return { file, markdown, html: await (await renderer()).render(markdown) }
+    return { file, markdown, html: await renderMarkdown(markdown) }
   })
+
+  server.patch<{ Params: FileParams; Body: { content?: unknown } }>('/api/v1/projects/:id/knowledge/:file', async (request, reply) => {
+    if (typeof request.body?.content !== 'string') {
+      return reply.status(400).send({ error: { code: 'validation', message: 'Knowledge content is required' } })
+    }
+    const file = knowledgeFile(request.params.file)
+    const result = core.knowledge.write(request.params.id, file, request.body.content)
+    const markdown = core.knowledge.read(request.params.id, file)
+    return { file, archived: result.archived, words: result.words, markdown, html: await renderMarkdown(markdown) }
+  })
+
+  server.patch<{ Params: FileParams; Body: { injected?: unknown } }>('/api/v1/projects/:id/knowledge/:file/injected', async (request, reply) => {
+    if (typeof request.body?.injected !== 'boolean') {
+      return reply.status(400).send({ error: { code: 'validation', message: 'injected must be a boolean' } })
+    }
+    return { entry: core.knowledge.setInjected(request.params.id, knowledgeFile(request.params.file), request.body.injected) }
+  })
+
+  server.get<{ Params: ProjectParams }>('/api/v1/projects/:id/knowledge-archives', async request => ({
+    files: core.knowledge.listArchives(request.params.id),
+  }))
+
+  server.get<{ Params: ProjectParams & { name: string } }>('/api/v1/projects/:id/knowledge-archive/:name', async request => {
+    const markdown = core.knowledge.readArchive(request.params.id, request.params.name)
+    return { name: request.params.name, markdown, html: await renderMarkdown(markdown) }
+  })
+
+  server.get<{ Params: ProjectParams; Querystring: { cardId?: string } }>('/api/v1/projects/:id/knowledge-context', async request => ({
+    prompt: typeof request.query.cardId === 'string' && request.query.cardId !== ''
+      ? core.knowledge.context(request.query.cardId).prompt
+      : core.knowledge.injectionPreview(request.params.id).prompt,
+  }))
 
   server.post<{
     Params: ProjectParams
-    Body: { type?: unknown; title?: unknown; content?: unknown; targetFile?: unknown }
+    Body: { type?: unknown; title?: unknown; content?: unknown; targetFile?: unknown; target_file?: unknown }
   }>('/api/v1/projects/:id/memory-write', async (request, reply) => {
     const body = request.body ?? {}
     if (!['decision', 'convention', 'finding'].includes(String(body.type))
       || typeof body.title !== 'string'
       || typeof body.content !== 'string'
-      || typeof body.targetFile !== 'string') {
+      || typeof (body.target_file ?? body.targetFile) !== 'string') {
       return reply.status(400).send({ error: { code: 'validation', message: 'Memory write payload is invalid' } })
     }
     return {
@@ -52,7 +77,7 @@ export function registerKnowledgeRoutes(server: FastifyInstance, core: KanbanCor
         type: body.type as MemoryEntryType,
         title: body.title,
         content: body.content,
-        targetFile: knowledgeFile(body.targetFile),
+        targetFile: knowledgeFile(String(body.target_file ?? body.targetFile)),
       }),
     }
   })
@@ -66,6 +91,6 @@ export function registerKnowledgeRoutes(server: FastifyInstance, core: KanbanCor
     if (typeof request.body?.markdown !== 'string' || request.body.markdown.length > 131_072) {
       return reply.status(400).send({ error: { code: 'validation', message: 'Markdown payload is invalid' } })
     }
-    return { html: await (await renderer()).render(request.body.markdown) }
+    return { html: await renderMarkdown(request.body.markdown) }
   })
 }
