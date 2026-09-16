@@ -12,6 +12,8 @@ import type {
 interface CommandInvocation {
   readonly command: string
   readonly args: readonly string[]
+  readonly stdin?: string
+  readonly env?: Readonly<Record<string, string>>
 }
 
 export abstract class ProcessAgentAdapter implements AgentAdapter {
@@ -21,6 +23,15 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
   protected abstract runInvocation(task: AgentTask, context: AgentContext): CommandInvocation
   protected abstract resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext): CommandInvocation
   protected abstract parseSessionId(line: string): string | null
+
+  /**
+   * 从一行 stdout 中提取要展示给用户的文本增量。
+   * 返回 null 表示该行不是结构化输出（按原始文本展示）；返回 [] 表示
+   * 该行是无需展示的结构化事件。子类可覆写以适配各自的 JSONL 方言。
+   */
+  protected parseStdoutText(line: string): readonly string[] | null {
+    return jsonTextFragments(line)
+  }
 
   async run(
     task: AgentTask,
@@ -66,11 +77,16 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     let currentSessionId = fallbackSessionId
     const child = spawn(invocation.command, [...invocation.args], {
       cwd,
-      env: { ...process.env, NO_COLOR: '1' },
+      env: { ...process.env, NO_COLOR: '1', ...invocation.env },
       shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      // Codex 0.144 treats an ignored stdin as an unfinished additional
+      // prompt even when a positional prompt is supplied. Open and close the
+      // pipe explicitly so it receives EOF instead of waiting indefinitely.
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
+    if (invocation.stdin !== undefined) child.stdin?.end(invocation.stdin)
+    else child.stdin?.end()
     this.processes.set(fallbackSessionId, child)
     onEvent({ type: 'session', sessionId: fallbackSessionId })
     onEvent({ type: 'status', status: 'running' })
@@ -79,29 +95,60 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     const stderr: string[] = []
     const semanticOutput: string[] = []
     let lineBuffer = ''
+    let sawStructuredStdout = false
     const capture = (target: string[], text: string): void => {
       target.push(text)
       while (target.reduce((sum, item) => sum + item.length, 0) > 262_144) target.shift()
     }
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
+    // session 发现对 stdout 和 stderr 都生效：kimi 等 CLI 只在 stderr 的
+    // 恢复提示里打印 session id，结构化 JSONL 里不一定带。
+    const discoverSession = (line: string): void => {
+      const discovered = this.parseSessionId(line)
+      if (discovered === null || discovered === currentSessionId) return
+      currentSessionId = discovered
+      this.processes.set(discovered, child)
+      onEvent({ type: 'session', sessionId: discovered })
+    }
+    const publishStdoutLine = (line: string): void => {
+      const parsed = this.parseStdoutText(line)
+      if (parsed === null) {
+        if (line.trim() === '') return
+        capture(semanticOutput, line)
+        onEvent({ type: 'stdout', text: line + '\n' })
+      } else {
+        sawStructuredStdout = true
+        for (const text of parsed) {
+          capture(semanticOutput, text)
+          onEvent({ type: 'stdout', text })
+        }
+        // Codex emits turn.completed but can keep the process alive while an
+        // optional MCP worker is shutting down. End the one-shot invocation
+        // after the final response has been published instead of waiting for
+        // a never-ending stdin/worker lifecycle.
+        try {
+          const event = JSON.parse(line) as { type?: unknown }
+          if (event.type === 'turn.completed') setTimeout(() => { if (child.exitCode === null) child.kill('SIGTERM') }, 50).unref()
+        } catch { /* non-JSON output is handled above */ }
+      }
+      discoverSession(line)
+    }
     child.stdout.on('data', (chunk: string) => {
       capture(stdout, chunk)
-      onEvent({ type: 'stdout', text: chunk })
       lineBuffer += chunk
       const lines = lineBuffer.split(/\r?\n/)
       lineBuffer = lines.pop() ?? ''
-      for (const line of lines) {
-        for (const text of jsonTextFragments(line)) capture(semanticOutput, text)
-        const discovered = this.parseSessionId(line)
-        if (discovered === null || discovered === currentSessionId) continue
-        currentSessionId = discovered
-        this.processes.set(discovered, child)
-        onEvent({ type: 'session', sessionId: discovered })
-      }
+      for (const line of lines) publishStdoutLine(line)
     })
+    let stderrLineBuffer = ''
     child.stderr.on('data', (chunk: string) => {
       capture(stderr, chunk)
+      stderrLineBuffer += chunk
+      const lines = stderrLineBuffer.split(/\r?\n/)
+      stderrLineBuffer = lines.pop() ?? ''
+      for (const line of lines) discoverSession(line)
+      if (chunk.includes('Reading additional input from stdin')) return
       onEvent({ type: 'stderr', text: chunk })
     })
 
@@ -109,9 +156,12 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       child.once('error', reject)
       child.once('close', (code, signal) => {
         for (const [key, value] of this.processes) if (value === child) this.processes.delete(key)
-        if (lineBuffer !== '') for (const text of jsonTextFragments(lineBuffer)) capture(semanticOutput, text)
-        const output = (semanticOutput.length > 0 ? semanticOutput.join('\n') : stdout.join('')).trim()
-        const errorOutput = stderr.join('').trim()
+        if (lineBuffer !== '') publishStdoutLine(lineBuffer)
+        if (stderrLineBuffer !== '') discoverSession(stderrLineBuffer)
+        const output = (semanticOutput.length > 0
+          ? semanticOutput.join('\n')
+          : sawStructuredStdout ? '' : stdout.join('')).trim()
+        const errorOutput = sanitizeStderr(stderr.join(''))
         const summary = output || errorOutput || (signal === null ? 'Agent process finished without output' : `Agent stopped by ${signal}`)
         const exitCode = code
         onEvent({ type: 'status', status: code === 0 ? 'completed' : signal === null ? 'failed' : 'cancelled' })
@@ -132,9 +182,41 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
   }
 }
 
-function jsonTextFragments(line: string): readonly string[] {
+function sanitizeStderr(value: string): string {
+  const lines = value.split(/\r?\n/)
+  const visible = lines.filter(line => {
+    const text = line.trim()
+    if (text === '' || text.includes('Reading additional input from stdin')) return false
+    // Optional MCP servers must not turn a successful Agent answer into a
+    // failed-looking execution summary when OAuth/permission is unavailable.
+    if (text.includes('rmcp::transport::worker')) return false
+    if (text.includes('AuthRequiredError') || text.includes('invalid_token')) return false
+    if (/UnexpectedServerResponse\("HTTP 403/.test(text)) return false
+    return true
+  })
+  return visible.join('\n').trim()
+}
+
+export function jsonTextFragments(line: string): readonly string[] | null {
   try {
     const value = JSON.parse(line) as unknown
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      const record = value as Record<string, unknown>
+      const type = record.type
+      if (typeof type === 'string' && (type.endsWith('.delta') || type === 'response.output_text.delta')) {
+        const delta = record.delta ?? record.text ?? record.output_text
+        return typeof delta === 'string' && delta.length > 0 ? [delta] : []
+      }
+      if (type === 'item.started' || type === 'item.completed') {
+        const item = typeof record.item === 'object' && record.item !== null
+          ? record.item as Record<string, unknown>
+          : null
+        return item?.type === 'agent_message' && typeof item.text === 'string' && item.text.trim() !== ''
+          ? [item.text]
+          : []
+      }
+      if (typeof type === 'string' && (type.startsWith('turn.') || type.startsWith('thread.'))) return []
+    }
     const found: string[] = []
     const visit = (candidate: unknown, key = ''): void => {
       if (typeof candidate === 'string') {
@@ -149,18 +231,20 @@ function jsonTextFragments(line: string): readonly string[] {
       for (const [childKey, child] of Object.entries(candidate)) visit(child, childKey)
     }
     visit(value)
-    return found
+    return [...new Set(found)]
   } catch {
-    return []
+    return null
   }
 }
 
 export function jsonSessionId(line: string): string | null {
   try {
     const value = JSON.parse(line) as Record<string, unknown>
-    for (const key of ['session_id', 'sessionId', 'thread_id', 'threadId']) {
+    for (const key of ['session_id', 'sessionId', 'sessionID', 'thread_id', 'threadId']) {
       if (typeof value[key] === 'string' && value[key] !== '') return value[key]
     }
+    // pi 的 JSON 模式首行是 {"type":"session","id":...}
+    if (value.type === 'session' && typeof value.id === 'string' && value.id !== '') return value.id
     const nested = value.session ?? value.thread
     if (typeof nested === 'object' && nested !== null) {
       const id = (nested as Record<string, unknown>).id

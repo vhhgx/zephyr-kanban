@@ -38,9 +38,10 @@ program.command('web')
   .option('--host <host>', 'Address to bind', '127.0.0.1')
   .option('--port <port>', 'Port to bind', '4178')
   .option('--database <path>', 'Use a specific SQLite database')
-  .option('--adapter <adapter>', 'Default Agent adapter (codex or claude)', 'codex')
+  .option('--adapter <adapter>', 'Default Agent adapter (codex, claude, pi, opencode, command-code or kimi)', 'codex')
   .option('--claude-permission-mode <mode>', 'Claude Code permission mode')
   .option('--codex-sandbox <mode>', 'Codex sandbox mode')
+  .option('--codex-ignore-user-config', 'Ignore ~/.codex/config.toml (providers, MCP) in executions')
   .action(async (options: {
     host: string
     port: string
@@ -48,6 +49,7 @@ program.command('web')
     adapter: string
     claudePermissionMode?: string
     codexSandbox?: string
+    codexIgnoreUserConfig?: boolean
   }) => {
     await startWeb(options)
   })
@@ -63,7 +65,7 @@ const token = program.command('token').description('Manage access tokens')
 
 token.command('create')
   .requiredOption('--label <label>', 'Human-readable token label')
-  .option('--scopes <scopes>', 'Comma-separated scopes', 'read,approve')
+  .option('--scopes <scopes>', 'Comma-separated scopes', 'read,approve,write,terminal')
   .option('--database <path>', 'Use a specific SQLite database')
   .action((options: { label: string; scopes: string; database?: string }) => {
     process.stdout.write(`${JSON.stringify(issueToken(options), null, 2)}\n`)

@@ -1,7 +1,12 @@
+import { createKanbanCore } from '@zephyr-kanban/core'
 import { databasePath } from '../config/paths.js'
 import { createServer } from '../server/create-server.js'
 import { ClaudeCodeAdapter } from '../agents/claude-adapter.js'
-import { CodexAdapter } from '../agents/codex-adapter.js'
+import { CodexAdapter, detectCodexSandbox } from '../agents/codex-adapter.js'
+import { CommandCodeAdapter } from '../agents/command-code-adapter.js'
+import { KimiAdapter } from '../agents/kimi-adapter.js'
+import { OpencodeAdapter } from '../agents/opencode-adapter.js'
+import { PiAdapter } from '../agents/pi-adapter.js'
 
 export interface WebOptions {
   readonly host: string
@@ -10,22 +15,56 @@ export interface WebOptions {
   readonly adapter: string
   readonly claudePermissionMode?: string
   readonly codexSandbox?: string
+  readonly codexIgnoreUserConfig?: boolean
+}
+
+/**
+ * Codex 沙箱模式解析顺序：--codex-sandbox 启动参数 > 全局设置（codexSandbox）> 启动探测。
+ * 探测失败（bwrap 不可用的内核）自动回退 danger-full-access 并给出启动警告。
+ */
+function resolveCodexSandbox(databaseFile: string, explicit: string | undefined): { sandbox: string; note: string | null } {
+  if (explicit !== undefined) return { sandbox: explicit, note: null }
+  const core = createKanbanCore(databaseFile)
+  let configured: string | null = null
+  try {
+    configured = core.settings.get().codexSandbox
+  } finally {
+    core.close()
+  }
+  if (configured !== null) return { sandbox: configured, note: null }
+  const detected = detectCodexSandbox()
+  return {
+    sandbox: detected,
+    note: detected === 'danger-full-access'
+      ? 'codex bwrap sandbox is unavailable on this host; falling back to danger-full-access (set one explicitly in 设置 → Codex 执行沙箱 to silence this)'
+      : null,
+  }
 }
 
 export async function startWeb(options: WebOptions): Promise<void> {
   const port = Number.parseInt(options.port, 10)
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('Port must be between 1 and 65535')
+  const databaseFile = options.database ?? databasePath()
+  const codex = resolveCodexSandbox(databaseFile, options.codexSandbox)
   const server = await createServer({
-    databaseFile: options.database ?? databasePath(),
+    databaseFile,
     logger: true,
     defaultAdapter: options.adapter,
     adapters: [
-      new CodexAdapter({ ...(options.codexSandbox === undefined ? {} : { sandbox: options.codexSandbox }) }),
+      new CodexAdapter({
+        sandbox: codex.sandbox,
+        ...(options.codexIgnoreUserConfig === undefined ? {} : { ignoreUserConfig: options.codexIgnoreUserConfig }),
+      }),
       new ClaudeCodeAdapter({
         ...(options.claudePermissionMode === undefined ? {} : { permissionMode: options.claudePermissionMode }),
       }),
+      new PiAdapter(),
+      new OpencodeAdapter(),
+      new CommandCodeAdapter(),
+      new KimiAdapter(),
     ],
   })
+  if (codex.note !== null) server.log.warn(codex.note)
   const address = await server.listen({ host: options.host, port })
   server.log.info(`zephyr-kanban ready at ${address}`)
 }

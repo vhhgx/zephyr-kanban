@@ -1,16 +1,64 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentContext, AgentEvent, AgentTask } from '@zephyr-kanban/core'
 import { ClaudeCodeAdapter } from '../src/agents/claude-adapter.js'
-import { CodexAdapter } from '../src/agents/codex-adapter.js'
+import { CodexAdapter, detectCodexSandbox } from '../src/agents/codex-adapter.js'
+import { CommandCodeAdapter } from '../src/agents/command-code-adapter.js'
+import { HarnessBridgeAdapter } from '../src/agents/harness-bridge-adapter.js'
+import { KimiAdapter } from '../src/agents/kimi-adapter.js'
+import { OpencodeAdapter } from '../src/agents/opencode-adapter.js'
+import { PiAdapter } from '../src/agents/pi-adapter.js'
 
 const directories: string[] = []
+const servers: Server[] = []
 
-afterEach(() => {
+afterEach(async () => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+  await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))))
 })
+
+async function harnessBridge(): Promise<{ url: string; calls: string[] }> {
+  const calls: string[] = []
+  const server = createServer((request, response) => {
+    if (request.headers.authorization !== 'Bearer bridge-secret') {
+      response.writeHead(403).end()
+      return
+    }
+    if (request.url === '/health') {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ service: 'zephyr-kanban-harness-bridge', adapterType: 'harness' }))
+      return
+    }
+    if (request.url === '/stop') {
+      calls.push('stop')
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ stopped: true }))
+      return
+    }
+    if (request.url === '/execute') {
+      const chunks: Uint8Array[] = []
+      request.on('data', chunk => { chunks.push(chunk as Uint8Array) })
+      request.on('end', () => {
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { operation: string; sessionId?: string }
+        calls.push(input.operation)
+        const sessionId = input.sessionId ?? 'dsh-session'
+        response.writeHead(200, { 'content-type': 'application/x-ndjson' })
+        response.write(`${JSON.stringify({ kind: 'event', event: { type: 'session', sessionId } })}\n`)
+        response.write(`${JSON.stringify({ kind: 'event', event: { type: 'stdout', text: 'Harness output' } })}\n`)
+        response.end(`${JSON.stringify({ kind: 'result', result: { summary: 'Harness complete', exitCode: 0, inputTokens: 10, outputTokens: 4, tokenEstimated: true } })}\n`)
+      })
+      return
+    }
+    response.writeHead(404).end()
+  })
+  servers.push(server)
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, calls }
+}
 
 function executable(): { directory: string; filename: string } {
   const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-'))
@@ -42,6 +90,7 @@ describe('CLI Agent adapters', () => {
 
     const run = await adapter.run(task, fixture.directory, context, event => events.push(event))
     const runResult = await run.completed
+    // 通用夹具不叫 codex，prompt 走 argv；真实 codex 二进制的 stdin 分支在下方单独覆盖
     expect(JSON.parse(runResult.summary)).toEqual(['exec', '--json', '--sandbox', 'workspace-write', 'stable prompt'])
     expect(run.sessionId).toBe('remote-session')
     expect(runResult).toMatchObject({ exitCode: 0, tokenEstimated: true })
@@ -49,8 +98,46 @@ describe('CLI Agent adapters', () => {
 
     const resumed = await adapter.resume('existing-session', task, fixture.directory, context, () => {})
     expect(JSON.parse((await resumed.completed).summary)).toEqual([
-      'exec', 'resume', '--json', '--sandbox', 'workspace-write', 'existing-session', 'stable prompt',
+      'exec', '--sandbox', 'workspace-write', 'resume', '--json', 'existing-session', 'stable prompt',
     ])
+
+    // 显式开启隔离时才忽略用户配置
+    const isolated = new CodexAdapter({ executable: fixture.filename, sandbox: 'workspace-write', ignoreUserConfig: true })
+    const isolatedRun = await isolated.run(task, fixture.directory, context, () => {})
+    expect(JSON.parse((await isolatedRun.completed).summary)).toEqual([
+      'exec', '--json', '--ignore-user-config', '--sandbox', 'workspace-write', 'stable prompt',
+    ])
+    await adapter.stop()
+    await isolated.stop()
+  })
+
+  it('passes the prompt to the real codex binary via stdin with an argv placeholder', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-codex-'))
+    directories.push(directory)
+    const filename = join(directory, 'codex')
+    writeFileSync(filename, [
+      '#!/usr/bin/env node',
+      'let stdin = ""',
+      'process.stdin.on("data", chunk => { stdin += chunk })',
+      'process.stdin.on("end", () => {',
+      '  console.log(JSON.stringify({ session_id: "remote-session", result: JSON.stringify({ argv: process.argv.slice(2), stdin }) }))',
+      '})',
+      '',
+    ].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    const adapter = new CodexAdapter({ executable: filename, sandbox: 'workspace-write' })
+
+    const run = await adapter.run(task, directory, context, () => {})
+    expect(JSON.parse((await run.completed).summary)).toEqual({
+      argv: ['exec', '--json', '--sandbox', 'workspace-write', '-'],
+      stdin: 'stable prompt',
+    })
+
+    const resumed = await adapter.resume('existing-session', task, directory, context, () => {})
+    expect(JSON.parse((await resumed.completed).summary)).toEqual({
+      argv: ['exec', '--sandbox', 'workspace-write', 'resume', '--json', 'existing-session', '-'],
+      stdin: 'stable prompt',
+    })
     await adapter.stop()
   })
 
@@ -69,5 +156,194 @@ describe('CLI Agent adapters', () => {
       '--resume', 'claude-session',
     ])
     await adapter.stop()
+  })
+
+  it('emits only assistant text from Codex JSONL and hides command protocol events', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-jsonl-'))
+    directories.push(directory)
+    const filename = join(directory, 'codex-jsonl-fixture.mjs')
+    writeFileSync(filename, [
+      '#!/usr/bin/env node',
+      'console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-1" }))',
+      'console.log(JSON.stringify({ type: "item.started", item: { id: "item-1", type: "command_execution", command: "sed missing.md" } }))',
+      'console.log(JSON.stringify({ type: "item.completed", item: { id: "item-1", type: "command_execution", command: "sed missing.md", aggregated_output: "No such file", exit_code: 2, status: "failed" } }))',
+      'console.log(JSON.stringify({ type: "item.completed", item: { id: "item-2", type: "agent_message", text: "最终回答" } }))',
+      '',
+    ].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    const adapter = new CodexAdapter({ executable: filename })
+    const events: AgentEvent[] = []
+
+    const handle = await adapter.run(task, directory, context, event => events.push(event))
+    const result = await handle.completed
+
+    expect(result.summary).toBe('最终回答')
+    expect(events.filter(event => event.type === 'stdout')).toEqual([{ type: 'stdout', text: '最终回答' }])
+    expect(events).toContainEqual({ type: 'session', sessionId: 'thread-1' })
+  })
+
+  it('runs pi in JSON mode, streams text deltas and resumes by session', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-pi-'))
+    directories.push(directory)
+    const filename = join(directory, 'pi-fixture.mjs')
+    writeFileSync(filename, [
+      '#!/usr/bin/env node',
+      'console.log(JSON.stringify({ type: "session", version: 3, id: "pi-session-1", timestamp: "t", cwd: "/x" }))',
+      'console.log(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你好" } }))',
+      'console.log(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "，世界" } }))',
+      'console.log(JSON.stringify({ type: "tool_execution_start", toolCallId: "call_1", toolName: "bash", args: {} }))',
+      'console.log(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: JSON.stringify(process.argv.slice(2)) } }))',
+      'console.log(JSON.stringify({ type: "agent_end", messages: [], willRetry: false }))',
+      '',
+    ].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    const adapter = new PiAdapter({ executable: filename })
+    const events: AgentEvent[] = []
+
+    const run = await adapter.run(task, directory, context, event => events.push(event))
+    const result = await run.completed
+    expect(run.sessionId).toBe('pi-session-1')
+    expect(events.filter(event => event.type === 'stdout')).toEqual([
+      { type: 'stdout', text: '你好' },
+      { type: 'stdout', text: '，世界' },
+      { type: 'stdout', text: JSON.stringify(['--mode', 'json', 'stable prompt']) },
+    ])
+    expect(result.summary).toContain('你好')
+
+    const readOnly = new PiAdapter({ executable: filename, permissionMode: 'read-only' })
+    const readOnlyRun = await readOnly.run(task, directory, context, () => {})
+    expect((await readOnlyRun.completed).summary).toContain(JSON.stringify(['--mode', 'json', '--tools', 'read,grep,find,ls', 'stable prompt']))
+
+    const resumed = await adapter.resume('pi-session-1', task, directory, context, () => {})
+    expect((await resumed.completed).summary).toContain(JSON.stringify(['--mode', 'json', '--session', 'pi-session-1', 'stable prompt']))
+    await adapter.stop()
+    await readOnly.stop()
+  })
+
+  it('runs opencode with --auto, discovers sessionID and injects read-only permissions via env', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-opencode-'))
+    directories.push(directory)
+    const filename = join(directory, 'opencode-fixture.mjs')
+    writeFileSync(filename, [
+      '#!/usr/bin/env node',
+      'const payload = JSON.stringify({ argv: process.argv.slice(2), permission: process.env.OPENCODE_PERMISSION ?? null })',
+      'console.log(JSON.stringify({ type: "text", timestamp: 1, sessionID: "ses_test", part: { type: "text", text: payload } }))',
+      'console.log(JSON.stringify({ type: "step_finish", timestamp: 2, sessionID: "ses_test", part: { reason: "stop", tokens: { input: 1, output: 1 } } }))',
+      '',
+    ].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    const adapter = new OpencodeAdapter({ executable: filename })
+    const events: AgentEvent[] = []
+
+    const run = await adapter.run(task, directory, context, event => events.push(event))
+    const runPayload = JSON.parse((await run.completed).summary)
+    expect(runPayload).toEqual({ argv: ['run', 'stable prompt', '--format', 'json', '--auto'], permission: null })
+    expect(events).toContainEqual({ type: 'session', sessionId: 'ses_test' })
+
+    const readOnly = new OpencodeAdapter({ executable: filename, permissionMode: 'read-only' })
+    const readOnlyRun = await readOnly.run(task, directory, context, () => {})
+    const readOnlyPayload = JSON.parse((await readOnlyRun.completed).summary)
+    expect(readOnlyPayload.argv).toEqual(['run', 'stable prompt', '--format', 'json', '--auto'])
+    expect(JSON.parse(readOnlyPayload.permission)).toMatchObject({ edit: 'deny', bash: 'deny' })
+
+    const resumed = await adapter.resume('ses_test', task, directory, context, () => {})
+    expect(JSON.parse((await resumed.completed).summary).argv)
+      .toEqual(['run', 'stable prompt', '--format', 'json', '--auto', '--session', 'ses_test'])
+    await adapter.stop()
+    await readOnly.stop()
+  })
+
+  it('maps Command Code permission modes and reads the final result line', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-cmd-'))
+    directories.push(directory)
+    const filename = join(directory, 'command-code-fixture.mjs')
+    writeFileSync(filename, [
+      '#!/usr/bin/env node',
+      'console.log(JSON.stringify({ type: "event", event: { type: "tool_running", toolCallId: "t1", toolName: "read_file" } }))',
+      'console.log(JSON.stringify({ type: "result", subtype: "success", sessionId: "cmd-session", stopReason: "end_turn", finalText: JSON.stringify(process.argv.slice(2)) }))',
+      '',
+    ].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    const adapter = new CommandCodeAdapter({ executable: filename })
+    const events: AgentEvent[] = []
+
+    const run = await adapter.run(task, directory, context, event => events.push(event))
+    const result = await run.completed
+    expect(JSON.parse(result.summary)).toEqual(['-p', 'stable prompt', '--output-format', 'json', '--permission-mode', 'auto-accept'])
+    expect(events).toContainEqual({ type: 'session', sessionId: 'cmd-session' })
+    expect(events.filter(event => event.type === 'stdout')).toHaveLength(1)
+
+    const yolo = new CommandCodeAdapter({ executable: filename, permissionMode: 'yolo' })
+    const yoloRun = await yolo.run(task, directory, context, () => {})
+    expect(JSON.parse((await yoloRun.completed).summary)).toEqual(['-p', 'stable prompt', '--output-format', 'json', '--yolo'])
+
+    const resumed = await adapter.resume('cmd-session', task, directory, context, () => {})
+    expect(JSON.parse((await resumed.completed).summary)).toEqual([
+      '-p', 'stable prompt', '--output-format', 'json', '--permission-mode', 'auto-accept', '--resume', 'cmd-session',
+    ])
+    await adapter.stop()
+    await yolo.stop()
+  })
+
+  it('runs kimi in stream-json mode and discovers the session id from the stderr hint', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-kimi-'))
+    directories.push(directory)
+    const filename = join(directory, 'kimi-fixture.mjs')
+    writeFileSync(filename, [
+      '#!/usr/bin/env node',
+      'console.log(JSON.stringify({ role: "assistant", content: "", tool_calls: [{ type: "function", id: "tc_1", function: { name: "Shell", arguments: "{}" } }] }))',
+      'console.log(JSON.stringify({ role: "tool", tool_call_id: "tc_1", content: "file1.py" }))',
+      'console.log(JSON.stringify({ role: "assistant", content: JSON.stringify(process.argv.slice(2)) }))',
+      'console.error("会话已保存，使用 kimi --session kimi-session-9 恢复")',
+      '',
+    ].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    const adapter = new KimiAdapter({ executable: filename })
+    const events: AgentEvent[] = []
+
+    const run = await adapter.run(task, directory, context, event => events.push(event))
+    const result = await run.completed
+    expect(JSON.parse(result.summary)).toEqual(['-p', 'stable prompt', '--output-format', 'stream-json'])
+    // 只有 assistant 正文进入输出流；tool 回显与空 content 被抑制
+    expect(events.filter(event => event.type === 'stdout')).toHaveLength(1)
+    expect(events).toContainEqual({ type: 'session', sessionId: 'kimi-session-9' })
+
+    const resumed = await adapter.resume('kimi-session-9', task, directory, context, () => {})
+    expect(JSON.parse((await resumed.completed).summary)).toEqual([
+      '-p', 'stable prompt', '--output-format', 'stream-json', '--session', 'kimi-session-9',
+    ])
+    await adapter.stop()
+  })
+
+  it('proxies Harness health, run, resume, events and stop over the loopback bridge', async () => {
+    const bridge = await harnessBridge()
+    const adapter = new HarnessBridgeAdapter({
+      bridgeUrl: bridge.url,
+      token: 'bridge-secret',
+      registrationId: 'registration-1',
+    })
+    await adapter.health()
+    const events: AgentEvent[] = []
+    const run = await adapter.run(task, '/workspace', context, event => events.push(event))
+    expect(run.sessionId).toBe('dsh-session')
+    expect(await run.completed).toMatchObject({ summary: 'Harness complete', exitCode: 0 })
+    const resumed = await adapter.resume('existing-dsh-session', task, '/workspace', context, () => {})
+    expect(resumed.sessionId).toBe('existing-dsh-session')
+    await resumed.completed
+    await adapter.stop('existing-dsh-session')
+
+    expect(events).toContainEqual({ type: 'stdout', text: 'Harness output' })
+    expect(bridge.calls).toEqual(['run', 'resume', 'stop'])
+  })
+
+  it('falls back to danger-full-access when the bwrap sandbox is unavailable', () => {
+    const ok = () => ({ status: 0 })
+    const denied = () => ({ status: 1 })
+    const missing = () => {
+      throw new Error('spawn bwrap ENOENT')
+    }
+    expect(detectCodexSandbox(ok as never)).toBe('workspace-write')
+    expect(detectCodexSandbox(denied as never)).toBe('danger-full-access')
+    expect(detectCodexSandbox(missing as never)).toBe('danger-full-access')
   })
 })
