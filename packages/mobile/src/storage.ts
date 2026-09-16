@@ -3,6 +3,14 @@ import { BiometricAuth } from '@aparajita/capacitor-biometric-auth'
 import type { ConnectionSettings } from './api.js'
 
 const SETTINGS_KEY = 'zephyr.connection'
+const TERMINALS_KEY = 'zephyr.terminal-sessions'
+
+export interface PersistedTerminalSession {
+  readonly id: string
+  readonly projectId: string
+  readonly sessionId: string
+  readonly serverUrl: string
+}
 
 export async function saveSettings(settings: ConnectionSettings): Promise<void> {
   await SecureStorage.set(SETTINGS_KEY, { ...settings })
@@ -19,6 +27,26 @@ export async function loadSettings(): Promise<ConnectionSettings | null> {
 
 export async function clearSettings(): Promise<void> {
   await SecureStorage.remove(SETTINGS_KEY)
+}
+
+export async function saveTerminalSessions(sessions: readonly PersistedTerminalSession[]): Promise<void> {
+  await SecureStorage.set(TERMINALS_KEY, sessions.map(session => ({ ...session })))
+}
+
+export async function loadTerminalSessions(): Promise<readonly PersistedTerminalSession[]> {
+  const value = await SecureStorage.get(TERMINALS_KEY)
+  if (!Array.isArray(value)) return []
+  return value.flatMap(item => {
+    if (typeof item !== 'object' || item === null) return []
+    const candidate = item as Partial<PersistedTerminalSession>
+    return typeof candidate.id === 'string' && typeof candidate.projectId === 'string' && typeof candidate.sessionId === 'string' && typeof candidate.serverUrl === 'string'
+      ? [{ id: candidate.id, projectId: candidate.projectId, sessionId: candidate.sessionId, serverUrl: candidate.serverUrl }]
+      : []
+  })
+}
+
+export async function clearTerminalSessions(): Promise<void> {
+  await SecureStorage.remove(TERMINALS_KEY)
 }
 
 export async function biometricAvailable(): Promise<boolean> {
