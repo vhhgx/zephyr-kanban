@@ -50,12 +50,21 @@ describe('KnowledgeService', () => {
       content: 'Use resource-oriented route names.',
       targetFile: 'CONVENTIONS.md',
     })
+    const replayedProposal = core.knowledge.memoryWrite(project.id, {
+      type: 'convention',
+      title: 'API naming',
+      content: 'Use resource-oriented route names.',
+      targetFile: 'CONVENTIONS.md',
+    })
 
     expect(decision.status).toBe('appended')
     expect(readFileSync(join(directory, '.kanflow', 'DECISIONS.md'), 'utf8')).toContain('Use SQLite WAL')
     expect(proposal).toMatchObject({ status: 'proposed' })
+    expect(replayedProposal).toEqual(proposal)
     expect(core.projects.board(project.id).cards).toContainEqual(expect.objectContaining({ reviewKind: 'knowledge_change', columnKey: 'review' }))
     const review = core.projects.board(project.id).cards.find(card => card.reviewKind === 'knowledge_change')!
+    expect(review.body).toContain('```diff')
+    expect(review.body).toContain('+++ b/.kanflow/CONVENTIONS.md')
     core.workflow.approve(review.id, 'approve-knowledge')
     expect(readFileSync(join(directory, '.kanflow', 'CONVENTIONS.md'), 'utf8')).toContain('API naming')
     expect(core.repository.getCard(review.id)?.columnKey).toBe('done')

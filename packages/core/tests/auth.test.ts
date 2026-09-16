@@ -93,6 +93,17 @@ describe('authentication', () => {
     core.close()
   })
 
+  it('revokes earlier setup tokens when a new setup session is created', () => {
+    let sequence = 0
+    const core = createKanbanCore(':memory:', { randomToken: () => `token-${'n'.repeat(38)}-${++sequence}` })
+    const first = core.auth.createSetupToken()
+    const second = core.auth.createSetupToken()
+
+    expect(() => core.auth.authenticate(first.token, 'setup')).toThrowError(DomainError)
+    expect(core.auth.authenticate(second.token, 'setup').tokenId).toBe(second.id)
+    core.close()
+  })
+
   it('validates token metadata and password boundaries', async () => {
     const core = createKanbanCore(':memory:', { randomToken: () => `token-${'v'.repeat(40)}` })
 

@@ -1,9 +1,11 @@
 import type { ColumnKey } from './column.js'
 import { invariant } from './errors.js'
 
-export const CARD_TYPES = ['project', 'requirement', 'bug', 'task', 'acceptance'] as const
+export const CARD_TYPES = ['project', 'requirement', 'feature', 'bug', 'task', 'acceptance', 'memo'] as const
 export type CardType = (typeof CARD_TYPES)[number]
-export type ReviewKind = 'knowledge_change'
+export type ReviewKind = 'knowledge_change' | 'document'
+export const CARD_PRIORITIES = ['none', 'low', 'medium', 'high'] as const
+export type CardPriority = (typeof CARD_PRIORITIES)[number]
 
 export interface Card {
   readonly id: string
@@ -15,11 +17,21 @@ export interface Card {
   readonly columnKey: ColumnKey
   readonly position: number
   readonly sessionId: string | null
+  readonly sessionAdapterType: string | null
   readonly contextSnapshot: string | null
   readonly reviewKind: ReviewKind | null
   readonly sourceCardId: string | null
+  readonly parentCardId: string | null
+  readonly priority: CardPriority
+  readonly tags: readonly string[]
+  readonly cardNumber: number
+  readonly memoAnalysis: string | null
+  readonly memoFormat: 'text' | 'checklist' | null
+  readonly dueAt: number | null
+  readonly archivedAt: number | null
   readonly createdAt: number
   readonly updatedAt: number
+  readonly taskProgress?: { readonly total: number; readonly completed: number; readonly testing: number; readonly percent: number }
 }
 
 export interface CreateCardInput {
@@ -31,6 +43,52 @@ export interface CreateCardInput {
   readonly columnKey?: ColumnKey
   readonly reviewKind?: ReviewKind
   readonly sourceCardId?: string
+  readonly parentCardId?: string
+  readonly priority?: CardPriority
+  readonly tags?: readonly string[]
+  readonly dueAt?: number | null
+  readonly sessionId?: string | null
+  readonly sessionAdapterType?: string | null
+}
+
+export interface UpdateCardInput {
+  readonly title?: string
+  readonly body?: string
+  readonly acceptanceCriteria?: string
+  readonly priority?: CardPriority
+  readonly tags?: readonly string[]
+  readonly dueAt?: number | null
+  readonly memoAnalysis?: string | null
+  readonly memoFormat?: 'text' | 'checklist' | null
+}
+
+export interface ChecklistItem {
+  readonly id: string
+  readonly cardId: string
+  readonly title: string
+  readonly completed: boolean
+  readonly status: 'pending' | 'passed' | 'failed' | 'na'
+  readonly position: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface CardTreeNode extends Card {
+  readonly checklist: readonly ChecklistItem[]
+  readonly subtasks: readonly CardTreeNode[]
+}
+
+export type CardChangeActor = 'human' | 'agent' | 'system'
+
+export interface CardChange {
+  readonly id: string
+  readonly projectId: string
+  readonly cardId: string
+  readonly actor: CardChangeActor
+  readonly action: string
+  readonly before: Readonly<Record<string, unknown>> | null
+  readonly after: Readonly<Record<string, unknown>> | null
+  readonly createdAt: number
 }
 
 export function validateCardInput(input: CreateCardInput): void {
@@ -42,4 +100,8 @@ export function validateCardInput(input: CreateCardInput): void {
     'validation',
     'Acceptance criteria must not exceed 65536 characters',
   )
+  if (input.tags !== undefined) {
+    invariant(input.tags.length <= 20, 'validation', 'A card cannot have more than 20 tags')
+    invariant(input.tags.every(tag => tag.trim().length > 0 && tag.trim().length <= 40), 'validation', 'Card tags are invalid')
+  }
 }

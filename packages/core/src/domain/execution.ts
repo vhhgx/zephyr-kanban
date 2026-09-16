@@ -1,10 +1,11 @@
-import type { AgentAdapterType } from './agent.js'
+import type { AgentAdapterType, ProjectReviewScope } from './agent.js'
 
 export type ExecutionStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
 export interface Execution {
   readonly id: string
   readonly cardId: string
+  readonly triggerId: string | null
   readonly sessionId: string | null
   readonly adapterType: AgentAdapterType
   readonly status: ExecutionStatus
@@ -35,6 +36,9 @@ export interface WorkflowTrigger {
   readonly action: string
   readonly idempotencyKey: string
   readonly actionFingerprint: string
+  readonly adapterType: string | null
+  readonly permissionMode: string | null
+  readonly reviewScope: readonly ProjectReviewScope[]
   readonly status: TriggerStatus
   readonly attemptCount: number
   readonly leaseUntil: number | null

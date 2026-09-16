@@ -41,6 +41,10 @@ export class AuthService {
 
   createSetupToken(): IssuedToken {
     if (this.isConfigured()) throw new DomainError('conflict', 'Authentication is already configured')
+    const now = this.now()
+    for (const token of this.repository.listTokens()) {
+      if (token.revokedAt === null && token.scopes.includes('setup')) this.repository.revokeToken(token.id, now)
+    }
     return this.issue(['setup'], 'one-time setup')
   }
 

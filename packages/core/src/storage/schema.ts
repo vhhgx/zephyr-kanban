@@ -1,10 +1,12 @@
-import type { Card, ReviewKind } from '../domain/card.js'
+import type { Card, CardChange, CardChangeActor, CardPriority, ChecklistItem, ReviewKind } from '../domain/card.js'
+import type { DocumentAnnotation, DocumentAnnotationStatus, DocumentReview, DocumentReviewStatus, DocumentRoot } from '../domain/document.js'
 import type { Column, ColumnKey } from '../domain/column.js'
 import type { Project, ProjectStatus } from '../domain/project.js'
 import type { Transition, TransitionActor } from '../contracts/board.js'
 import type { AccessTokenRecord, AuthCredential, TokenScope } from '../domain/auth.js'
 import type { Comment, Execution, ExecutionStatus, TriggerStatus, WorkflowTrigger } from '../domain/execution.js'
 import type { KnowledgeEntry } from '../domain/knowledge.js'
+import type { ProjectReviewScope } from '../domain/agent.js'
 
 export interface ProjectRow {
   id: string
@@ -14,6 +16,7 @@ export interface ProjectRow {
   status: ProjectStatus
   created_at: number
   updated_at: number
+  revision: number
 }
 
 export interface ColumnRow {
@@ -36,9 +39,72 @@ export interface CardRow {
   column_key: ColumnKey
   position: number
   session_id: string | null
+  session_adapter_type: string | null
   context_snapshot: string | null
   review_kind: ReviewKind | null
+  review_type: ReviewKind | null
   source_card_id: string | null
+  parent_card_id: string | null
+  priority: CardPriority
+  tags_json: string
+  card_number: number | null
+  memo_analysis: string | null
+  memo_format: string | null
+  due_at: number | null
+  archived_at: number | null
+  created_at: number
+  updated_at: number
+}
+
+export interface ChecklistItemRow {
+  id: string
+  card_id: string
+  title: string
+  completed: 0 | 1
+  status?: 'pending' | 'passed' | 'failed' | 'na'
+  position: number
+  created_at: number
+  updated_at: number
+}
+
+export interface CardChangeRow {
+  id: string
+  project_id: string
+  card_id: string
+  actor: CardChangeActor
+  action: string
+  before_json: string | null
+  after_json: string | null
+  created_at: number
+}
+
+export interface DocumentRootRow {
+  id: string
+  project_id: string
+  label: string
+  path: string
+  created_at: number
+}
+
+export interface DocumentReviewRow {
+  id: string
+  project_id: string
+  card_id: string
+  file_path: string
+  content_hash: string
+  status: DocumentReviewStatus
+  created_at: number
+  updated_at: number
+}
+
+export interface DocumentAnnotationRow {
+  id: string
+  review_id: string
+  start_offset: number
+  end_offset: number
+  quote: string
+  comment: string
+  status: DocumentAnnotationStatus
   created_at: number
   updated_at: number
 }
@@ -56,6 +122,7 @@ export interface TransitionRow {
 export interface ExecutionRow {
   id: string
   card_id: string
+  trigger_id: string | null
   session_id: string | null
   adapter_type: string
   status: ExecutionStatus
@@ -84,6 +151,9 @@ export interface TriggerRow {
   action: string
   idempotency_key: string
   action_fingerprint: string
+  adapter_type: string | null
+  permission_mode: string | null
+  review_scope_json: string
   status: TriggerStatus
   attempt_count: number
   lease_until: number | null
@@ -109,6 +179,7 @@ export interface KnowledgeEntryRow {
   type: string
   summary: string
   word_count: number
+  injected: number
   updated_at: number
 }
 
@@ -125,6 +196,7 @@ export function toProject(row: ProjectRow): Project {
     path: row.path,
     knowledgeDirectory: row.knowledge_directory,
     status: row.status,
+    revision: row.revision,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -155,9 +227,75 @@ export function toCard(row: CardRow): Card {
     columnKey: row.column_key,
     position: row.position,
     sessionId: row.session_id,
+    sessionAdapterType: row.session_adapter_type,
     contextSnapshot: row.context_snapshot,
-    reviewKind: row.review_kind,
+    reviewKind: row.review_type ?? row.review_kind,
     sourceCardId: row.source_card_id,
+    parentCardId: row.parent_card_id,
+    priority: row.priority,
+    tags: JSON.parse(row.tags_json) as string[],
+    cardNumber: row.card_number ?? 0,
+    memoAnalysis: row.memo_analysis ?? null,
+    memoFormat: (row.memo_format as 'text' | 'checklist' | null) ?? null,
+    dueAt: row.due_at,
+    archivedAt: row.archived_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+export function toChecklistItem(row: ChecklistItemRow): ChecklistItem {
+  return {
+    id: row.id,
+    cardId: row.card_id,
+    title: row.title,
+    completed: row.completed === 1,
+    status: row.status ?? (row.completed === 1 ? 'passed' : 'pending'),
+    position: row.position,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+export function toCardChange(row: CardChangeRow): CardChange {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    cardId: row.card_id,
+    actor: row.actor,
+    action: row.action,
+    before: row.before_json === null ? null : JSON.parse(row.before_json) as Readonly<Record<string, unknown>>,
+    after: row.after_json === null ? null : JSON.parse(row.after_json) as Readonly<Record<string, unknown>>,
+    createdAt: row.created_at,
+  }
+}
+
+export function toDocumentRoot(row: DocumentRootRow): DocumentRoot {
+  return { id: row.id, projectId: row.project_id, label: row.label, path: row.path, createdAt: row.created_at }
+}
+
+export function toDocumentReview(row: DocumentReviewRow): DocumentReview {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    cardId: row.card_id,
+    filePath: row.file_path,
+    contentHash: row.content_hash,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+export function toDocumentAnnotation(row: DocumentAnnotationRow): DocumentAnnotation {
+  return {
+    id: row.id,
+    reviewId: row.review_id,
+    startOffset: row.start_offset,
+    endOffset: row.end_offset,
+    quote: row.quote,
+    comment: row.comment,
+    status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -179,6 +317,7 @@ export function toExecution(row: ExecutionRow): Execution {
   return {
     id: row.id,
     cardId: row.card_id,
+    triggerId: row.trigger_id,
     sessionId: row.session_id,
     adapterType: row.adapter_type,
     status: row.status,
@@ -211,6 +350,9 @@ export function toTrigger(row: TriggerRow): WorkflowTrigger {
     action: row.action,
     idempotencyKey: row.idempotency_key,
     actionFingerprint: row.action_fingerprint,
+    adapterType: row.adapter_type,
+    permissionMode: row.permission_mode,
+    reviewScope: JSON.parse(row.review_scope_json) as ProjectReviewScope[],
     status: row.status,
     attemptCount: row.attempt_count,
     leaseUntil: row.lease_until,
@@ -240,6 +382,7 @@ export function toKnowledgeEntry(row: KnowledgeEntryRow): KnowledgeEntry {
     type: row.type,
     summary: row.summary,
     wordCount: row.word_count,
+    injected: row.injected !== 0,
     updatedAt: row.updated_at,
   }
 }

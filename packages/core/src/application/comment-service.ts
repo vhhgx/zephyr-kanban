@@ -16,7 +16,7 @@ export class CommentService {
   add(cardId: string, body: string, author = 'human'): Comment {
     if (this.repository.getCard(cardId) === null) throw new DomainError('not_found', 'Card not found', { cardId })
     invariant(body.trim().length > 0, 'validation', 'Comment body is required')
-    invariant(body.length <= 32_768, 'validation', 'Comment body must not exceed 32768 characters')
+    invariant(body.length <= 262_144, 'validation', 'Comment body must not exceed 262144 characters')
     invariant(author.trim().length > 0 && author.length <= 120, 'validation', 'Comment author is invalid')
     return this.repository.insertComment({
       id: this.id(),

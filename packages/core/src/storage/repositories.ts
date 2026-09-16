@@ -3,16 +3,21 @@ import type {
   Transition,
   TransitionActor,
 } from '../contracts/board.js'
-import type { Card, CardType, ReviewKind } from '../domain/card.js'
+import type { Card, CardChange, CardChangeActor, CardPriority, CardType, ChecklistItem, ReviewKind } from '../domain/card.js'
+import type { DocumentAnnotation, DocumentAnnotationStatus, DocumentReview, DocumentReviewStatus, DocumentRoot } from '../domain/document.js'
 import type { Column, ColumnKey, DefaultColumn } from '../domain/column.js'
 import type { AccessTokenRecord, AuthCredential, TokenScope } from '../domain/auth.js'
 import type { Comment, Execution, ExecutionStatus, TriggerStatus, WorkflowTrigger } from '../domain/execution.js'
 import type { KnowledgeEntry } from '../domain/knowledge.js'
+import type { ProjectReviewScope } from '../domain/agent.js'
 import type { Project, ProjectStatus } from '../domain/project.js'
+import type { RequirementSession, RequirementSessionMessage, RequirementSessionStatus, RequirementMessageRole } from '../domain/requirement-session.js'
 import { transitionMatrix } from '../domain/state-machine.js'
 import type { KanbanDatabase } from './database.js'
 import {
   toCard,
+  toCardChange,
+  toChecklistItem,
   toColumn,
   toComment,
   toExecution,
@@ -22,8 +27,13 @@ import {
   toProject,
   toTrigger,
   toTransition,
+  toDocumentAnnotation,
+  toDocumentReview,
+  toDocumentRoot,
   type AuthCredentialRow,
   type CardRow,
+  type CardChangeRow,
+  type ChecklistItemRow,
   type ColumnRow,
   type CommentRow,
   type ExecutionRow,
@@ -32,6 +42,9 @@ import {
   type TokenRow,
   type TriggerRow,
   type TransitionRow,
+  type DocumentAnnotationRow,
+  type DocumentReviewRow,
+  type DocumentRootRow,
 } from './schema.js'
 
 export interface NewProjectRecord {
@@ -54,9 +67,66 @@ export interface NewCardRecord {
   readonly columnKey: ColumnKey
   readonly position: number
   readonly sessionId: string | null
+  readonly sessionAdapterType: string | null
   readonly contextSnapshot: string | null
   readonly reviewKind: ReviewKind | null
   readonly sourceCardId: string | null
+  readonly parentCardId: string | null
+  readonly priority: CardPriority
+  readonly tags: readonly string[]
+  readonly dueAt: number | null
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface NewChecklistItemRecord {
+  readonly id: string
+  readonly cardId: string
+  readonly title: string
+  readonly completed: boolean
+  readonly position: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface NewCardChangeRecord {
+  readonly id: string
+  readonly projectId: string
+  readonly cardId: string
+  readonly actor: CardChangeActor
+  readonly action: string
+  readonly before: Readonly<Record<string, unknown>> | null
+  readonly after: Readonly<Record<string, unknown>> | null
+  readonly createdAt: number
+}
+
+export interface NewDocumentRootRecord {
+  readonly id: string
+  readonly projectId: string
+  readonly label: string
+  readonly path: string
+  readonly createdAt: number
+}
+
+export interface NewDocumentReviewRecord {
+  readonly id: string
+  readonly projectId: string
+  readonly cardId: string
+  readonly filePath: string
+  readonly contentHash: string
+  readonly status: DocumentReviewStatus
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface NewDocumentAnnotationRecord {
+  readonly id: string
+  readonly reviewId: string
+  readonly startOffset: number
+  readonly endOffset: number
+  readonly quote: string
+  readonly comment: string
+  readonly status: DocumentAnnotationStatus
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -74,6 +144,7 @@ export interface NewTransitionRecord {
 export interface NewExecutionRecord {
   readonly id: string
   readonly cardId: string
+  readonly triggerId?: string | null
   readonly sessionId: string | null
   readonly adapterType: string
   readonly status: ExecutionStatus
@@ -102,6 +173,9 @@ export interface NewTriggerRecord {
   readonly action: string
   readonly idempotencyKey: string
   readonly actionFingerprint: string
+  readonly adapterType: string | null
+  readonly permissionMode: string | null
+  readonly reviewScope: readonly ProjectReviewScope[]
   readonly status: TriggerStatus
   readonly attemptCount: number
   readonly leaseUntil: number | null
@@ -127,37 +201,83 @@ export interface NewKnowledgeEntryRecord {
   readonly type: string
   readonly summary: string
   readonly wordCount: number
+  readonly injected: boolean
   readonly updatedAt: number
 }
 
 export interface KanbanRepository {
+  createRequirementSession(session: RequirementSession): RequirementSession
+  getRequirementSession(id: string): RequirementSession | null
+  listRequirementSessions(projectId?: string): readonly RequirementSession[]
+  updateRequirementSession(id: string, status: RequirementSessionStatus, draftContent: string, updatedAt: number): RequirementSession
+  addRequirementSessionMessage(message: RequirementSessionMessage): RequirementSessionMessage
+  updateRequirementSessionMessage(sessionId: string, messageId: string, content: string, updatedAt: number): RequirementSessionMessage | null
+  listRequirementSessionMessages(sessionId: string): readonly RequirementSessionMessage[]
   transaction<T>(operation: () => T): T
   insertProject(project: NewProjectRecord): Project
   insertColumn(projectId: string, id: string, column: DefaultColumn): Column
   insertCard(card: NewCardRecord): Card
   listProjects(): readonly Project[]
   getProject(projectId: string): Project | null
+  updateProjectStatus(projectId: string, status: ProjectStatus, updatedAt: number): Project
   getCard(cardId: string): Card | null
+  listGlobalCards(): readonly Card[]
+  listArchivedCards(projectId?: string): readonly Card[]
+  listSubtasks(parentCardId: string): readonly Card[]
   getColumn(projectId: string, key: ColumnKey): Column | null
   getBoard(projectId: string): BoardSnapshot | null
   nextCardPosition(projectId: string, columnKey: ColumnKey): number
   updateCardColumn(cardId: string, columnKey: ColumnKey, position: number, updatedAt: number): Card
-  updateCardExecution(cardId: string, sessionId: string | null, contextSnapshot: string | null, updatedAt: number): Card
+  updateCardPosition(cardId: string, position: number, updatedAt: number): Card
+  updateCardArchived(cardId: string, archivedAt: number | null, updatedAt: number): Card
+  updateCardExecution(cardId: string, sessionId: string | null, contextSnapshot: string | null, updatedAt: number, sessionAdapterType?: string | null): Card
   updateCardContent(cardId: string, body: string, acceptanceCriteria: string, updatedAt: number): Card
+  updateCardDetails(cardId: string, patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null }, updatedAt: number): Card
+  updateMemoDigest(cardId: string, analysis: string, format: 'text' | 'checklist', updatedAt: number): Card
   insertTransition(transition: NewTransitionRecord): Transition
   getTransitionByRequestId(requestId: string): Transition | null
+  listTransitions(cardId: string): readonly Transition[]
   insertExecution(execution: NewExecutionRecord): Execution
   updateExecutionSession(executionId: string, sessionId: string, status: ExecutionStatus): Execution
   finishExecution(executionId: string, patch: Pick<NewExecutionRecord, 'status' | 'resultSummary' | 'exitCode' | 'inputTokens' | 'outputTokens' | 'tokenEstimated' | 'endedAt'>): Execution
+  finishExecutionIfOpen(executionId: string, patch: Pick<NewExecutionRecord, 'status' | 'resultSummary' | 'exitCode' | 'inputTokens' | 'outputTokens' | 'tokenEstimated' | 'endedAt'>): Execution
   listExecutions(cardId: string): readonly Execution[]
+  listProjectExecutions(projectId: string): readonly Execution[]
   listOpenExecutions(): readonly Execution[]
+  latestExecutionForTrigger(triggerId: string): Execution | null
   trimExecutions(cardId: string, retain: number): void
   insertComment(comment: NewCommentRecord): Comment
   listComments(cardId: string): readonly Comment[]
+  insertChecklistItem(item: NewChecklistItemRecord): ChecklistItem
+  listChecklistItems(cardId: string): readonly ChecklistItem[]
+  updateChecklistItem(itemId: string, title: string, completed: boolean, updatedAt: number, status?: 'pending'|'passed'|'failed'|'na'): ChecklistItem
+  deleteChecklistItem(itemId: string): void
+  nextChecklistPosition(cardId: string): number
+  insertCardChange(change: NewCardChangeRecord): CardChange
+  listCardChanges(cardId: string): readonly CardChange[]
+  insertDocumentRoot(root: NewDocumentRootRecord): DocumentRoot
+  listDocumentRoots(projectId: string): readonly DocumentRoot[]
+  deleteDocumentRoot(rootId: string): void
+  insertDocumentReview(review: NewDocumentReviewRecord): DocumentReview
+  getDocumentReview(reviewId: string): DocumentReview | null
+  getDocumentReviewByCard(cardId: string): DocumentReview | null
+  latestDocumentReview(projectId: string, filePath: string): DocumentReview | null
+  updateDocumentReview(reviewId: string, status: DocumentReviewStatus, contentHash: string, updatedAt: number): DocumentReview
+  insertDocumentAnnotation(annotation: NewDocumentAnnotationRecord): DocumentAnnotation
+  listDocumentAnnotations(reviewId: string): readonly DocumentAnnotation[]
+  updateDocumentAnnotation(annotationId: string, status: DocumentAnnotationStatus, updatedAt: number): DocumentAnnotation
   insertTrigger(trigger: NewTriggerRecord): WorkflowTrigger
+  getTrigger(triggerId: string): WorkflowTrigger | null
   getTriggerByIdempotencyKey(key: string): WorkflowTrigger | null
   updateTrigger(triggerId: string, status: TriggerStatus, updatedAt: number, options?: { leaseUntil?: number | null; lastError?: string | null; incrementAttempt?: boolean }): WorkflowTrigger
+  claimTrigger(triggerId: string, now: number, leaseUntil: number): WorkflowTrigger | null
+  settleClaimedTrigger(triggerId: string, status: Extract<TriggerStatus, 'succeeded' | 'failed' | 'cancelled'>, updatedAt: number, lastError?: string | null): WorkflowTrigger
   listRecoverableTriggers(now: number): readonly WorkflowTrigger[]
+  listUnsettledTriggers(): readonly WorkflowTrigger[]
+  listPendingTriggersForProject(projectId: string): readonly WorkflowTrigger[]
+  listRecoverableDevelopmentTriggersForProject(projectId: string): readonly WorkflowTrigger[]
+  listPendingTriggers(): readonly WorkflowTrigger[]
+  listLatestExecutions(): readonly Execution[]
   findCardsBySource(sourceCardId: string, type?: CardType): readonly Card[]
   insertToken(token: NewTokenRecord): AccessTokenRecord
   getTokenByHash(tokenHash: string): AccessTokenRecord | null
@@ -167,8 +287,11 @@ export interface KanbanRepository {
   getCredential(): AuthCredential | null
   setCredential(passwordHash: string, hashVersion: number, now: number): AuthCredential
   upsertKnowledgeEntry(entry: NewKnowledgeEntryRecord): KnowledgeEntry
+  setKnowledgeEntryInjected(projectId: string, filePath: string, injected: boolean): KnowledgeEntry | null
   listKnowledgeEntries(projectId: string): readonly KnowledgeEntry[]
   touchProject(projectId: string, updatedAt: number): void
+  getSetting(key: string): string | null
+  setSetting(key: string, value: string): void
 }
 
 export class SqliteKanbanRepository implements KanbanRepository {
@@ -176,6 +299,40 @@ export class SqliteKanbanRepository implements KanbanRepository {
 
   transaction<T>(operation: () => T): T {
     return this.database.transaction(operation)()
+  }
+
+  createRequirementSession(session: RequirementSession): RequirementSession {
+    this.database.prepare('INSERT INTO requirement_sessions (id,project_id,title,status,draft_content,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(session.id, session.projectId, session.title, session.status, session.draftContent, session.createdAt, session.updatedAt)
+    return this.getRequirementSession(session.id)!
+  }
+  getRequirementSession(id: string): RequirementSession | null {
+    const row = this.database.prepare('SELECT * FROM requirement_sessions WHERE id=?').get(id) as any
+    return row ? { id: row.id, projectId: row.project_id, title: row.title, status: row.status, draftContent: row.draft_content, createdAt: row.created_at, updatedAt: row.updated_at } : null
+  }
+  listRequirementSessions(projectId?: string): readonly RequirementSession[] {
+    const rows = (projectId ? this.database.prepare('SELECT * FROM requirement_sessions WHERE project_id=? ORDER BY updated_at DESC').all(projectId) : this.database.prepare('SELECT * FROM requirement_sessions ORDER BY updated_at DESC').all()) as any[]
+    return rows.map(row => ({ id: row.id, projectId: row.project_id, title: row.title, status: row.status, draftContent: row.draft_content, createdAt: row.created_at, updatedAt: row.updated_at }))
+  }
+  updateRequirementSession(id: string, status: RequirementSessionStatus, draftContent: string, updatedAt: number): RequirementSession {
+    this.database.prepare('UPDATE requirement_sessions SET status=?, draft_content=?, updated_at=? WHERE id=?').run(status, draftContent, updatedAt, id)
+    return this.getRequirementSession(id)!
+  }
+  addRequirementSessionMessage(message: RequirementSessionMessage): RequirementSessionMessage {
+    this.database.prepare('INSERT INTO requirement_session_messages (id,session_id,role,content,created_at) VALUES (?,?,?,?,?)').run(message.id, message.sessionId, message.role, message.content, message.createdAt)
+    this.database.prepare('UPDATE requirement_sessions SET updated_at=? WHERE id=?').run(message.createdAt, message.sessionId)
+    return message
+  }
+
+  updateRequirementSessionMessage(sessionId: string, messageId: string, content: string, updatedAt: number): RequirementSessionMessage | null {
+    const result = this.database.prepare('UPDATE requirement_session_messages SET content=? WHERE id=? AND session_id=?').run(content, messageId, sessionId)
+    if (result.changes === 0) return null
+    this.database.prepare('UPDATE requirement_sessions SET updated_at=? WHERE id=?').run(updatedAt, sessionId)
+    const row = this.database.prepare('SELECT * FROM requirement_session_messages WHERE id=?').get(messageId) as any
+    return { id: row.id, sessionId: row.session_id, role: row.role, content: row.content, createdAt: row.created_at }
+  }
+  listRequirementSessionMessages(sessionId: string): readonly RequirementSessionMessage[] {
+    const rows = this.database.prepare('SELECT * FROM requirement_session_messages WHERE session_id=? ORDER BY created_at,id').all(sessionId) as any[]
+    return rows.map(row => ({ id: row.id, sessionId: row.session_id, role: row.role, content: row.content, createdAt: row.created_at }))
   }
 
   insertProject(project: NewProjectRecord): Project {
@@ -205,23 +362,29 @@ export class SqliteKanbanRepository implements KanbanRepository {
   }
 
   insertCard(card: NewCardRecord): Card {
+    const cardNumber = (this.database.prepare('SELECT COALESCE(MAX(card_number), 0) + 1 AS next FROM cards WHERE project_id = ?').get(card.projectId) as { next: number }).next
     this.database.prepare(`
       INSERT INTO cards (
         id, project_id, type, title, body, acceptance_criteria, column_key, position,
-        session_id, context_snapshot, review_kind, source_card_id, created_at, updated_at
+        session_id, session_adapter_type, context_snapshot, review_kind, review_type, source_card_id, parent_card_id,
+        priority, tags_json, card_number, due_at, created_at, updated_at
       ) VALUES (
         @id, @projectId, @type, @title, @body, @acceptanceCriteria, @columnKey, @position,
-        @sessionId, @contextSnapshot, @reviewKind, @sourceCardId, @createdAt, @updatedAt
+        @sessionId, @sessionAdapterType, @contextSnapshot, @reviewKindLegacy, @reviewKind, @sourceCardId, @parentCardId,
+        @priority, @tagsJson, @cardNumber, @dueAt, @createdAt, @updatedAt
       )
-    `).run(card)
+    `).run({
+      ...card,
+      cardNumber,
+      reviewKindLegacy: card.reviewKind === 'knowledge_change' ? card.reviewKind : null,
+      tagsJson: JSON.stringify(card.tags),
+    })
     return this.requireCard(card.id)
   }
 
   listProjects(): readonly Project[] {
     const rows = this.database.prepare(`
-      SELECT * FROM projects
-      WHERE status <> 'archived'
-      ORDER BY updated_at DESC, name COLLATE NOCASE ASC
+      SELECT * FROM projects ORDER BY updated_at DESC, name COLLATE NOCASE ASC
     `).all() as ProjectRow[]
     return rows.map(toProject)
   }
@@ -231,9 +394,57 @@ export class SqliteKanbanRepository implements KanbanRepository {
     return row === undefined ? null : toProject(row)
   }
 
+  updateProjectStatus(projectId: string, status: ProjectStatus, updatedAt: number): Project {
+    const result = this.database.prepare(`
+      UPDATE projects SET status = ?, updated_at = ?, revision = revision + 1 WHERE id = ?
+    `).run(status, updatedAt, projectId)
+    if (result.changes === 0) throw new Error(`Project not found: ${projectId}`)
+    return this.requireProject(projectId)
+  }
+
   getCard(cardId: string): Card | null {
     const row = this.database.prepare('SELECT * FROM cards WHERE id = ?').get(cardId) as CardRow | undefined
     return row === undefined ? null : toCard(row)
+  }
+
+  listGlobalCards(): readonly Card[] {
+    const rows = this.database.prepare(`
+      SELECT cards.* FROM cards
+      INNER JOIN projects ON projects.id = cards.project_id
+      WHERE cards.parent_card_id IS NULL
+        AND cards.archived_at IS NULL
+        AND (cards.type = 'project' OR projects.status = 'active')
+      ORDER BY cards.column_key ASC,
+        CASE WHEN cards.type = 'project' AND projects.status != 'active' THEN 1 ELSE 0 END ASC,
+        cards.position ASC, cards.created_at ASC
+    `).all() as CardRow[]
+    // 暂停/归档项目的项目卡留在“项目”列（排最后），由前端按项目状态着色标记。
+    return rows.map(toCard).map(card => {
+      if (card.type !== 'feature') return card
+      const tasks = this.listSubtasks(card.id).filter(task => task.type === 'task')
+      const completed = tasks.filter(task => task.columnKey === 'release' || task.columnKey === 'done').length
+      const testing = tasks.filter(task => task.columnKey === 'test').length
+      return { ...card, taskProgress: { total: tasks.length, completed, testing, percent: tasks.length === 0 ? 0 : Math.round(completed / tasks.length * 100) } }
+    })
+  }
+
+  listArchivedCards(projectId?: string): readonly Card[] {
+    const rows = (projectId === undefined
+      ? this.database.prepare(`
+          SELECT * FROM cards WHERE archived_at IS NOT NULL
+          ORDER BY archived_at DESC, updated_at DESC
+        `).all()
+      : this.database.prepare(`
+          SELECT * FROM cards WHERE archived_at IS NOT NULL AND project_id = ?
+          ORDER BY archived_at DESC, updated_at DESC
+        `).all(projectId)) as CardRow[]
+    return rows.map(toCard)
+  }
+
+  listSubtasks(parentCardId: string): readonly Card[] {
+    return (this.database.prepare(`
+      SELECT * FROM cards WHERE parent_card_id = ? AND archived_at IS NULL ORDER BY position ASC, created_at ASC
+    `).all(parentCardId) as CardRow[]).map(toCard)
   }
 
   getColumn(projectId: string, key: ColumnKey): Column | null {
@@ -249,8 +460,15 @@ export class SqliteKanbanRepository implements KanbanRepository {
       SELECT * FROM columns WHERE project_id = ? ORDER BY position ASC
     `).all(projectId) as ColumnRow[]).map(toColumn)
     const cards = (this.database.prepare(`
-      SELECT * FROM cards WHERE project_id = ? ORDER BY column_key ASC, position ASC, created_at ASC
-    `).all(projectId) as CardRow[]).map(toCard)
+      SELECT * FROM cards WHERE project_id = ? AND parent_card_id IS NULL AND archived_at IS NULL
+      ORDER BY column_key ASC, position ASC, created_at ASC
+    `).all(projectId) as CardRow[]).map(toCard).map(card => {
+      if (card.type !== 'feature') return card
+      const tasks = this.listSubtasks(card.id).filter(task => task.type === 'task')
+      const completed = tasks.filter(task => task.columnKey === 'release' || task.columnKey === 'done').length
+      const testing = tasks.filter(task => task.columnKey === 'test').length
+      return { ...card, taskProgress: { total: tasks.length, completed, testing, percent: tasks.length === 0 ? 0 : Math.round(completed / tasks.length * 100) } }
+    })
     const revisionRow = this.database.prepare('SELECT revision FROM projects WHERE id = ?')
       .get(projectId) as { revision: number }
     return {
@@ -265,7 +483,7 @@ export class SqliteKanbanRepository implements KanbanRepository {
   nextCardPosition(projectId: string, columnKey: ColumnKey): number {
     const row = this.database.prepare(`
       SELECT COALESCE(MAX(position), 0) + 1024 AS position
-      FROM cards WHERE project_id = ? AND column_key = ?
+      FROM cards WHERE project_id = ? AND column_key = ? AND archived_at IS NULL
     `).get(projectId, columnKey) as { position: number }
     return row.position
   }
@@ -277,10 +495,31 @@ export class SqliteKanbanRepository implements KanbanRepository {
     return this.requireCard(cardId)
   }
 
-  updateCardExecution(cardId: string, sessionId: string | null, contextSnapshot: string | null, updatedAt: number): Card {
+  updateCardPosition(cardId: string, position: number, updatedAt: number): Card {
+    this.database.prepare('UPDATE cards SET position = ?, updated_at = ? WHERE id = ?')
+      .run(position, updatedAt, cardId)
+    return this.requireCard(cardId)
+  }
+
+  updateCardArchived(cardId: string, archivedAt: number | null, updatedAt: number): Card {
+    const result = this.database.prepare('UPDATE cards SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archivedAt, updatedAt, cardId)
+    if (result.changes === 0) throw new Error(`Card not found: ${cardId}`)
+    return this.requireCard(cardId)
+  }
+
+  updateCardExecution(
+    cardId: string,
+    sessionId: string | null,
+    contextSnapshot: string | null,
+    updatedAt: number,
+    sessionAdapterType?: string | null,
+  ): Card {
     this.database.prepare(`
-      UPDATE cards SET session_id = ?, context_snapshot = ?, updated_at = ? WHERE id = ?
-    `).run(sessionId, contextSnapshot, updatedAt, cardId)
+      UPDATE cards SET session_id = ?, context_snapshot = ?,
+        session_adapter_type = CASE WHEN ? = 1 THEN ? ELSE session_adapter_type END,
+        updated_at = ? WHERE id = ?
+    `).run(sessionId, contextSnapshot, sessionAdapterType === undefined ? 0 : 1, sessionAdapterType ?? null, updatedAt, cardId)
     return this.requireCard(cardId)
   }
 
@@ -288,6 +527,27 @@ export class SqliteKanbanRepository implements KanbanRepository {
     this.database.prepare(`
       UPDATE cards SET body = ?, acceptance_criteria = ?, updated_at = ? WHERE id = ?
     `).run(body, acceptanceCriteria, updatedAt, cardId)
+    return this.requireCard(cardId)
+  }
+
+  updateCardDetails(
+    cardId: string,
+    patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null },
+    updatedAt: number,
+  ): Card {
+    this.database.prepare(`
+      UPDATE cards SET title = @title, body = @body, acceptance_criteria = @acceptanceCriteria,
+        priority = @priority, tags_json = @tagsJson, due_at = @dueAt, updated_at = @updatedAt
+      WHERE id = @cardId
+    `).run({ cardId, ...patch, tagsJson: JSON.stringify(patch.tags), updatedAt })
+    return this.requireCard(cardId)
+  }
+
+  updateMemoDigest(cardId: string, analysis: string, format: 'text' | 'checklist', updatedAt: number): Card {
+    this.database.prepare(`
+      UPDATE cards SET memo_analysis = @analysis, memo_format = @format, updated_at = @updatedAt
+      WHERE id = @cardId
+    `).run({ cardId, analysis, format, updatedAt })
     return this.requireCard(cardId)
   }
 
@@ -311,16 +571,22 @@ export class SqliteKanbanRepository implements KanbanRepository {
     return row === undefined ? null : toTransition(row)
   }
 
+  listTransitions(cardId: string): readonly Transition[] {
+    return (this.database.prepare(`
+      SELECT * FROM transitions WHERE card_id = ? ORDER BY created_at DESC, id DESC LIMIT 100
+    `).all(cardId) as TransitionRow[]).map(toTransition)
+  }
+
   insertExecution(execution: NewExecutionRecord): Execution {
     this.database.prepare(`
       INSERT INTO executions (
-        id, card_id, session_id, adapter_type, status, prompt_snapshot, result_summary,
+        id, card_id, trigger_id, session_id, adapter_type, status, prompt_snapshot, result_summary,
         exit_code, input_tokens, output_tokens, token_estimated, started_at, ended_at
       ) VALUES (
-        @id, @cardId, @sessionId, @adapterType, @status, @promptSnapshot, @resultSummary,
+        @id, @cardId, @triggerId, @sessionId, @adapterType, @status, @promptSnapshot, @resultSummary,
         @exitCode, @inputTokens, @outputTokens, @tokenEstimated, @startedAt, @endedAt
       )
-    `).run({ ...execution, tokenEstimated: execution.tokenEstimated ? 1 : 0 })
+    `).run({ ...execution, triggerId: execution.triggerId ?? null, tokenEstimated: execution.tokenEstimated ? 1 : 0 })
     return this.requireExecution(execution.id)
   }
 
@@ -348,16 +614,51 @@ export class SqliteKanbanRepository implements KanbanRepository {
     return this.requireExecution(executionId)
   }
 
+  finishExecutionIfOpen(
+    executionId: string,
+    patch: Pick<NewExecutionRecord, 'status' | 'resultSummary' | 'exitCode' | 'inputTokens' | 'outputTokens' | 'tokenEstimated' | 'endedAt'>,
+  ): Execution {
+    this.database.prepare(`
+      UPDATE executions SET
+        status = @status,
+        result_summary = @resultSummary,
+        exit_code = @exitCode,
+        input_tokens = @inputTokens,
+        output_tokens = @outputTokens,
+        token_estimated = @tokenEstimated,
+        ended_at = @endedAt
+      WHERE id = @executionId AND status IN ('pending', 'running')
+    `).run({ executionId, ...patch, tokenEstimated: patch.tokenEstimated ? 1 : 0 })
+    return this.requireExecution(executionId)
+  }
+
   listExecutions(cardId: string): readonly Execution[] {
     return (this.database.prepare(`
       SELECT * FROM executions WHERE card_id = ? ORDER BY started_at DESC, id DESC LIMIT 20
     `).all(cardId) as ExecutionRow[]).map(toExecution)
   }
 
+  listProjectExecutions(projectId: string): readonly Execution[] {
+    return (this.database.prepare(`
+      SELECT executions.* FROM executions
+      INNER JOIN cards ON cards.id = executions.card_id
+      WHERE cards.project_id = ?
+      ORDER BY executions.started_at DESC, executions.id DESC
+      LIMIT 100
+    `).all(projectId) as ExecutionRow[]).map(toExecution)
+  }
+
   listOpenExecutions(): readonly Execution[] {
     return (this.database.prepare(`
       SELECT * FROM executions WHERE status IN ('pending', 'running') ORDER BY started_at ASC
     `).all() as ExecutionRow[]).map(toExecution)
+  }
+
+  latestExecutionForTrigger(triggerId: string): Execution | null {
+    const row = this.database.prepare(`
+      SELECT * FROM executions WHERE trigger_id = ? ORDER BY started_at DESC, id DESC LIMIT 1
+    `).get(triggerId) as ExecutionRow | undefined
+    return row === undefined ? null : toExecution(row)
   }
 
   trimExecutions(cardId: string, retain: number): void {
@@ -384,19 +685,154 @@ export class SqliteKanbanRepository implements KanbanRepository {
     `).all(cardId) as CommentRow[]).map(toComment)
   }
 
+  insertChecklistItem(item: NewChecklistItemRecord): ChecklistItem {
+    this.database.prepare(`
+      INSERT INTO checklist_items (id, card_id, title, completed, position, created_at, updated_at)
+      VALUES (@id, @cardId, @title, @completed, @position, @createdAt, @updatedAt)
+    `).run({ ...item, completed: item.completed ? 1 : 0 })
+    return this.requireChecklistItem(item.id)
+  }
+
+  listChecklistItems(cardId: string): readonly ChecklistItem[] {
+    return (this.database.prepare(`
+      SELECT * FROM checklist_items WHERE card_id = ? ORDER BY position ASC, created_at ASC
+    `).all(cardId) as ChecklistItemRow[]).map(toChecklistItem)
+  }
+
+  updateChecklistItem(itemId: string, title: string, completed: boolean, updatedAt: number, status?: 'pending'|'passed'|'failed'|'na'): ChecklistItem {
+    const result = this.database.prepare(`
+      UPDATE checklist_items SET title = ?, completed = ?, status = ?, updated_at = ? WHERE id = ?
+    `).run(title, completed ? 1 : 0, status ?? (completed ? 'passed' : 'pending'), updatedAt, itemId)
+    if (result.changes === 0) throw new Error(`Checklist item not found: ${itemId}`)
+    return this.requireChecklistItem(itemId)
+  }
+
+  deleteChecklistItem(itemId: string): void {
+    this.database.prepare('DELETE FROM checklist_items WHERE id = ?').run(itemId)
+  }
+
+  nextChecklistPosition(cardId: string): number {
+    const row = this.database.prepare(`
+      SELECT COALESCE(MAX(position), 0) + 1024 AS position FROM checklist_items WHERE card_id = ?
+    `).get(cardId) as { position: number }
+    return row.position
+  }
+
+  insertCardChange(change: NewCardChangeRecord): CardChange {
+    this.database.prepare(`
+      INSERT INTO card_changes (id, project_id, card_id, actor, action, before_json, after_json, created_at)
+      VALUES (@id, @projectId, @cardId, @actor, @action, @beforeJson, @afterJson, @createdAt)
+    `).run({
+      ...change,
+      beforeJson: change.before === null ? null : JSON.stringify(change.before),
+      afterJson: change.after === null ? null : JSON.stringify(change.after),
+    })
+    const row = this.database.prepare('SELECT * FROM card_changes WHERE id = ?').get(change.id) as CardChangeRow
+    return toCardChange(row)
+  }
+
+  listCardChanges(cardId: string): readonly CardChange[] {
+    return (this.database.prepare(`
+      SELECT * FROM card_changes WHERE card_id = ? ORDER BY created_at DESC, id DESC LIMIT 100
+    `).all(cardId) as CardChangeRow[]).map(toCardChange)
+  }
+
+  insertDocumentRoot(root: NewDocumentRootRecord): DocumentRoot {
+    this.database.prepare(`
+      INSERT INTO document_roots (id, project_id, label, path, created_at)
+      VALUES (@id, @projectId, @label, @path, @createdAt)
+    `).run(root)
+    const row = this.database.prepare('SELECT * FROM document_roots WHERE id = ?').get(root.id) as DocumentRootRow
+    return toDocumentRoot(row)
+  }
+
+  listDocumentRoots(projectId: string): readonly DocumentRoot[] {
+    return (this.database.prepare(`
+      SELECT * FROM document_roots WHERE project_id = ? ORDER BY created_at ASC, label COLLATE NOCASE ASC
+    `).all(projectId) as DocumentRootRow[]).map(toDocumentRoot)
+  }
+
+  deleteDocumentRoot(rootId: string): void {
+    this.database.prepare('DELETE FROM document_roots WHERE id = ?').run(rootId)
+  }
+
+  insertDocumentReview(review: NewDocumentReviewRecord): DocumentReview {
+    this.database.prepare(`
+      INSERT INTO document_reviews (id, project_id, card_id, file_path, content_hash, status, created_at, updated_at)
+      VALUES (@id, @projectId, @cardId, @filePath, @contentHash, @status, @createdAt, @updatedAt)
+    `).run(review)
+    return this.requireDocumentReview(review.id)
+  }
+
+  getDocumentReview(reviewId: string): DocumentReview | null {
+    const row = this.database.prepare('SELECT * FROM document_reviews WHERE id = ?').get(reviewId) as DocumentReviewRow | undefined
+    return row === undefined ? null : toDocumentReview(row)
+  }
+
+  getDocumentReviewByCard(cardId: string): DocumentReview | null {
+    const row = this.database.prepare('SELECT * FROM document_reviews WHERE card_id = ?').get(cardId) as DocumentReviewRow | undefined
+    return row === undefined ? null : toDocumentReview(row)
+  }
+
+  latestDocumentReview(projectId: string, filePath: string): DocumentReview | null {
+    const row = this.database.prepare(`
+      SELECT * FROM document_reviews WHERE project_id = ? AND file_path = ?
+      ORDER BY created_at DESC, id DESC LIMIT 1
+    `).get(projectId, filePath) as DocumentReviewRow | undefined
+    return row === undefined ? null : toDocumentReview(row)
+  }
+
+  updateDocumentReview(reviewId: string, status: DocumentReviewStatus, contentHash: string, updatedAt: number): DocumentReview {
+    const result = this.database.prepare(`
+      UPDATE document_reviews SET status = ?, content_hash = ?, updated_at = ? WHERE id = ?
+    `).run(status, contentHash, updatedAt, reviewId)
+    if (result.changes === 0) throw new Error(`Document review not found: ${reviewId}`)
+    return this.requireDocumentReview(reviewId)
+  }
+
+  insertDocumentAnnotation(annotation: NewDocumentAnnotationRecord): DocumentAnnotation {
+    this.database.prepare(`
+      INSERT INTO document_annotations (
+        id, review_id, start_offset, end_offset, quote, comment, status, created_at, updated_at
+      ) VALUES (@id, @reviewId, @startOffset, @endOffset, @quote, @comment, @status, @createdAt, @updatedAt)
+    `).run(annotation)
+    return this.requireDocumentAnnotation(annotation.id)
+  }
+
+  listDocumentAnnotations(reviewId: string): readonly DocumentAnnotation[] {
+    return (this.database.prepare(`
+      SELECT * FROM document_annotations WHERE review_id = ? ORDER BY created_at ASC, id ASC
+    `).all(reviewId) as DocumentAnnotationRow[]).map(toDocumentAnnotation)
+  }
+
+  updateDocumentAnnotation(annotationId: string, status: DocumentAnnotationStatus, updatedAt: number): DocumentAnnotation {
+    const result = this.database.prepare(`
+      UPDATE document_annotations SET status = ?, updated_at = ? WHERE id = ?
+    `).run(status, updatedAt, annotationId)
+    if (result.changes === 0) throw new Error(`Document annotation not found: ${annotationId}`)
+    return this.requireDocumentAnnotation(annotationId)
+  }
+
   insertTrigger(trigger: NewTriggerRecord): WorkflowTrigger {
     this.database.prepare(`
       INSERT INTO triggers (
-        id, card_id, transition_id, action, idempotency_key, action_fingerprint, status,
+        id, card_id, transition_id, action, idempotency_key, action_fingerprint,
+        adapter_type, permission_mode, review_scope_json, status,
         attempt_count, lease_until, last_error, created_at, updated_at
       ) VALUES (
-        @id, @cardId, @transitionId, @action, @idempotencyKey, @actionFingerprint, @status,
+        @id, @cardId, @transitionId, @action, @idempotencyKey, @actionFingerprint,
+        @adapterType, @permissionMode, @reviewScopeJson, @status,
         @attemptCount, @leaseUntil, @lastError, @createdAt, @updatedAt
       )
-    `).run(trigger)
+    `).run({ ...trigger, reviewScopeJson: JSON.stringify(trigger.reviewScope) })
     const created = this.getTriggerByIdempotencyKey(trigger.idempotencyKey)
     if (created === null) throw new Error('Inserted trigger could not be read')
     return created
+  }
+
+  getTrigger(triggerId: string): WorkflowTrigger | null {
+    const row = this.database.prepare('SELECT * FROM triggers WHERE id = ?').get(triggerId) as TriggerRow | undefined
+    return row === undefined ? null : toTrigger(row)
   }
 
   getTriggerByIdempotencyKey(key: string): WorkflowTrigger | null {
@@ -433,18 +869,103 @@ export class SqliteKanbanRepository implements KanbanRepository {
     return toTrigger(row)
   }
 
+  claimTrigger(triggerId: string, now: number, leaseUntil: number): WorkflowTrigger | null {
+    const result = this.database.prepare(`
+      UPDATE triggers SET
+        status = 'claimed', updated_at = ?, lease_until = ?, last_error = NULL,
+        attempt_count = attempt_count + 1
+      WHERE id = ? AND (
+        status = 'pending'
+        OR (status = 'failed' AND attempt_count < 3)
+        OR (status = 'claimed' AND (lease_until IS NULL OR lease_until < ?))
+      )
+    `).run(now, leaseUntil, triggerId, now)
+    if (result.changes === 0) return null
+    const row = this.database.prepare('SELECT * FROM triggers WHERE id = ?').get(triggerId) as TriggerRow | undefined
+    return row === undefined ? null : toTrigger(row)
+  }
+
+  settleClaimedTrigger(
+    triggerId: string,
+    status: Extract<TriggerStatus, 'succeeded' | 'failed' | 'cancelled'>,
+    updatedAt: number,
+    lastError: string | null = null,
+  ): WorkflowTrigger {
+    this.database.prepare(`
+      UPDATE triggers SET status = ?, updated_at = ?, lease_until = NULL, last_error = ?
+      WHERE id = ? AND status = 'claimed'
+    `).run(status, updatedAt, lastError, triggerId)
+    const trigger = this.getTrigger(triggerId)
+    if (trigger === null) throw new Error(`Trigger not found: ${triggerId}`)
+    return trigger
+  }
+
   listRecoverableTriggers(now: number): readonly WorkflowTrigger[] {
     return (this.database.prepare(`
       SELECT * FROM triggers
-      WHERE status = 'pending' OR (status = 'claimed' AND (lease_until IS NULL OR lease_until < ?))
+      WHERE status = 'pending'
+        OR (status = 'failed' AND attempt_count < 3)
+        OR (status = 'claimed' AND (lease_until IS NULL OR lease_until < ?))
       ORDER BY created_at ASC
     `).all(now) as TriggerRow[]).map(toTrigger)
   }
 
+  listUnsettledTriggers(): readonly WorkflowTrigger[] {
+    return (this.database.prepare(`
+      SELECT * FROM triggers
+      WHERE status IN ('pending', 'claimed') OR (status = 'failed' AND attempt_count < 3)
+      ORDER BY created_at ASC
+    `).all() as TriggerRow[]).map(toTrigger)
+  }
+
+  listPendingTriggersForProject(projectId: string): readonly WorkflowTrigger[] {
+    return (this.database.prepare(`
+      SELECT triggers.* FROM triggers
+      INNER JOIN cards ON cards.id = triggers.card_id
+      WHERE cards.project_id = ? AND triggers.status = 'pending'
+      ORDER BY triggers.created_at ASC, triggers.id ASC
+    `).all(projectId) as TriggerRow[]).map(toTrigger)
+  }
+
+  /**
+   * 队列推进时的候补：开发触发器失败但重试配额未耗尽时，允许在项目空闲时重新认领，
+   * 使「执行结束自动进待测试」的约定不因瞬时故障而永久卡死（对话触发器不参与重试）。
+   */
+  listRecoverableDevelopmentTriggersForProject(projectId: string): readonly WorkflowTrigger[] {
+    return (this.database.prepare(`
+      SELECT triggers.* FROM triggers
+      INNER JOIN cards ON cards.id = triggers.card_id
+      WHERE cards.project_id = ?
+        AND triggers.action = 'run_development'
+        AND triggers.status = 'failed'
+        AND triggers.attempt_count < 3
+      ORDER BY triggers.created_at ASC, triggers.id ASC
+    `).all(projectId) as TriggerRow[]).map(toTrigger)
+  }
+
+  listPendingTriggers(): readonly WorkflowTrigger[] {
+    return (this.database.prepare(`
+      SELECT * FROM triggers WHERE status = 'pending' ORDER BY created_at ASC, id ASC
+    `).all() as TriggerRow[]).map(toTrigger)
+  }
+
+  listLatestExecutions(): readonly Execution[] {
+    return (this.database.prepare(`
+      SELECT executions.* FROM executions
+      INNER JOIN (
+        SELECT card_id, MAX(id) AS id FROM executions
+        WHERE (card_id, started_at) IN (
+          SELECT card_id, MAX(started_at) FROM executions GROUP BY card_id
+        )
+        GROUP BY card_id
+      ) latest ON latest.id = executions.id
+    `).all() as ExecutionRow[]).map(toExecution)
+  }
+
   findCardsBySource(sourceCardId: string, type?: CardType): readonly Card[] {
     const rows = type === undefined
-      ? this.database.prepare('SELECT * FROM cards WHERE source_card_id = ? ORDER BY created_at ASC').all(sourceCardId)
-      : this.database.prepare('SELECT * FROM cards WHERE source_card_id = ? AND type = ? ORDER BY created_at ASC').all(sourceCardId, type)
+      ? this.database.prepare('SELECT * FROM cards WHERE source_card_id = ? AND archived_at IS NULL ORDER BY created_at ASC').all(sourceCardId)
+      : this.database.prepare('SELECT * FROM cards WHERE source_card_id = ? AND type = ? AND archived_at IS NULL ORDER BY created_at ASC').all(sourceCardId, type)
     return (rows as CardRow[]).map(toCard)
   }
 
@@ -495,14 +1016,24 @@ export class SqliteKanbanRepository implements KanbanRepository {
 
   upsertKnowledgeEntry(entry: NewKnowledgeEntryRecord): KnowledgeEntry {
     this.database.prepare(`
-      INSERT INTO knowledge_entries (id, project_id, file_path, type, summary, word_count, updated_at)
-      VALUES (@id, @projectId, @filePath, @type, @summary, @wordCount, @updatedAt)
+      INSERT INTO knowledge_entries (id, project_id, file_path, type, summary, word_count, injected, updated_at)
+      VALUES (@id, @projectId, @filePath, @type, @summary, @wordCount, @injected, @updatedAt)
       ON CONFLICT(project_id, file_path) DO UPDATE SET
         type = excluded.type, summary = excluded.summary,
         word_count = excluded.word_count, updated_at = excluded.updated_at
-    `).run(entry)
+    `).run({ ...entry, injected: entry.injected ? 1 : 0 })
     const row = this.database.prepare('SELECT * FROM knowledge_entries WHERE project_id = ? AND file_path = ?')
       .get(entry.projectId, entry.filePath) as KnowledgeEntryRow
+    return toKnowledgeEntry(row)
+  }
+
+  setKnowledgeEntryInjected(projectId: string, filePath: string, injected: boolean): KnowledgeEntry | null {
+    const result = this.database.prepare(`
+      UPDATE knowledge_entries SET injected = ?, updated_at = ? WHERE project_id = ? AND file_path = ?
+    `).run(injected ? 1 : 0, Date.now(), projectId, filePath)
+    if (result.changes === 0) return null
+    const row = this.database.prepare('SELECT * FROM knowledge_entries WHERE project_id = ? AND file_path = ?')
+      .get(projectId, filePath) as KnowledgeEntryRow
     return toKnowledgeEntry(row)
   }
 
@@ -516,6 +1047,18 @@ export class SqliteKanbanRepository implements KanbanRepository {
     this.database.prepare(`
       UPDATE projects SET updated_at = ?, revision = revision + 1 WHERE id = ?
     `).run(updatedAt, projectId)
+  }
+
+  getSetting(key: string): string | null {
+    const row = this.database.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
+    return row?.value ?? null
+  }
+
+  setSetting(key: string, value: string): void {
+    this.database.prepare(`
+      INSERT INTO settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, value)
   }
 
   private requireProject(projectId: string): Project {
@@ -534,5 +1077,24 @@ export class SqliteKanbanRepository implements KanbanRepository {
     const row = this.database.prepare('SELECT * FROM executions WHERE id = ?').get(executionId) as ExecutionRow | undefined
     if (row === undefined) throw new Error(`Execution not found: ${executionId}`)
     return toExecution(row)
+  }
+
+  private requireChecklistItem(itemId: string): ChecklistItem {
+    const row = this.database.prepare('SELECT * FROM checklist_items WHERE id = ?').get(itemId) as ChecklistItemRow | undefined
+    if (row === undefined) throw new Error(`Checklist item not found: ${itemId}`)
+    return toChecklistItem(row)
+  }
+
+  private requireDocumentReview(reviewId: string): DocumentReview {
+    const review = this.getDocumentReview(reviewId)
+    if (review === null) throw new Error(`Document review not found: ${reviewId}`)
+    return review
+  }
+
+  private requireDocumentAnnotation(annotationId: string): DocumentAnnotation {
+    const row = this.database.prepare('SELECT * FROM document_annotations WHERE id = ?')
+      .get(annotationId) as DocumentAnnotationRow | undefined
+    if (row === undefined) throw new Error(`Document annotation not found: ${annotationId}`)
+    return toDocumentAnnotation(row)
   }
 }

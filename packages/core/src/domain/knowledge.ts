@@ -16,6 +16,7 @@ export interface KnowledgeEntry {
   readonly type: string
   readonly summary: string
   readonly wordCount: number
+  readonly injected: boolean
   readonly updatedAt: number
 }
 
@@ -35,4 +36,5 @@ export interface ContextPackage {
   readonly stablePrefix: string
   readonly dynamicSuffix: string
   readonly prompt: string
+  readonly injectedFiles?: readonly string[]
 }

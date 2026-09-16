@@ -24,7 +24,7 @@ CREATE TABLE columns (
 CREATE TABLE cards (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  type TEXT NOT NULL CHECK (type IN ('project', 'requirement', 'bug', 'task', 'acceptance')),
+  type TEXT NOT NULL CHECK (type IN ('project', 'requirement', 'feature', 'bug', 'task', 'acceptance')),
   title TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
   acceptance_criteria TEXT NOT NULL DEFAULT '',

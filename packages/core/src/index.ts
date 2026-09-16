@@ -1,20 +1,27 @@
+import { randomUUID } from 'node:crypto'
 export * from './application/card-service.js'
 export * from './application/auth-service.js'
 export * from './application/auth-middleware.js'
 export * from './application/comment-service.js'
+export * from './application/document-review-service.js'
 export * from './application/knowledge-service.js'
 export * from './application/project-service.js'
+export * from './application/settings-service.js'
 export * from './application/workflow-engine.js'
+export * from './application/requirement-session-service.js'
 export * from './contracts/board.js'
 export * from './domain/card.js'
 export * from './domain/agent.js'
+export type { AgentAdapter, AgentAdapterType, AgentContext, AgentEvent, AgentEventHandler, AgentResult, AgentRunOptions, AgentSessionHandle, AgentTask } from './domain/agent.js'
 export * from './domain/auth.js'
 export * from './domain/column.js'
 export * from './domain/errors.js'
+export * from './domain/document.js'
 export * from './domain/execution.js'
 export * from './domain/knowledge.js'
 export * from './domain/project.js'
 export * from './domain/state-machine.js'
+export * from './domain/requirement-session.js'
 export * from './storage/database.js'
 export * from './storage/repositories.js'
 
@@ -22,8 +29,11 @@ import { CardService } from './application/card-service.js'
 import { AuthService, type AuthDependencies } from './application/auth-service.js'
 import { AuthMiddleware } from './application/auth-middleware.js'
 import { CommentService } from './application/comment-service.js'
+import { DocumentReviewService } from './application/document-review-service.js'
 import { KnowledgeService } from './application/knowledge-service.js'
 import { ProjectService, type ServiceDependencies } from './application/project-service.js'
+import { SettingsService } from './application/settings-service.js'
+import { RequirementSessionService } from './application/requirement-session-service.js'
 import { WorkflowEngine, type WorkflowDependencies } from './application/workflow-engine.js'
 import { openDatabase, type KanbanDatabase } from './storage/database.js'
 import { SqliteKanbanRepository } from './storage/repositories.js'
@@ -35,9 +45,12 @@ export interface KanbanCore {
   readonly cards: CardService
   readonly comments: CommentService
   readonly knowledge: KnowledgeService
+  readonly documents: DocumentReviewService
   readonly auth: AuthService
   readonly authMiddleware: AuthMiddleware
+  readonly settings: SettingsService
   readonly workflow: WorkflowEngine
+  readonly requirementSessions: RequirementSessionService
   readonly close: () => void
 }
 
@@ -49,7 +62,9 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
   const cards = new CardService(repository, dependencies)
   const comments = new CommentService(repository, dependencies)
   const knowledge = new KnowledgeService(repository, cards, dependencies)
+  const documents = new DocumentReviewService(repository, cards, comments, dependencies)
   const auth = new AuthService(repository, dependencies)
+  const requirementSessions = new RequirementSessionService(repository, dependencies.now ?? Date.now, (dependencies.id ?? randomUUID) as () => string)
   return {
     database,
     repository,
@@ -57,9 +72,12 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
     cards,
     comments,
     knowledge,
+    documents,
     auth,
     authMiddleware: new AuthMiddleware(auth),
-    workflow: new WorkflowEngine(repository, cards, comments, knowledge, dependencies),
+    settings: new SettingsService(repository),
+    workflow: new WorkflowEngine(repository, cards, comments, knowledge, documents, dependencies),
+    requirementSessions,
     close: () => database.close(),
   }
 }

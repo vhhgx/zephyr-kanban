@@ -11,6 +11,7 @@ const ALLOWED_TRANSITIONS: Readonly<Record<ColumnKey, readonly ColumnKey[]>> = {
   test: ['ready', 'dev', 'release'],
   release: ['test', 'done'],
   done: ['backlog'],
+  archive: ['project'],
 }
 
 export function transitionMatrix(): Readonly<Record<ColumnKey, readonly ColumnKey[]>> {

@@ -1,6 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { AgentAdapter, AgentContext, AgentEvent, AgentResult, AgentTask } from '../domain/agent.js'
-import type { Card } from '../domain/card.js'
+import {
+  PROJECT_REVIEW_SCOPES,
+  type AgentAdapter,
+  type AgentContext,
+  type AgentEvent,
+  type AgentResult,
+  type AgentRunOptions,
+  type AgentTask,
+  type ProjectReviewScope,
+} from '../domain/agent.js'
+import type { Card, CardPriority } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
 import type { Execution, WorkflowTrigger } from '../domain/execution.js'
 import type { MemoryWriteRequest } from '../domain/knowledge.js'
@@ -9,9 +18,11 @@ import type { KanbanRepository } from '../storage/repositories.js'
 import type { CardService, MoveCardResult } from './card-service.js'
 import type { CommentService } from './comment-service.js'
 import type { KnowledgeService } from './knowledge-service.js'
+import type { DocumentReviewService } from './document-review-service.js'
 import type { ServiceDependencies } from './project-service.js'
+import { DEFAULT_ADAPTER_KEY } from './settings-service.js'
 
-export type WorkflowAction = 'run_development' | 'create_acceptance' | 'split_tasks' | 'conversation' | 'draft_requirement' | 'review_project'
+export type WorkflowAction = 'run_development' | 'create_acceptance' | 'split_tasks' | 'conversation' | 'draft_requirement' | 'review_project' | 'digest_memo'
 
 export interface WorkflowMoveResult extends MoveCardResult {
   readonly trigger: WorkflowTrigger | null
@@ -33,12 +44,29 @@ interface ParsedTask {
   title: string
   body?: string
   acceptanceCriteria?: string
+  priority?: unknown
+}
+
+const AGENT_PRIORITY_VALUES: ReadonlySet<string> = new Set(['none', 'low', 'medium', 'high'])
+/** AI 拆卡输出的优先级只接受合法枚举，缺失或非法时保持默认。 */
+function normalizeAgentPriority(value: unknown): CardPriority | undefined {
+  return typeof value === 'string' && AGENT_PRIORITY_VALUES.has(value) ? value as CardPriority : undefined
 }
 
 const MEMORY_PATTERN = /<<<MEMORY_WRITE>>>\s*([\s\S]*?)\s*<<<END_MEMORY_WRITE>>>/g
 const TASKS_PATTERN = /<<<TASKS_JSON>>>\s*([\s\S]*?)\s*<<<END_TASKS_JSON>>>/
 const PROJECT_REVIEW_PATTERN = /<<<PROJECT_REVIEW>>>\s*([\s\S]*?)\s*<<<END_PROJECT_REVIEW>>>/
 const REQUIREMENT_PATTERN = /<<<REQUIREMENT_DOC>>>\s*([\s\S]*?)\s*<<<END_REQUIREMENT_DOC>>>/
+const MEMO_PATTERN = /<<<MEMO_DIGEST>>>\s*([\s\S]*?)\s*<<<END_MEMO_DIGEST>>>/
+
+const AGENT_EXECUTION_ACTIONS: ReadonlySet<string> = new Set([
+  'run_development',
+  'conversation',
+  'split_tasks',
+  'review_project',
+  'draft_requirement',
+  'digest_memo',
+])
 
 export class WorkflowEngine {
   private readonly adapters = new Map<string, AgentAdapter>()
@@ -54,6 +82,7 @@ export class WorkflowEngine {
     private readonly cards: CardService,
     private readonly comments: CommentService,
     private readonly knowledge: KnowledgeService,
+    private readonly documents: DocumentReviewService,
     dependencies: WorkflowDependencies = {},
   ) {
     this.id = dependencies.id ?? randomUUID
@@ -73,34 +102,75 @@ export class WorkflowEngine {
     return [...this.adapters.keys()].sort()
   }
 
+  adapterConfigurations(): readonly {
+    readonly type: string
+    readonly permissionModes: readonly string[]
+    readonly defaultPermissionMode: string | null
+  }[] {
+    return [...this.adapters.values()]
+      .map(adapter => ({
+        type: adapter.type,
+        permissionModes: adapter.permissionModes ?? ['default'],
+        defaultPermissionMode: adapter.defaultPermissionMode ?? null,
+      }))
+      .sort((left, right) => left.type.localeCompare(right.type))
+  }
+
+  defaultAdapterType(): string {
+    return this.resolveDefaultAdapterType()
+  }
+
+  /**
+   * 默认 adapter 的解析顺序：全局设置（defaultAdapter，且当前已注册）
+   * > 构造时注入的启动参数（--adapter）。设置里指向未注册的 adapter 时
+   * 静默回退，避免一个失效配置把所有执行卡死。
+   */
+  private resolveDefaultAdapterType(): string {
+    const configured = this.repository.getSetting(DEFAULT_ADAPTER_KEY)?.trim()
+    if (configured !== undefined && configured !== '' && this.adapters.has(configured)) return configured
+    return this.defaultAdapter
+  }
+
   subscribe(listener: (event: WorkflowEvent) => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
 
   async move(cardId: string, request: MoveCardRequest): Promise<WorkflowMoveResult> {
+    const before = this.requireCard(cardId)
+    if (request.toColumnKey === 'dev') this.assertProjectActive(before.projectId)
     const result = this.cards.move(cardId, request)
     if (result.replayed) {
       return { ...result, trigger: this.triggerForTransition(result.card, result.transition.id, result.transition.fromColumnKey, result.transition.toColumnKey) }
     }
-    const action = result.transition.fromColumnKey === 'ready' && result.transition.toColumnKey === 'dev'
-      ? 'run_development'
-      : result.transition.fromColumnKey === 'dev' && result.transition.toColumnKey === 'test'
-        ? 'create_acceptance'
-        : null
-    const trigger = action === null ? null : this.ensureTrigger(result.card, result.transition.id, action)
+    const action = this.actionForTransition(
+      result.card,
+      result.transition.fromColumnKey,
+      result.transition.toColumnKey,
+    )
+    const trigger = action === null ? null : this.ensureTrigger(result.card, result.transition.id, action, undefined, request)
     if (trigger !== null) this.dispatch(trigger)
+    if (result.card.type === 'feature' && result.transition.toColumnKey === 'dev') {
+      this.scheduleFeatureTasks(result.card)
+    }
     this.emit({ type: 'board', projectId: result.card.projectId, cardId, payload: result })
     return { ...result, trigger }
   }
 
   approve(cardId: string, requestId: string): WorkflowMoveResult {
     const card = this.requireCard(cardId)
-    if (card.columnKey !== 'review' && card.type !== 'acceptance') {
+    if (card.columnKey !== 'review' && !(card.type === 'acceptance' && card.columnKey === 'test')) {
       throw new DomainError('invalid_transition', 'Card is not awaiting approval', { cardId })
     }
     if (card.reviewKind === 'knowledge_change') {
       this.knowledge.applyProposal(cardId)
+      const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' })
+      this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
+      return { ...result, trigger: null }
+    }
+    if (card.reviewKind === 'document') {
+      this.documents.approveByCard(cardId)
+      this.fanOutFeatures(card)
       const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' })
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
       return { ...result, trigger: null }
@@ -121,6 +191,7 @@ export class WorkflowEngine {
       return { ...result, trigger: null }
     }
     invariant(card.type === 'requirement', 'validation', 'Only requirement review cards can be approved')
+    this.assertProjectActive(card.projectId)
     const result = this.cards.move(cardId, { toColumnKey: 'ready', requestId, triggeredBy: 'manual' })
     const trigger = this.ensureTrigger(result.card, result.transition.id, 'split_tasks')
     this.dispatch(trigger)
@@ -128,23 +199,32 @@ export class WorkflowEngine {
     return { ...result, trigger }
   }
 
-  reject(cardId: string, requestId: string, feedback: string): WorkflowMoveResult {
+  reject(cardId: string, requestId: string, feedback: string, options: { resumeDevelopment?: boolean } = {}): WorkflowMoveResult {
     const card = this.requireCard(cardId)
-    invariant(card.columnKey === 'review' || card.type === 'acceptance', 'invalid_transition', 'Card is not awaiting review')
+    invariant(
+      card.columnKey === 'review' || (card.type === 'acceptance' && card.columnKey === 'test'),
+      'invalid_transition',
+      'Card is not awaiting review',
+    )
     invariant(feedback.trim().length > 0, 'validation', 'Rejection feedback is required')
+    if (card.type === 'acceptance') this.assertProjectActive(card.projectId)
     this.comments.add(cardId, feedback)
-    const target = card.type === 'acceptance' ? 'dev' : 'backlog'
-    const result = this.cards.move(cardId, { toColumnKey: target, requestId, triggeredBy: 'manual' })
-    if (card.type === 'acceptance' && card.sourceCardId !== null) {
+    if (card.reviewKind === 'document') this.documents.requestChangesByCard(cardId)
+    const result = card.type === 'acceptance' && options.resumeDevelopment === false
+      ? this.cards.move(cardId, { toColumnKey: 'dev', requestId, triggeredBy: 'manual' })
+      : card.type === 'acceptance'
+        ? { card, transition: { id: `acceptance-rework:${card.id}:${requestId}`, cardId: card.id, fromColumnKey: card.columnKey, toColumnKey: card.columnKey, triggeredBy: 'manual' as const, requestId, createdAt: this.now() }, replayed: false }
+      : this.cards.move(cardId, { toColumnKey: 'backlog', requestId, triggeredBy: 'manual' })
+    if ((options.resumeDevelopment ?? true) && card.type === 'acceptance' && card.sourceCardId !== null) {
       const source = this.repository.getCard(card.sourceCardId)
       if (source?.columnKey === 'test') {
         this.comments.add(source.id, feedback)
         this.cards.move(source.id, {
           toColumnKey: 'dev',
-          requestId: `acceptance:${card.id}:source-rework`,
+          requestId: `acceptance:${card.id}:source-rework:${requestId}`,
           triggeredBy: 'automatic',
         })
-        const trigger = this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume`)
+        const trigger = this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume:${requestId}`)
         this.dispatch(trigger)
       }
     }
@@ -152,20 +232,50 @@ export class WorkflowEngine {
     return { ...result, trigger: null }
   }
 
-  continue(cardId: string, requestId: string): WorkflowTrigger {
+  continue(cardId: string, requestId: string, options: AgentRunOptions = {}): WorkflowTrigger {
     const card = this.requireCard(cardId)
-    const action = card.type === 'requirement' && card.columnKey === 'backlog' ? 'draft_requirement' : 'conversation'
-    const trigger = this.ensureTrigger(card, null, action, requestId)
+    this.assertProjectActive(card.projectId)
+    const action = card.type === 'requirement' && card.columnKey === 'backlog' && options.conversationOnly !== true ? 'draft_requirement' : 'conversation'
+    const trigger = this.ensureTrigger(card, null, action, requestId, options)
     this.dispatch(trigger)
     return trigger
   }
 
-  reviewProject(projectId: string, requestId?: string): WorkflowTrigger {
+  /** Finalize a prepared requirement card into a document review card. */
+  convertRequirementToDocument(cardId: string, _requestId: string): { card: Card; reviewCard: Card; trigger: null } {
+    const card = this.requireCard(cardId)
+    invariant(card.type === 'requirement' && card.columnKey === 'backlog', 'invalid_transition', 'Only backlog requirements can be converted')
+    invariant(card.archivedAt === null, 'invalid_transition', 'Archived requirements cannot be converted')
+    invariant(this.repository.findCardsBySource(card.id).length === 0, 'invalid_transition', 'Requirement already converted')
+    invariant(card.body.trim().length > 0, 'validation', 'Requirement content is empty')
+    const project = this.repository.getProject(card.projectId)
+    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: card.projectId })
+    const review = this.cards.create({
+      projectId: card.projectId,
+      type: 'requirement',
+      title: `文档审阅｜${project.name}｜${card.title}`,
+      body: card.body,
+      acceptanceCriteria: card.acceptanceCriteria,
+      columnKey: 'review',
+      reviewKind: 'document',
+      sourceCardId: card.id,
+      tags: ['文档审阅', project.name],
+    }, 'system')
+    this.documents.createCardReview(review.id, review.projectId, review.body)
+    // 状态机无 backlog→done 流转；转换后原卡归档（可从归档面板还原），避免把需求卡送进待审阅。
+    const archived = this.cards.archive(card.id)
+    this.emit({ type: 'board', projectId: card.projectId, cardId: review.id, payload: review })
+    this.emit({ type: 'board', projectId: card.projectId, cardId: card.id, payload: archived })
+    return { card: archived, reviewCard: review, trigger: null }
+  }
+
+  reviewProject(projectId: string, requestId?: string, options: AgentRunOptions = {}): WorkflowTrigger {
     const board = this.repository.getBoard(projectId)
     if (board === null) throw new DomainError('not_found', 'Project not found', { projectId })
+    this.assertProjectActive(projectId)
     const projectCard = board.cards.find(card => card.type === 'project')
     if (projectCard === undefined) throw new DomainError('not_found', 'Project card not found', { projectId })
-    const trigger = this.ensureTrigger(projectCard, null, 'review_project', requestId)
+    const trigger = this.ensureTrigger(projectCard, null, 'review_project', requestId, options)
     this.dispatch(trigger)
     return trigger
   }
@@ -175,12 +285,28 @@ export class WorkflowEngine {
     return this.repository.listExecutions(cardId)
   }
 
+  projectExecutions(projectId: string): readonly Execution[] {
+    if (this.repository.getProject(projectId) === null) throw new DomainError('not_found', 'Project not found', { projectId })
+    return this.repository.listProjectExecutions(projectId)
+  }
+
+  releaseProject(projectId: string, requestId: string, version?: string): readonly Card[] {
+    const board = this.repository.getBoard(projectId)
+    if (board === null) throw new DomainError('not_found', 'Project not found', { projectId })
+    const releasable = board.cards.filter(card => card.columnKey === 'release')
+    const released = this.repository.transaction(() => releasable.map(card => this.cards.move(card.id, {
+      toColumnKey: 'done',
+      requestId: `${requestId}:${card.id}`,
+      triggeredBy: 'manual',
+    }).card))
+    if (version?.trim()) for (const card of released) this.comments.add(card.id, `[发布版本] ${version.trim()}`)
+    return released
+  }
+
   async stop(cardId: string): Promise<void> {
     const execution = this.repository.listExecutions(cardId).find(item => item.status === 'running' || item.status === 'pending')
     if (execution === undefined) throw new DomainError('not_found', 'Card has no active execution', { cardId })
-    const adapter = this.adapters.get(execution.adapterType)
-    if (adapter !== undefined) await adapter.stop(execution.sessionId ?? undefined)
-    this.repository.finishExecution(execution.id, {
+    const cancelled = this.repository.finishExecutionIfOpen(execution.id, {
       status: 'cancelled',
       resultSummary: 'Stopped by user',
       exitCode: null,
@@ -189,16 +315,69 @@ export class WorkflowEngine {
       tokenEstimated: execution.tokenEstimated,
       endedAt: this.now(),
     })
+    this.emitForCard(cardId, 'execution', cancelled)
+    if (execution.triggerId !== null) {
+      this.repository.settleClaimedTrigger(execution.triggerId, 'cancelled', this.now(), 'Stopped by user')
+    }
+    const adapter = this.adapters.get(execution.adapterType)
+    if (adapter !== undefined) await adapter.stop(execution.sessionId ?? undefined)
+  }
+
+  /** 取消卡片尚未开始的排队 trigger（pending 状态），卡片从未执行则退回待开发。返回取消数量。 */
+  cancelQueued(cardId: string): number {
+    const card = this.repository.getCard(cardId)
+    if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
+    const now = this.now()
+    const pending = this.repository.listPendingTriggers().filter(trigger => trigger.cardId === cardId)
+    for (const trigger of pending) {
+      const cancelled = this.repository.updateTrigger(trigger.id, 'cancelled', now, { lastError: 'Cancelled by user' })
+      this.emitForCard(cardId, 'trigger', cancelled)
+    }
+    const current = pending.length > 0 ? this.repository.getCard(cardId) : null
+    const hasOpenExecution = this.repository.listExecutions(cardId)
+      .some(execution => execution.status === 'pending' || execution.status === 'running')
+    if (current?.columnKey === 'dev' && !hasOpenExecution) {
+      this.cards.move(cardId, {
+        toColumnKey: 'ready',
+        requestId: `cancel-queued:${pending[0]?.id ?? cardId}`,
+        triggeredBy: 'manual',
+      })
+    }
+    return pending.length
   }
 
   recover(): void {
-    for (const trigger of this.repository.listRecoverableTriggers(this.now())) this.dispatch(trigger)
-    for (const execution of this.repository.listOpenExecutions()) {
-      if (this.activeExecutionHasTrigger(execution)) continue
+    const openExecutions = this.repository.listOpenExecutions()
+    const recoveredTriggerIds = new Set<string>()
+    const recoveredCards = new Set<string>()
+    for (const execution of openExecutions) {
       const card = this.repository.getCard(execution.cardId)
-      if (card === null) continue
-      const pending = this.resumeExecution(card, execution)
-      this.track(pending)
+      if (card === null || recoveredCards.has(card.id)) {
+        this.interruptExecution(execution, 'Duplicate or orphaned execution found during recovery')
+        continue
+      }
+      recoveredCards.add(card.id)
+      const trigger = execution.triggerId === null ? null : this.repository.getTrigger(execution.triggerId)
+      if (trigger !== null) recoveredTriggerIds.add(trigger.id)
+      this.track(trigger === null
+        ? this.resumeLegacyExecution(card, execution)
+        : this.resumeTriggerExecution(card, execution, trigger))
+    }
+    for (const unsettled of this.repository.listUnsettledTriggers()) {
+      if (recoveredTriggerIds.has(unsettled.id) || recoveredCards.has(unsettled.cardId)) continue
+      const completedExecution = this.repository.latestExecutionForTrigger(unsettled.id)
+      if (completedExecution?.status === 'succeeded') {
+        const card = this.repository.getCard(unsettled.cardId)
+        if (card !== null) this.track(this.resumeTriggerExecution(card, completedExecution, unsettled))
+        continue
+      }
+      const trigger = unsettled.status === 'claimed'
+        ? this.repository.updateTrigger(unsettled.id, 'failed', this.now(), {
+            leaseUntil: null,
+            lastError: 'Execution ownership reclaimed after service restart',
+          })
+        : unsettled
+      this.dispatch(trigger)
     }
   }
 
@@ -207,17 +386,100 @@ export class WorkflowEngine {
   }
 
   private triggerForTransition(card: Card, transitionId: string, from: string, to: string): WorkflowTrigger | null {
-    const action = from === 'ready' && to === 'dev'
-      ? 'run_development'
-      : from === 'dev' && to === 'test'
-        ? 'create_acceptance'
-        : null
-    return action === null ? null : this.repository.getTriggerByIdempotencyKey(this.triggerKey(card.id, action))
+    const action = this.actionForTransition(card, from, to)
+    return action === null ? null : this.repository.getTriggerByIdempotencyKey(this.triggerKey(card.id, action, transitionId))
   }
 
-  private ensureTrigger(card: Card, transitionId: string | null, action: WorkflowAction, explicitKey?: string): WorkflowTrigger {
-    const idempotencyKey = explicitKey ?? this.triggerKey(card.id, action)
-    const fingerprint = createHash('sha256').update(JSON.stringify({ cardId: card.id, action })).digest('hex')
+  private actionForTransition(card: Card, from: string, to: string): WorkflowAction | null {
+    if (card.type === 'feature') return null
+    const column = this.repository.getColumn(card.projectId, card.columnKey)
+    const configured = column?.triggerAction?.action
+    if (configured === 'run_development' && from === 'ready' && to === 'dev') return configured
+    if (configured === 'create_acceptance' && from === 'dev' && to === 'test') return configured
+    return null
+  }
+
+  private scheduleFeatureTasks(feature: Card): void {
+    const tasks = this.repository.listSubtasks(feature.id)
+      .filter(task => task.type === 'task' && task.columnKey === 'ready')
+    for (const task of tasks) {
+      const transition = this.cards.move(task.id, {
+        toColumnKey: 'dev',
+        requestId: `feature:${feature.id}:task:${task.id}:dev`,
+        triggeredBy: 'automatic',
+      })
+      const trigger = this.ensureTrigger(transition.card, transition.transition.id, 'run_development')
+      this.dispatch(trigger)
+      // Project-level queueing ensures only one Agent execution runs at a time.
+    }
+  }
+
+  private fanOutFeatures(documentCard: Card): void {
+    const existing = this.repository.findCardsBySource(documentCard.id, 'feature')
+    if (existing.length > 0) return
+    const sections = documentCard.body.split(/\n(?=##\s+)/).map(item => item.trim()).filter(Boolean)
+    const candidates = sections.length > 0 ? sections : [documentCard.body]
+    const features = candidates.filter(section => /(^|\n)##\s+/.test(section) || /^F-\d+/.test(section))
+    for (const section of (features.length > 0 ? features : candidates).slice(0, 50)) {
+      const first = section.split('\n')[0]!.replace(/^#+\s*/, '').trim()
+      const title = first.replace(/^F-\d+\s*[:：-]?\s*/i, '').trim() || '未命名功能'
+      const feature = this.cards.create({
+        projectId: documentCard.projectId,
+        type: 'feature',
+        title: `功能｜${title}`,
+        body: section,
+        acceptanceCriteria: documentCard.acceptanceCriteria,
+        columnKey: 'ready',
+        sourceCardId: documentCard.id,
+        tags: ['功能卡'],
+      }, 'system')
+      const taskLines = section.split('\n').filter(line => /T-\d+/i.test(line))
+      for (const line of taskLines.slice(0, 50)) {
+        const taskTitle = line.replace(/^\s*[-*]\s*/, '').replace(/^T-\d+\s*[:：-]?\s*/i, '').trim()
+        if (taskTitle === '') continue
+        this.cards.create({
+          projectId: feature.projectId,
+          type: 'task',
+          title: taskTitle,
+          body: `由功能「${feature.title}」拆分生成。`,
+          acceptanceCriteria: feature.acceptanceCriteria,
+          columnKey: 'ready',
+          parentCardId: feature.id,
+          sourceCardId: feature.id,
+        }, 'system')
+      }
+    }
+  }
+
+  private ensureTrigger(
+    card: Card,
+    transitionId: string | null,
+    action: WorkflowAction,
+    explicitKey?: string,
+    options: AgentRunOptions = {},
+  ): WorkflowTrigger {
+    const idempotencyKey = explicitKey ?? this.triggerKey(card.id, action, transitionId)
+    const requestedAdapterType = options.adapterType?.trim() || null
+    const selectedAdapter = requestedAdapterType === null
+      ? (card.sessionAdapterType === null ? undefined : this.adapters.get(card.sessionAdapterType))
+        ?? this.adapters.get(this.resolveDefaultAdapterType())
+        ?? this.adapters.values().next().value as AgentAdapter | undefined
+      : this.adapters.get(requestedAdapterType)
+    const adapterType = action === 'create_acceptance' ? null : selectedAdapter?.type ?? requestedAdapterType
+    const permissionMode = action === 'create_acceptance'
+      ? null
+      : options.permissionMode?.trim() || selectedAdapter?.defaultPermissionMode || null
+    const reviewScope = action === 'review_project' ? this.normalizeReviewScope(options.reviewScope) : []
+    if (requestedAdapterType !== null && selectedAdapter === undefined) {
+      throw new DomainError('validation', 'Agent adapter is not available', { adapterType: requestedAdapterType })
+    }
+    if (permissionMode !== null && selectedAdapter?.permissionModes !== undefined
+      && !selectedAdapter.permissionModes.includes(permissionMode)) {
+      throw new DomainError('validation', 'Agent permission mode is not available', { adapterType, permissionMode })
+    }
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify({ cardId: card.id, action, adapterType, permissionMode, reviewScope }))
+      .digest('hex')
     const existing = this.repository.getTriggerByIdempotencyKey(idempotencyKey)
     if (existing !== null) {
       if (existing.actionFingerprint !== fingerprint) throw new DomainError('conflict', 'Trigger key was reused for another action')
@@ -231,6 +493,9 @@ export class WorkflowEngine {
       action,
       idempotencyKey,
       actionFingerprint: fingerprint,
+      adapterType,
+      permissionMode,
+      reviewScope,
       status: 'pending',
       attemptCount: 0,
       leaseUntil: null,
@@ -242,8 +507,25 @@ export class WorkflowEngine {
 
   private dispatch(trigger: WorkflowTrigger): void {
     if (trigger.status === 'succeeded' || trigger.status === 'cancelled') return
+    if (AGENT_EXECUTION_ACTIONS.has(trigger.action)) {
+      const card = this.repository.getCard(trigger.cardId)
+      if (card !== null && this.projectHasActiveExecution(card.projectId)) return
+    }
     const promise = this.executeTrigger(trigger)
     this.track(promise)
+  }
+
+  private projectHasActiveExecution(projectId: string): boolean {
+    return this.repository.listProjectExecutions(projectId)
+      .some(execution => execution.status === 'pending' || execution.status === 'running')
+  }
+
+  private advanceQueue(cardId: string): void {
+    const card = this.repository.getCard(cardId)
+    if (card === null || this.projectHasActiveExecution(card.projectId)) return
+    const next = this.repository.listPendingTriggersForProject(card.projectId)[0]
+      ?? this.repository.listRecoverableDevelopmentTriggersForProject(card.projectId)[0]
+    if (next !== undefined) this.track(this.executeTrigger(next))
   }
 
   private track(promise: Promise<void>): void {
@@ -253,34 +535,41 @@ export class WorkflowEngine {
 
   private async executeTrigger(trigger: WorkflowTrigger): Promise<void> {
     const now = this.now()
-    const claimed = this.repository.updateTrigger(trigger.id, 'claimed', now, {
-      leaseUntil: now + this.triggerLeaseMs,
-      lastError: null,
-      incrementAttempt: true,
-    })
+    const claimed = this.repository.claimTrigger(trigger.id, now, now + this.triggerLeaseMs)
+    if (claimed === null) return
     this.emitForCard(claimed.cardId, 'trigger', claimed)
     try {
-      if (claimed.action === 'create_acceptance') {
-        this.createAcceptance(claimed.cardId)
-      } else if (claimed.action === 'run_development' || claimed.action === 'conversation') {
-        await this.runAgent(claimed.cardId, claimed.action)
-      } else if (claimed.action === 'split_tasks') {
-        await this.splitTasks(claimed.cardId)
-      } else if (claimed.action === 'review_project') {
-        await this.reviewProjectCard(claimed.cardId)
-      } else if (claimed.action === 'draft_requirement') {
-        await this.draftRequirement(claimed.cardId)
-      } else {
-        throw new Error(`Unsupported workflow action: ${claimed.action}`)
-      }
-      const completed = this.repository.updateTrigger(claimed.id, 'succeeded', this.now(), { leaseUntil: null, lastError: null })
+      await this.executeAction(claimed, undefined)
+      const completed = this.repository.settleClaimedTrigger(claimed.id, 'succeeded', this.now())
       this.emitForCard(claimed.cardId, 'trigger', completed)
     } catch (error) {
-      const failed = this.repository.updateTrigger(claimed.id, 'failed', this.now(), {
-        leaseUntil: null,
-        lastError: error instanceof Error ? error.message : String(error),
-      })
+      const failed = this.repository.settleClaimedTrigger(
+        claimed.id,
+        'failed',
+        this.now(),
+        error instanceof Error ? error.message : String(error),
+      )
       this.emitForCard(claimed.cardId, 'trigger', failed)
+    }
+    this.advanceQueue(claimed.cardId)
+  }
+
+  private async executeAction(trigger: WorkflowTrigger, recoveryExecution?: Execution): Promise<void> {
+    const options = this.optionsForTrigger(trigger)
+    if (trigger.action === 'create_acceptance') {
+      this.createAcceptance(trigger.cardId)
+    } else if (trigger.action === 'run_development' || trigger.action === 'conversation') {
+      await this.runAgent(trigger.cardId, trigger.action, options, trigger.id, recoveryExecution)
+    } else if (trigger.action === 'split_tasks') {
+      await this.splitTasks(trigger.cardId, options, trigger.id, recoveryExecution)
+    } else if (trigger.action === 'review_project') {
+      await this.reviewProjectCard(trigger.cardId, options, trigger.id, recoveryExecution)
+    } else if (trigger.action === 'draft_requirement') {
+      await this.draftRequirement(trigger.cardId, options, trigger.id, recoveryExecution)
+    } else if (trigger.action === 'digest_memo') {
+      await this.digestMemoCard(trigger.cardId, options, trigger.id, recoveryExecution)
+    } else {
+      throw new Error(`Unsupported workflow action: ${trigger.action}`)
     }
   }
 
@@ -305,49 +594,47 @@ export class WorkflowEngine {
       acceptanceCriteria: source.acceptanceCriteria || '功能符合卡片描述，相关测试通过，未引入明显回归。',
       columnKey: 'test',
       sourceCardId: source.id,
-    })
+    }, 'agent')
     this.emit({ type: 'board', projectId: source.projectId, cardId: card.id, payload: card })
     return card
   }
 
-  private async runAgent(cardId: string, action: 'run_development' | 'conversation'): Promise<AgentResult> {
+  private async runAgent(
+    cardId: string,
+    action: 'run_development' | 'conversation',
+    options: AgentRunOptions,
+    triggerId: string | null = null,
+    recoveryExecution?: Execution,
+  ): Promise<AgentResult> {
     const card = this.requireCard(cardId)
-    const result = await this.launch(card, action === 'run_development'
+    const result = await this.launchOrReplay(card, action === 'run_development'
       ? 'Implement the card completely. Run relevant verification before finishing.'
-      : 'Continue the card using the latest human comments as additional instructions.')
+      : 'Continue the card using the latest human comments as additional instructions.', options, triggerId, recoveryExecution)
+    if (result.exitCode !== 0) throw new Error(`Agent execution failed: ${result.summary}`)
     this.applyMemoryWrites(card.projectId, result.summary)
     if (action === 'run_development' && result.exitCode === 0) {
-      const current = this.requireCard(cardId)
-      if (current.columnKey === 'dev') {
-        await this.move(cardId, {
-          toColumnKey: 'test',
-          requestId: `execution:${this.repository.listExecutions(cardId)[0]?.id ?? this.id()}:complete`,
-          triggeredBy: 'automatic',
-        })
-        const acceptance = this.repository.findCardsBySource(cardId, 'acceptance')[0]
-        if (acceptance?.columnKey === 'dev') {
-          this.cards.move(acceptance.id, {
-            toColumnKey: 'test',
-            requestId: `execution:${acceptance.id}:retest:${this.id()}`,
-            triggeredBy: 'automatic',
-          })
-        }
-      }
+      await this.completeDevelopment(cardId, recoveryExecution?.id ?? this.repository.listExecutions(cardId)[0]?.id ?? this.id())
     }
     return result
   }
 
-  private async splitTasks(cardId: string): Promise<void> {
+  private async splitTasks(
+    cardId: string,
+    options: AgentRunOptions = {},
+    triggerId: string | null = null,
+    recoveryExecution?: Execution,
+  ): Promise<void> {
     const card = this.requireCard(cardId)
     if (this.repository.findCardsBySource(cardId, 'task').length > 0) return
     const instruction = [
       'Split this approved requirement into implementation task cards.',
       'Return only one JSON array wrapped exactly by the markers below.',
       '<<<TASKS_JSON>>>',
-      '[{"title":"...","body":"...","acceptanceCriteria":"..."}]',
+      '[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none"}]',
       '<<<END_TASKS_JSON>>>',
+      'Set priority by urgency: P0/critical → high, P1 → medium, P2 or lower → low; omit when unclear.',
     ].join('\n')
-    const result = await this.launch(card, instruction)
+    const result = await this.launchOrReplay(card, instruction, options, triggerId, recoveryExecution)
     const match = TASKS_PATTERN.exec(result.summary)
     if (match === null) throw new Error('Agent did not return a TASKS_JSON block')
     const parsed = JSON.parse(match[1]!) as unknown
@@ -356,30 +643,48 @@ export class WorkflowEngine {
       invariant(typeof item === 'object' && item !== null, 'validation', 'Agent task row is invalid')
       const value = item as Partial<ParsedTask>
       invariant(typeof value.title === 'string' && value.title.trim().length > 0, 'validation', 'Agent task title is invalid')
+      const taskPriority = normalizeAgentPriority(value.priority)
       this.cards.create({
         projectId: card.projectId,
         type: 'task',
         title: value.title,
         body: typeof value.body === 'string' ? value.body : '',
         acceptanceCriteria: typeof value.acceptanceCriteria === 'string' ? value.acceptanceCriteria : '',
+        ...(taskPriority === undefined ? {} : { priority: taskPriority }),
         columnKey: 'ready',
         sourceCardId: card.id,
-      })
+      }, 'agent')
     }
     this.emit({ type: 'board', projectId: card.projectId, cardId, payload: { split: parsed.length } })
   }
 
-  private async reviewProjectCard(cardId: string): Promise<void> {
+  private async reviewProjectCard(
+    cardId: string,
+    options: AgentRunOptions = {},
+    triggerId: string | null = null,
+    recoveryExecution?: Execution,
+  ): Promise<void> {
     const card = this.requireCard(cardId)
     invariant(card.type === 'project', 'validation', 'Project review requires a project card')
+    const reviewScope = this.normalizeReviewScope(options.reviewScope)
+    const scopeInstructions: Readonly<Record<ProjectReviewScope, string>> = {
+      architecture: 'Describe the project purpose, runtime shape, architecture and important module boundaries.',
+      bugs: 'Find concrete bugs and risks supported by repository evidence.',
+      dependencies: 'Review dependency health, configuration exposure and security-sensitive integration points.',
+      tests: 'Review automated tests, build checks and delivery readiness.',
+    }
     const instruction = [
-      'Review this software project. Summarize its purpose, architecture and current risks.',
+      'Review this software project using repository evidence only.',
+      `Review scope: ${reviewScope.join(', ')}.`,
+      ...reviewScope.map(scope => scopeInstructions[scope]),
       'Return JSON wrapped exactly by these markers:',
       '<<<PROJECT_REVIEW>>>',
-      '{"overview":"...","bugs":[{"title":"...","body":"...","acceptanceCriteria":"..."}]}',
+      '{"overview":"...","bugs":[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none"}]}',
       '<<<END_PROJECT_REVIEW>>>',
+      'Set each bug priority from its severity: 高风险/P0 → high, 中风险/P1 → medium, 低风险/P2 → low; omit when unclear.',
     ].join('\n')
-    const result = await this.launch(card, instruction)
+    const result = await this.launchOrReplay(card, instruction, options, triggerId, recoveryExecution)
+    if (result.exitCode !== 0) throw new Error(`Project review failed: ${result.summary}`)
     const match = PROJECT_REVIEW_PATTERN.exec(result.summary)
     let overview = result.summary
     let bugs: ParsedTask[] = []
@@ -394,17 +699,23 @@ export class WorkflowEngine {
         return typeof value.title === 'string' && value.title.trim() !== '' ? [value as ParsedTask] : []
       })
     }
-    this.repository.updateCardContent(card.id, overview, card.acceptanceCriteria, this.now())
+    this.cards.update(card.id, { body: overview }, 'agent')
+    const existingBugs = this.repository.findCardsBySource(card.id, 'bug')
     for (const bug of bugs) {
+      if (existingBugs.some(existing => existing.title === bug.title
+        && existing.body === (bug.body ?? '')
+        && existing.acceptanceCriteria === (bug.acceptanceCriteria ?? ''))) continue
+      const bugPriority = normalizeAgentPriority(bug.priority)
       this.cards.create({
         projectId: card.projectId,
         type: 'bug',
         title: bug.title,
         body: bug.body ?? '',
         acceptanceCriteria: bug.acceptanceCriteria ?? '',
+        ...(bugPriority === undefined ? {} : { priority: bugPriority }),
         columnKey: 'ready',
         sourceCardId: card.id,
-      })
+      }, 'agent')
     }
     this.knowledge.memoryWrite(card.projectId, {
       type: 'finding',
@@ -415,22 +726,29 @@ export class WorkflowEngine {
     this.emit({ type: 'board', projectId: card.projectId, cardId: card.id, payload: { reviewed: true, bugs: bugs.length } })
   }
 
-  private async draftRequirement(cardId: string): Promise<void> {
+  private async draftRequirement(
+    cardId: string,
+    options: AgentRunOptions = {},
+    triggerId: string | null = null,
+    recoveryExecution?: Execution,
+  ): Promise<void> {
     const card = this.requireCard(cardId)
-    invariant(card.type === 'requirement' && card.columnKey === 'backlog', 'validation', 'Requirement drafting requires a backlog requirement card')
-    const result = await this.launch(card, [
+    invariant(card.type === 'requirement', 'validation', 'Requirement drafting requires a requirement card')
+    if (recoveryExecution?.status === 'succeeded' && card.columnKey === 'review') return
+    invariant(card.columnKey === 'backlog', 'validation', 'Requirement drafting requires a backlog requirement card')
+    const result = await this.launchOrReplay(card, [
       'Turn the requirement discussion and comments into a reviewable requirement document.',
       'Return JSON wrapped exactly by these markers:',
       '<<<REQUIREMENT_DOC>>>',
       '{"body":"Markdown requirement document","acceptanceCriteria":"Testable acceptance criteria"}',
       '<<<END_REQUIREMENT_DOC>>>',
-    ].join('\n'))
+    ].join('\n'), options, triggerId, recoveryExecution)
     const match = REQUIREMENT_PATTERN.exec(result.summary)
     if (match === null) throw new Error('Agent did not return a REQUIREMENT_DOC block')
     const parsed = JSON.parse(match[1]!) as { body?: unknown; acceptanceCriteria?: unknown }
     invariant(typeof parsed.body === 'string' && parsed.body.trim() !== '', 'validation', 'Requirement document body is invalid')
     invariant(typeof parsed.acceptanceCriteria === 'string', 'validation', 'Requirement acceptance criteria is invalid')
-    this.repository.updateCardContent(card.id, parsed.body, parsed.acceptanceCriteria, this.now())
+    this.cards.update(card.id, { body: parsed.body, acceptanceCriteria: parsed.acceptanceCriteria }, 'agent')
     await this.move(card.id, {
       toColumnKey: 'review',
       requestId: `draft:${card.id}:${this.id()}`,
@@ -438,28 +756,111 @@ export class WorkflowEngine {
     })
   }
 
-  private async launch(card: Card, instruction: string): Promise<AgentResult> {
-    const adapter = this.adapters.get(this.defaultAdapter) ?? this.adapters.values().next().value as AgentAdapter | undefined
+  /** 触发备忘的 AI 分析；分析失败时原文保留，可重复调用重试。 */
+  digestMemo(cardId: string, requestId: string, options: AgentRunOptions = {}): WorkflowTrigger {
+    const card = this.requireCard(cardId)
+    this.assertProjectActive(card.projectId)
+    const trigger = this.ensureTrigger(card, null, 'digest_memo', requestId, options)
+    this.dispatch(trigger)
+    return trigger
+  }
+
+  private async digestMemoCard(
+    cardId: string,
+    options: AgentRunOptions = {},
+    triggerId: string | null = null,
+    recoveryExecution?: Execution,
+  ): Promise<void> {
+    const card = this.requireCard(cardId)
+    invariant(card.type === 'memo', 'validation', 'Memo digesting requires a memo card')
+    if (recoveryExecution?.status === 'succeeded' && card.memoAnalysis !== null) return
+    invariant(card.columnKey === 'backlog', 'validation', 'Memo digesting requires a backlog memo card')
+    const result = await this.launchOrReplay(card, [
+      'Analyze the user\'s memo note: the card body is the user\'s original input, comments may add context.',
+      'Summarize what this note actually is, in one concise Chinese paragraph.',
+      'Decide how it should be displayed: "text" for plain prose, "checklist" only when the note is clearly a list of actions or items.',
+      'Return JSON wrapped exactly by these markers:',
+      '<<<MEMO_DIGEST>>>',
+      '{"summary":"Concise Chinese summary of what this memo is","format":"text|checklist","items":["Checklist entry; only when format is checklist"]}',
+      '<<<END_MEMO_DIGEST>>>',
+    ].join('\n'), options, triggerId, recoveryExecution)
+    const match = MEMO_PATTERN.exec(result.summary)
+    if (match === null) throw new Error('Agent did not return a MEMO_DIGEST block')
+    const parsed = JSON.parse(match[1]!) as { summary?: unknown; format?: unknown; items?: unknown }
+    invariant(typeof parsed.summary === 'string' && parsed.summary.trim() !== '', 'validation', 'Memo summary is invalid')
+    invariant(parsed.format === 'text' || parsed.format === 'checklist', 'validation', 'Memo format is invalid')
+    const items = Array.isArray(parsed.items) ? parsed.items.filter((item): item is string => typeof item === 'string') : []
+    const updated = this.cards.applyMemoDigest(card.id, parsed.summary, parsed.format, items, 'agent')
+    this.emit({ type: 'board', projectId: card.projectId, cardId: card.id, payload: updated })
+  }
+
+  private async launchOrReplay(
+    card: Card,
+    instruction: string,
+    options: AgentRunOptions,
+    triggerId: string | null,
+    recoveryExecution?: Execution,
+  ): Promise<AgentResult> {
+    if (recoveryExecution?.status === 'succeeded') {
+      invariant(recoveryExecution.resultSummary !== null, 'conflict', 'Succeeded execution has no result summary')
+      return {
+        summary: recoveryExecution.resultSummary,
+        exitCode: recoveryExecution.exitCode ?? 0,
+        inputTokens: recoveryExecution.inputTokens ?? 0,
+        outputTokens: recoveryExecution.outputTokens ?? 0,
+        tokenEstimated: recoveryExecution.tokenEstimated,
+      }
+    }
+    return await this.launch(card, instruction, options, triggerId, recoveryExecution)
+  }
+
+  private async launch(
+    card: Card,
+    instruction: string,
+    options: AgentRunOptions = {},
+    triggerId: string | null = null,
+    recoveryExecution?: Execution,
+  ): Promise<AgentResult> {
+    const adapter = recoveryExecution === undefined
+      ? (options.adapterType === undefined ? this.adapters.get(this.resolveDefaultAdapterType()) : this.adapters.get(options.adapterType))
+        ?? this.adapters.values().next().value as AgentAdapter | undefined
+      : this.adapters.get(recoveryExecution.adapterType)
     if (adapter === undefined) throw new DomainError('unavailable', 'No Agent adapter is configured')
     const project = this.repository.getProject(card.projectId)
     if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: card.projectId })
-    const contextPackage = this.knowledge.context(card.id)
-    const context: AgentContext = {
-      frozenContext: contextPackage.prompt,
-      prompt: `${contextPackage.prompt}\n\n# Execution Instruction\n\n${instruction}`,
+    if (recoveryExecution === undefined) {
+      const active = this.repository.listExecutions(card.id)
+        .find(item => item.status === 'pending' || item.status === 'running')
+      if (active !== undefined) {
+        throw new DomainError('conflict', 'Card already has an active Agent execution', { cardId: card.id, executionId: active.id })
+      }
     }
+    const contextPackage = recoveryExecution === undefined ? this.knowledge.context(card.id) : null
+    const context: AgentContext = recoveryExecution === undefined
+      ? {
+          frozenContext: contextPackage!.prompt,
+          prompt: `${contextPackage!.prompt}\n\n# Execution Instruction\n\n${instruction}`,
+        }
+      : {
+          frozenContext: card.contextSnapshot ?? recoveryExecution.promptSnapshot,
+          prompt: recoveryExecution.promptSnapshot,
+        }
     const task: AgentTask = {
       cardId: card.id,
       type: card.type,
       title: card.title,
       instruction,
       acceptanceCriteria: card.acceptanceCriteria,
+      ...((options.permissionMode ?? adapter.defaultPermissionMode) === undefined
+        ? {}
+        : { permissionMode: options.permissionMode ?? adapter.defaultPermissionMode }),
     }
-    const startedAt = this.now()
-    const execution = this.repository.insertExecution({
+    const canResumeCardSession = card.sessionId !== null && card.sessionAdapterType === adapter.type
+    const execution = recoveryExecution ?? this.repository.insertExecution({
       id: this.id(),
       cardId: card.id,
-      sessionId: card.sessionId,
+      triggerId,
+      sessionId: canResumeCardSession ? card.sessionId : null,
       adapterType: adapter.type,
       status: 'pending',
       promptSnapshot: context.prompt,
@@ -468,28 +869,29 @@ export class WorkflowEngine {
       inputTokens: null,
       outputTokens: null,
       tokenEstimated: true,
-      startedAt,
+      startedAt: this.now(),
       endedAt: null,
     })
-    this.repository.trimExecutions(card.id, 20)
+    if (recoveryExecution === undefined) this.repository.trimExecutions(card.id, 20)
     const onEvent = (event: AgentEvent): void => {
       if (event.type === 'session') {
         this.repository.updateExecutionSession(execution.id, event.sessionId, 'running')
-        this.repository.updateCardExecution(card.id, event.sessionId, context.frozenContext, this.now())
+        this.repository.updateCardExecution(card.id, event.sessionId, context.frozenContext, this.now(), adapter.type)
       }
       this.emit({ type: 'agent', projectId: card.projectId, cardId: card.id, payload: event })
     }
     let handle
     try {
-      handle = card.sessionId === null
+      const resumeSessionId = recoveryExecution?.sessionId ?? (canResumeCardSession ? card.sessionId : null)
+      handle = resumeSessionId === null
         ? await adapter.run(task, project.path, context, onEvent)
-        : await this.resumeOrRun(adapter, card.sessionId, task, project.path, context, onEvent)
+        : await this.resumeOrRun(adapter, resumeSessionId, task, project.path, context, onEvent)
       this.repository.updateExecutionSession(execution.id, handle.sessionId, 'running')
-      this.repository.updateCardExecution(card.id, handle.sessionId, context.frozenContext, this.now())
+      this.repository.updateCardExecution(card.id, handle.sessionId, context.frozenContext, this.now(), adapter.type)
       this.emit({ type: 'execution', projectId: card.projectId, cardId: card.id, payload: this.repository.listExecutions(card.id)[0] })
       const result = await handle.completed
       const status = result.exitCode === 0 ? 'succeeded' : result.exitCode === null ? 'cancelled' : 'failed'
-      const completed = this.repository.finishExecution(execution.id, {
+      const completed = this.repository.finishExecutionIfOpen(execution.id, {
         status,
         resultSummary: result.summary,
         exitCode: result.exitCode,
@@ -499,9 +901,9 @@ export class WorkflowEngine {
         endedAt: this.now(),
       })
       this.emit({ type: 'execution', projectId: card.projectId, cardId: card.id, payload: completed })
-      return result
+      return completed.status === 'cancelled' ? { ...result, exitCode: null } : result
     } catch (error) {
-      const failed = this.repository.finishExecution(execution.id, {
+      const failed = this.repository.finishExecutionIfOpen(execution.id, {
         status: 'failed',
         resultSummary: error instanceof Error ? error.message : String(error),
         exitCode: 1,
@@ -524,81 +926,132 @@ export class WorkflowEngine {
     onEvent: (event: AgentEvent) => void,
   ) {
     try {
-      return await adapter.resume(sessionId, task, cwd, context, onEvent)
+      const resumed = await adapter.resume(sessionId, task, cwd, context, onEvent)
+      // Some adapters report an invalid/expired thread only when the returned
+      // handle's promise settles (not from resume()). Fall back to a fresh run
+      // in that case so a stale persisted Session never blocks chat forever.
+      return {
+        sessionId: resumed.sessionId,
+        completed: resumed.completed.catch(async error => {
+          const message = error instanceof Error ? error.message : String(error)
+          if (!/no rollout found|thread\/resume failed|session.*not found/i.test(message)) throw error
+          const fresh = await adapter.run(task, cwd, context, onEvent)
+          return await fresh.completed
+        }),
+      }
     } catch {
       return await adapter.run(task, cwd, context, onEvent)
     }
   }
 
-  private async resumeExecution(card: Card, execution: Execution): Promise<void> {
-    const adapter = this.adapters.get(execution.adapterType)
-    if (adapter === undefined) {
-      this.repository.finishExecution(execution.id, {
-        status: 'interrupted',
-        resultSummary: 'Adapter unavailable after service restart',
-        exitCode: null,
-        inputTokens: execution.inputTokens,
-        outputTokens: execution.outputTokens,
-        tokenEstimated: execution.tokenEstimated,
-        endedAt: this.now(),
-      })
+  private async resumeTriggerExecution(card: Card, execution: Execution, trigger: WorkflowTrigger): Promise<void> {
+    const claimed = trigger.status === 'claimed'
+      ? trigger
+      : this.repository.claimTrigger(trigger.id, this.now(), this.now() + this.triggerLeaseMs)
+    if (claimed === null) {
+      this.interruptExecution(execution, `Trigger is already ${this.repository.getTrigger(trigger.id)?.status ?? 'missing'}`)
       return
     }
-    const project = this.repository.getProject(card.projectId)
-    if (project === null) return
-    const context = { prompt: execution.promptSnapshot, frozenContext: card.contextSnapshot ?? execution.promptSnapshot }
-    const task: AgentTask = {
-      cardId: card.id,
-      type: card.type,
-      title: card.title,
-      instruction: 'Resume the interrupted execution and complete the card.',
-      acceptanceCriteria: card.acceptanceCriteria,
-    }
     try {
-      const handle = execution.sessionId === null
-        ? await adapter.run(task, project.path, context, event => this.emitForCard(card.id, 'agent', event))
-        : await this.resumeOrRun(adapter, execution.sessionId, task, project.path, context, event => this.emitForCard(card.id, 'agent', event))
-      this.repository.updateExecutionSession(execution.id, handle.sessionId, 'running')
-      const result = await handle.completed
-      this.repository.finishExecution(execution.id, {
-        status: result.exitCode === 0 ? 'succeeded' : 'failed',
-        resultSummary: result.summary,
-        exitCode: result.exitCode,
-        inputTokens: result.inputTokens,
-        outputTokens: result.outputTokens,
-        tokenEstimated: result.tokenEstimated,
-        endedAt: this.now(),
-      })
+      await this.executeAction(claimed, execution)
+      this.repository.settleClaimedTrigger(claimed.id, 'succeeded', this.now())
     } catch (error) {
-      this.repository.finishExecution(execution.id, {
-        status: 'interrupted',
-        resultSummary: error instanceof Error ? error.message : String(error),
-        exitCode: null,
-        inputTokens: execution.inputTokens,
-        outputTokens: execution.outputTokens,
-        tokenEstimated: execution.tokenEstimated,
-        endedAt: this.now(),
-      })
+      this.interruptExecution(execution, error instanceof Error ? error.message : String(error))
+      this.repository.settleClaimedTrigger(
+        claimed.id,
+        'failed',
+        this.now(),
+        error instanceof Error ? error.message : String(error),
+      )
     }
+  }
+
+  private async resumeLegacyExecution(card: Card, execution: Execution): Promise<void> {
+    try {
+      const result = await this.launch(
+        card,
+        'Resume the interrupted execution and complete the card.',
+        { adapterType: execution.adapterType },
+        null,
+        execution,
+      )
+      if (result.exitCode === 0) {
+        this.applyMemoryWrites(card.projectId, result.summary)
+        if (card.columnKey === 'dev') await this.completeDevelopment(card.id, execution.id)
+      }
+    } catch (error) {
+      this.interruptExecution(execution, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  private interruptExecution(execution: Execution, summary: string): void {
+    this.repository.finishExecutionIfOpen(execution.id, {
+      status: 'interrupted',
+      resultSummary: summary,
+      exitCode: null,
+      inputTokens: execution.inputTokens,
+      outputTokens: execution.outputTokens,
+      tokenEstimated: execution.tokenEstimated,
+      endedAt: this.now(),
+    })
   }
 
   private applyMemoryWrites(projectId: string, output: string): void {
     for (const match of output.matchAll(MEMORY_PATTERN)) {
       try {
-        const value = JSON.parse(match[1]!) as MemoryWriteRequest
-        this.knowledge.memoryWrite(projectId, value)
+        const value = JSON.parse(match[1]!) as MemoryWriteRequest & { target_file?: MemoryWriteRequest['targetFile'] }
+        this.knowledge.memoryWrite(projectId, {
+          type: value.type,
+          title: value.title,
+          content: value.content,
+          targetFile: value.target_file ?? value.targetFile,
+        })
       } catch {
         continue
       }
     }
   }
 
-  private activeExecutionHasTrigger(execution: Execution): boolean {
-    return this.repository.listRecoverableTriggers(this.now()).some(trigger => trigger.cardId === execution.cardId)
+  private triggerKey(cardId: string, action: WorkflowAction, transitionId: string | null): string {
+    return transitionId === null ? `${cardId}:${action}` : `transition:${transitionId}:${action}`
   }
 
-  private triggerKey(cardId: string, action: WorkflowAction): string {
-    return `${cardId}:${action}`
+  private optionsForTrigger(trigger: WorkflowTrigger): AgentRunOptions {
+    return {
+      ...(trigger.adapterType === null ? {} : { adapterType: trigger.adapterType }),
+      ...(trigger.permissionMode === null ? {} : { permissionMode: trigger.permissionMode }),
+      ...(trigger.reviewScope.length === 0 ? {} : { reviewScope: trigger.reviewScope }),
+    }
+  }
+
+  private normalizeReviewScope(scope: readonly ProjectReviewScope[] | undefined): readonly ProjectReviewScope[] {
+    const selected = scope === undefined || scope.length === 0 ? PROJECT_REVIEW_SCOPES : scope
+    invariant(selected.every(item => PROJECT_REVIEW_SCOPES.includes(item)), 'validation', 'Project review scope is invalid')
+    return PROJECT_REVIEW_SCOPES.filter(item => selected.includes(item))
+  }
+
+  private async completeDevelopment(cardId: string, executionId: string): Promise<void> {
+    const current = this.requireCard(cardId)
+    if (current.columnKey !== 'dev') return
+    await this.move(cardId, {
+      toColumnKey: 'test',
+      requestId: `execution:${executionId}:complete`,
+      triggeredBy: 'automatic',
+    })
+    const acceptance = this.repository.findCardsBySource(cardId, 'acceptance')[0]
+    if (acceptance?.columnKey === 'dev') {
+      this.cards.move(acceptance.id, {
+        toColumnKey: 'test',
+        requestId: `execution:${executionId}:acceptance-retest`,
+        triggeredBy: 'automatic',
+      })
+    }
+  }
+
+  private assertProjectActive(projectId: string): void {
+    const project = this.repository.getProject(projectId)
+    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId })
+    invariant(project.status === 'active', 'conflict', 'Project is not active', { projectId, status: project.status })
   }
 
   private requireCard(cardId: string): Card {

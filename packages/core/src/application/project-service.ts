@@ -1,9 +1,11 @@
 import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { BoardSnapshot } from '../contracts/board.js'
+import type { BoardSnapshot, CardActivity, GlobalBoardSnapshot } from '../contracts/board.js'
 import { DEFAULT_COLUMNS } from '../domain/column.js'
+import type { Card } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
-import { validateProjectInput, type CreateProjectInput, type Project } from '../domain/project.js'
+import { PROJECT_STATUSES, validateProjectInput, type CreateProjectInput, type Project, type ProjectStatus } from '../domain/project.js'
+import { transitionMatrix } from '../domain/state-machine.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 
 export interface ServiceDependencies {
@@ -52,9 +54,14 @@ export class ProjectService {
           columnKey: 'project',
           position: 1024,
           sessionId: null,
+          sessionAdapterType: null,
           contextSnapshot: null,
           reviewKind: null,
           sourceCardId: null,
+          parentCardId: null,
+          priority: 'none',
+          tags: ['项目卡', project.name],
+          dueAt: null,
           createdAt,
           updatedAt: createdAt,
         })
@@ -72,9 +79,68 @@ export class ProjectService {
     return this.repository.listProjects()
   }
 
+  setStatus(projectId: string, status: ProjectStatus): Project {
+    invariant(PROJECT_STATUSES.includes(status), 'validation', 'Project status is invalid', { status })
+    if (this.repository.getProject(projectId) === null) {
+      throw new DomainError('not_found', 'Project not found', { projectId })
+    }
+    return this.repository.updateProjectStatus(projectId, status, this.now())
+  }
+
   board(projectId: string): BoardSnapshot {
     const board = this.repository.getBoard(projectId)
     if (board === null) throw new DomainError('not_found', 'Project not found', { projectId })
     return board
+  }
+
+  globalBoard(): GlobalBoardSnapshot {
+    const projects = this.repository.listProjects()
+    const cards = this.repository.listGlobalCards()
+    return {
+      projects,
+      columns: DEFAULT_COLUMNS.filter(column => column.key !== 'archive').map(column => ({
+        id: `global:${column.key}`,
+        projectId: 'global',
+        key: column.key,
+        name: column.name,
+        position: column.position,
+        hasTrigger: column.triggerAction !== null,
+        triggerAction: column.triggerAction,
+      })),
+      cards,
+      allowedTransitions: transitionMatrix(),
+      cardActivity: this.cardActivity(cards),
+      revision: projects.reduce((sum, project) => sum + project.revision, 0),
+    }
+  }
+
+  private cardActivity(cards: readonly Card[]): Readonly<Record<string, CardActivity>> {
+    const projectByCard = new Map(cards.map(card => [card.id, card.projectId]))
+    const running = new Set(this.repository.listOpenExecutions().map(execution => execution.cardId))
+    const failed = new Set(
+      this.repository.listLatestExecutions()
+        .filter(execution => execution.status === 'failed')
+        .map(execution => execution.cardId),
+    )
+    // 排队序号按项目内 pending trigger 的创建顺序编号（1 起）。
+    const queuePosition = new Map<string, number>()
+    const perProject = new Map<string, number>()
+    for (const trigger of this.repository.listPendingTriggers()) {
+      const projectId = projectByCard.get(trigger.cardId)
+      if (projectId === undefined) continue
+      const next = (perProject.get(projectId) ?? 0) + 1
+      perProject.set(projectId, next)
+      queuePosition.set(trigger.cardId, next)
+    }
+    const activity: Record<string, CardActivity> = {}
+    for (const cardId of new Set([...running, ...queuePosition.keys(), ...failed])) {
+      activity[cardId] = {
+        running: running.has(cardId),
+        queued: queuePosition.has(cardId),
+        queuePosition: queuePosition.get(cardId) ?? null,
+        failed: failed.has(cardId),
+      }
+    }
+    return activity
   }
 }

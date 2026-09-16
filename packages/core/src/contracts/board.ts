@@ -1,6 +1,7 @@
 import type { Card, CardType, CreateCardInput } from '../domain/card.js'
 import type { Column, ColumnKey } from '../domain/column.js'
 import type { CreateProjectInput, Project } from '../domain/project.js'
+import type { AgentRunOptions } from '../domain/agent.js'
 
 export type TransitionActor = 'drag' | 'automatic' | 'manual'
 
@@ -22,14 +23,36 @@ export interface BoardSnapshot {
   readonly revision: number
 }
 
+export interface CardActivity {
+  readonly running: boolean
+  readonly queued: boolean
+  /** 项目内排队序号（1 起），未排队为 null。 */
+  readonly queuePosition: number | null
+  readonly failed: boolean
+}
+
+export interface GlobalBoardSnapshot {
+  readonly projects: readonly Project[]
+  readonly columns: readonly Column[]
+  readonly cards: readonly Card[]
+  readonly allowedTransitions: Readonly<Record<ColumnKey, readonly ColumnKey[]>>
+  readonly cardActivity: Readonly<Record<string, CardActivity>>
+  readonly revision: number
+}
+
 export interface CreateProjectRequest extends CreateProjectInput {}
 
 export interface CreateCardRequest extends CreateCardInput {}
 
-export interface MoveCardRequest {
+export interface MoveCardRequest extends AgentRunOptions {
   readonly toColumnKey: ColumnKey
+  readonly beforeCardId?: string
   readonly requestId: string
   readonly triggeredBy?: TransitionActor
+}
+
+export interface ReorderCardRequest {
+  readonly beforeCardId?: string
 }
 
 export interface ApiErrorBody {

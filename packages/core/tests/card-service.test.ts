@@ -96,4 +96,56 @@ describe('CardService', () => {
       .toThrowError(DomainError)
     core.close()
   })
+
+  it('reorders top-level cards persistently across projects on the global board', () => {
+    const atlas = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const boreal = core.projects.create({ name: 'Boreal', path: '/workspace/boreal' })
+    const first = core.cards.create({ projectId: atlas.id, type: 'task', title: 'First' })
+    const second = core.cards.create({ projectId: boreal.id, type: 'bug', title: 'Second' })
+    const third = core.cards.create({ projectId: atlas.id, type: 'task', title: 'Third' })
+
+    core.cards.reorder(third.id, { beforeCardId: second.id })
+
+    expect(core.projects.globalBoard().cards.filter(card => card.columnKey === 'ready').map(card => card.id))
+      .toEqual([first.id, third.id, second.id])
+    expect(core.repository.listCardChanges(third.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'card.reordered', actor: 'human' }),
+    ]))
+    core.close()
+  })
+
+  it('places a moved card before the requested target and does not reapply placement on replay', () => {
+    const project = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const anchor = core.cards.create({ projectId: project.id, type: 'task', title: 'Anchor' })
+    const moving = core.cards.create({ projectId: project.id, type: 'task', title: 'Moving' })
+    core.cards.move(anchor.id, { toColumnKey: 'dev', requestId: 'anchor-dev' })
+
+    core.cards.move(moving.id, { toColumnKey: 'dev', beforeCardId: anchor.id, requestId: 'moving-dev' })
+    core.cards.reorder(anchor.id, { beforeCardId: moving.id })
+    const replay = core.cards.move(moving.id, { toColumnKey: 'dev', beforeCardId: anchor.id, requestId: 'moving-dev' })
+
+    expect(replay.replayed).toBe(true)
+    expect(core.projects.globalBoard().cards.filter(card => card.columnKey === 'dev').map(card => card.id))
+      .toEqual([anchor.id, moving.id])
+    core.close()
+  })
+
+  it('soft archives and restores cards without losing their change history', () => {
+    const project = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Keep history' })
+    core.comments.add(card.id, 'Keep this instruction')
+
+    const archived = core.cards.archive(card.id)
+    expect(archived.archivedAt).toBe(2_000)
+    expect(core.projects.globalBoard().cards.some(item => item.id === card.id)).toBe(false)
+    expect(core.repository.listArchivedCards(project.id).map(item => item.id)).toEqual([card.id])
+
+    const restored = core.cards.restore(card.id)
+    expect(restored.archivedAt).toBeNull()
+    expect(core.comments.list(card.id)[0]?.body).toBe('Keep this instruction')
+    expect(core.repository.listCardChanges(card.id).map(change => change.action)).toEqual(expect.arrayContaining([
+      'card.archived', 'card.restored',
+    ]))
+    core.close()
+  })
 })

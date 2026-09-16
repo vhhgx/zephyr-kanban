@@ -2,6 +2,9 @@ import type { CardType } from './card.js'
 
 export type AgentAdapterType = 'claude' | 'codex' | 'harness' | (string & {})
 
+export const PROJECT_REVIEW_SCOPES = ['architecture', 'bugs', 'dependencies', 'tests'] as const
+export type ProjectReviewScope = (typeof PROJECT_REVIEW_SCOPES)[number]
+
 export interface AgentTask {
   readonly cardId: string
   readonly type: CardType
@@ -9,6 +12,13 @@ export interface AgentTask {
   readonly instruction: string
   readonly acceptanceCriteria: string
   readonly permissionMode?: string
+}
+
+export interface AgentRunOptions {
+  readonly adapterType?: string
+  readonly permissionMode?: string
+  readonly reviewScope?: readonly ProjectReviewScope[]
+  readonly conversationOnly?: boolean
 }
 
 export interface AgentContext {
@@ -38,6 +48,8 @@ export type AgentEventHandler = (event: AgentEvent) => void
 
 export interface AgentAdapter {
   readonly type: AgentAdapterType
+  readonly permissionModes?: readonly string[]
+  readonly defaultPermissionMode?: string
   run(
     task: AgentTask,
     cwd: string,

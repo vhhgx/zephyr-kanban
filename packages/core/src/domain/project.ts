@@ -9,6 +9,7 @@ export interface Project {
   readonly path: string
   readonly knowledgeDirectory: string
   readonly status: ProjectStatus
+  readonly revision: number
   readonly createdAt: number
   readonly updatedAt: number
 }
