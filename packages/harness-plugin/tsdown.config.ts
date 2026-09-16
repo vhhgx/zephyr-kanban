@@ -10,12 +10,12 @@ export default defineConfig({
   platform: 'neutral',
   deps: {
     neverBundle: [
-      '@zephyr-kanban/core',
       '@deepseek-ai/cordis',
       '@deepseek-ai/dsh-client-runtime',
       '@deepseek-ai/dsh-client-ui-renderer',
       '@deepseek-ai/dsh-client-ui-sidebar',
       '@deepseek-ai/dsh-client-ui-theme',
+      '@deepseek-ai/dsh-host-webserver',
       'react',
       'react-dom',
     ],
