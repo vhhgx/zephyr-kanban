@@ -313,7 +313,7 @@ describe('HTTP server', () => {
 
     const initial = await server.inject({ method: 'GET', url: '/api/v1/settings' })
     expect(initial.statusCode).toBe(200)
-    expect(initial.json()).toEqual({ settings: { documentMode: 'project', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null } })
+    expect(initial.json()).toEqual({ settings: { documentMode: 'project', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep' } })
 
     const updated = await server.inject({
       method: 'PUT',
@@ -321,7 +321,7 @@ describe('HTTP server', () => {
       payload: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs' },
     })
     expect(updated.statusCode).toBe(200)
-    expect(updated.json()).toEqual({ settings: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs', codexSandbox: null, defaultAdapter: null } })
+    expect(updated.json()).toEqual({ settings: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs', codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep' } })
 
     const invalid = await server.inject({
       method: 'PUT',
@@ -329,6 +329,57 @@ describe('HTTP server', () => {
       payload: { defaultDocumentRoot: 'relative/docs' },
     })
     expect(invalid.statusCode).toBe(400)
+    await server.close()
+  })
+
+  it('reports git info for a project, false for non-git directories', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Plain', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+
+    const response = await server.inject({ method: 'GET', url: `/api/v1/projects/${projectId}/git-info` })
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toEqual({ isRepo: false, currentBranch: null, defaultBase: null, devBranch: null })
+    await server.close()
+  })
+
+  it('rejects remote document imports pointing at private or loopback hosts', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Docs', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+
+    for (const url of ['http://127.0.0.1:4178/spec.md', 'http://192.168.1.10/a.md', 'http://169.254.169.254/latest/meta-data/']) {
+      const response = await server.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${projectId}/document-reviews/remote`,
+        payload: { url },
+      })
+      expect(response.statusCode).toBe(403)
+    }
+    await server.close()
+  })
+
+  it('lists project worktrees and attaches a card to an existing branch', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Repo', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+    const owner = (await server.inject({ method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Owner' } })
+      .then(response => response.json()) as { card: { id: string } }).card
+    const joiner = (await server.inject({ method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Joiner' } })
+      .then(response => response.json()) as { card: { id: string } }).card
+
+    expect((await server.inject({ method: 'POST', url: `/api/v1/cards/${owner.id}/git-attach`, payload: { branch: 'feat/ZK-1-owner' } })).statusCode).toBe(200)
+    expect((await server.inject({ method: 'POST', url: `/api/v1/cards/${joiner.id}/git-attach`, payload: { branch: 'bad name!' } })).statusCode).toBe(400)
+    expect((await server.inject({ method: 'POST', url: `/api/v1/cards/${joiner.id}/git-attach`, payload: { branch: 'feat/ZK-1-owner' } })).statusCode).toBe(200)
+    // 已有关联分支的卡不能再次加入
+    expect((await server.inject({ method: 'POST', url: `/api/v1/cards/${joiner.id}/git-attach`, payload: { branch: 'feat/ZK-2-other' } })).statusCode).toBe(409)
+
+    const list = await server.inject({ method: 'GET', url: `/api/v1/projects/${projectId}/worktrees` })
+    expect(list.statusCode).toBe(200)
+    expect((list.json() as { worktrees: { branch: string }[] }).worktrees.map(item => item.branch)).toEqual(['feat/ZK-1-owner'])
     await server.close()
   })
 

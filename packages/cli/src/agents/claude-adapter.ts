@@ -10,6 +10,7 @@ export interface ClaudeAdapterOptions {
 export class ClaudeCodeAdapter extends ProcessAgentAdapter {
   readonly type = 'claude'
   readonly permissionModes = ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as const
+  readonly silentModes = { review: 'default', write: 'acceptEdits' } as const
   readonly defaultPermissionMode: string
   private readonly executable: string
   private readonly permissionMode: string | undefined

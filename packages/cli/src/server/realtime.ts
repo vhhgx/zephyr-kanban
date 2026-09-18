@@ -28,6 +28,7 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
     readonly terminal: ReturnType<typeof spawnPty>
     readonly clients: Set<any>
     readonly output: string[]
+    outputBytes: number
     cleanupTimer?: ReturnType<typeof setTimeout>
     exited: boolean
     exitCode: number | null
@@ -58,11 +59,16 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
         cwd: project.path,
         env: { ...process.env, TERM: 'xterm-256color' },
       })
-      session = { id: randomUUID(), projectId: project.id, terminal, clients: new Set(), output: [], exited: false, exitCode: null }
+      session = { id: randomUUID(), projectId: project.id, terminal, clients: new Set(), output: [], outputBytes: 0, exited: false, exitCode: null }
       terminalSessions.set(session.id, session)
       terminal.onData(data => {
         session!.output.push(data)
-        while (session!.output.join('').length > 262_144) session!.output.shift()
+        // 增量累计长度，避免每次全量拼接（O(n²)）；回收时同步扣减。
+        session!.outputBytes += data.length
+        while (session!.outputBytes > 262_144 && session!.output.length > 1) {
+          const dropped = session!.output.shift()!
+          session!.outputBytes -= dropped.length
+        }
         const frame = JSON.stringify({ type: 'output', data })
         for (const client of session!.clients) if (client.readyState === client.OPEN) client.send(frame)
       })
@@ -75,7 +81,11 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
           client.close(1000, 'Terminal exited')
         }
         session!.clients.clear()
-        terminalSessions.delete(session!.id)
+        // 会话保留一段时间供重连回放退出状态，到期再清理（原先立即删除导致回放分支不可达）。
+        session!.cleanupTimer = setTimeout(() => {
+          terminalSessions.delete(session!.id)
+        }, 60_000)
+        session!.cleanupTimer.unref?.()
       })
     }
     if (session.cleanupTimer !== undefined) clearTimeout(session.cleanupTimer)
@@ -138,5 +148,14 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
       }
     })
     socket.on('close', unsubscribe)
+  })
+
+  // 关服时回收所有 PTY，避免留下孤儿 shell（审计 AUD-07）。
+  server.addHook('onClose', async () => {
+    for (const session of terminalSessions.values()) {
+      if (session.cleanupTimer !== undefined) clearTimeout(session.cleanupTimer)
+      try { session.terminal.kill() } catch { /* 已退出 */ }
+    }
+    terminalSessions.clear()
   })
 }

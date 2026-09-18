@@ -36,6 +36,7 @@ export interface CodexAdapterOptions {
 export class CodexAdapter extends ProcessAgentAdapter {
   readonly type = 'codex'
   readonly permissionModes = ['read-only', 'workspace-write', 'danger-full-access'] as const
+  readonly silentModes = { review: 'read-only', write: 'workspace-write' } as const
   readonly defaultPermissionMode: string
   private readonly executable: string
   private readonly sandbox: string | undefined

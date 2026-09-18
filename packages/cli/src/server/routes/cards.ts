@@ -3,6 +3,7 @@ import {
   CARD_PRIORITIES,
   COLUMN_KEYS,
   DomainError,
+  GitService,
   type CardType,
   type ColumnKey,
   type KanbanCore,
@@ -11,6 +12,7 @@ import {
   type TransitionActor,
 } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
+import { assertPermissionModeAllowed } from '../permissions.js'
 
 interface CardParams {
   id: string
@@ -49,6 +51,9 @@ interface MoveCardBody {
   triggeredBy?: unknown
   adapterType?: unknown
   permissionMode?: unknown
+  gitIsolation?: unknown
+  gitBranch?: unknown
+  gitBase?: unknown
 }
 
 interface AgentRunBody {
@@ -56,6 +61,34 @@ interface AgentRunBody {
   adapterType?: unknown
   permissionMode?: unknown
   conversationOnly?: unknown
+  gitIsolation?: unknown
+  gitBranch?: unknown
+  gitBase?: unknown
+}
+
+function gitOptions(body: { gitIsolation?: unknown; gitBranch?: unknown; gitBase?: unknown; gitGranularity?: unknown }): {
+  gitIsolation?: 'none' | 'worktree'
+  gitBranch?: string
+  gitBase?: string
+  gitGranularity?: 'task' | 'feature' | 'document'
+} {
+  if (body.gitIsolation === undefined && body.gitGranularity === undefined) return {}
+  if (body.gitIsolation !== undefined && body.gitIsolation !== 'none' && body.gitIsolation !== 'worktree') {
+    throw new DomainError('validation', 'gitIsolation must be none or worktree')
+  }
+  if (body.gitGranularity !== undefined
+    && body.gitGranularity !== 'task' && body.gitGranularity !== 'feature' && body.gitGranularity !== 'document') {
+    throw new DomainError('validation', 'gitGranularity must be task, feature or document')
+  }
+  // 分支名格式在此前置校验：非法名称不得进入卡片（审计加固）。
+  const gitBranch = typeof body.gitBranch === 'string' && body.gitBranch.trim() !== '' ? body.gitBranch.trim() : undefined
+  if (gitBranch !== undefined) new GitService().assertValidBranch(gitBranch)
+  return {
+    ...(body.gitIsolation === undefined ? {} : { gitIsolation: body.gitIsolation }),
+    ...(gitBranch === undefined ? {} : { gitBranch }),
+    ...(typeof body.gitBase === 'string' && body.gitBase.trim() !== '' ? { gitBase: body.gitBase.trim() } : {}),
+    ...(body.gitGranularity === undefined ? {} : { gitGranularity: body.gitGranularity }),
+  }
 }
 
 function requiredString(value: unknown, field: string): string {
@@ -215,6 +248,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
       if (rawActor !== undefined && (typeof rawActor !== 'string' || !actors.includes(rawActor as TransitionActor))) {
         throw new DomainError('validation', 'Transition actor is invalid', { triggeredBy: rawActor })
       }
+      assertPermissionModeAllowed(request, request.body.permissionMode)
       return await core.workflow.move(request.params.id, {
         toColumnKey,
         ...(typeof request.body.beforeCardId === 'string' ? { beforeCardId: request.body.beforeCardId } : {}),
@@ -222,9 +256,20 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
         ...(typeof rawActor === 'string' ? { triggeredBy: rawActor as TransitionActor } : {}),
         ...(typeof request.body.adapterType === 'string' ? { adapterType: request.body.adapterType } : {}),
         ...(typeof request.body.permissionMode === 'string' ? { permissionMode: request.body.permissionMode } : {}),
+        ...gitOptions(request.body),
       })
     },
   )
+
+  server.post<{ Params: CardParams; Body: { branch?: unknown } }>('/api/v1/cards/:id/git-attach', async request => {
+    const card = core.repository.getCard(request.params.id)
+    if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.id })
+    if (card.archivedAt !== null) throw new DomainError('conflict', 'Archived cards cannot join a worktree')
+    if (card.gitBranch !== null) throw new DomainError('conflict', 'Card already belongs to a worktree', { branch: card.gitBranch })
+    const branch = requiredString(request.body?.branch, 'branch')
+    new GitService().assertValidBranch(branch)
+    return { card: core.repository.setCardGitBranch(card.id, branch, Date.now()) }
+  })
 
   server.post<{ Params: CardParams; Body: { beforeCardId?: unknown } }>('/api/v1/cards/:id/reorder', async request => ({
     card: core.cards.reorder(request.params.id, {
@@ -270,13 +315,17 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     )
   ))
 
-  server.post<{ Params: CardParams; Body: AgentRunBody }>('/api/v1/cards/:id/continue', async request => ({
-    trigger: core.workflow.continue(request.params.id, requiredString(request.body?.requestId, 'requestId'), {
-      ...(typeof request.body.adapterType === 'string' ? { adapterType: request.body.adapterType } : {}),
-      ...(typeof request.body.permissionMode === 'string' ? { permissionMode: request.body.permissionMode } : {}),
-      ...(request.body.conversationOnly === true ? { conversationOnly: true } : {}),
-    }),
-  }))
+  server.post<{ Params: CardParams; Body: AgentRunBody }>('/api/v1/cards/:id/continue', async request => {
+    assertPermissionModeAllowed(request, request.body.permissionMode)
+    return {
+      trigger: core.workflow.continue(request.params.id, requiredString(request.body?.requestId, 'requestId'), {
+        ...(typeof request.body.adapterType === 'string' ? { adapterType: request.body.adapterType } : {}),
+        ...(typeof request.body.permissionMode === 'string' ? { permissionMode: request.body.permissionMode } : {}),
+        ...(request.body.conversationOnly === true ? { conversationOnly: true } : {}),
+        ...gitOptions(request.body),
+      }),
+    }
+  })
 
   server.post<{ Params: CardParams }>('/api/v1/cards/:id/stop', async request => {
     await core.workflow.stop(request.params.id)

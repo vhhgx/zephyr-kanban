@@ -16,6 +16,7 @@ export interface PiAdapterOptions {
 export class PiAdapter extends ProcessAgentAdapter {
   readonly type = 'pi'
   readonly permissionModes = ['default', 'read-only'] as const
+  readonly silentModes = { review: 'read-only', write: 'default' } as const
   readonly defaultPermissionMode: string
   private readonly executable: string
   private readonly permissionMode: string | undefined

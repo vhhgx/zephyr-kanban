@@ -27,6 +27,8 @@ export interface CreateServerOptions {
   readonly adapters?: readonly Parameters<ReturnType<typeof createKanbanCore>['workflow']['registerAdapter']>[0][]
   readonly defaultAdapter?: string
   readonly adapterLeaseMs?: number
+  /** 服务监听端口：可信来源（CORS）进一步限定为本机同端口，避免任意本机页面携带 Cookie 调 API。 */
+  readonly port?: number
 }
 
 function defaultWebRoot(): string | undefined {
@@ -49,10 +51,14 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
     credentials: true,
     allowedHeaders: ['authorization', 'content-type', 'x-csrf-token'],
     origin(origin, callback) {
+      // 只信任 Capacitor 外壳与本机同端口的页面；本机其它服务的页面不再被当作可信来源。
+      const localPort = options.port === undefined ? null : String(options.port)
+      const localPattern = localPort === null
+        ? /^https?:\/\/(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/
+        : new RegExp(`^https?://(localhost|127(?:\\.\\d{1,3}){3}|\\[::1\\]):${localPort}$`)
       if (origin === undefined
-        || /^(capacitor|https?):\/\/localhost(?::\d+)?$/.test(origin)
-        || /^https?:\/\/127\.\d+\.\d+\.\d+(?::\d+)?$/.test(origin)
-        || /^https?:\/\/\[::1\](?::\d+)?$/.test(origin)) {
+        || /^capacitor:\/\//.test(origin)
+        || localPattern.test(origin)) {
         callback(null, true)
         return
       }

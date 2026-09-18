@@ -19,10 +19,18 @@ interface CommandInvocation {
 export abstract class ProcessAgentAdapter implements AgentAdapter {
   abstract readonly type: string
   private readonly processes = new Map<string, ChildProcess>()
+  /**
+   * 静默看门狗：后台执行长时间无任何输出，通常意味着 CLI 卡在权限询问或
+   * 交互等待上。超时后终止进程并在结果摘要里标注原因。
+   */
+  protected silenceTimeoutMs = 120_000
 
   protected abstract runInvocation(task: AgentTask, context: AgentContext): CommandInvocation
   protected abstract resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext): CommandInvocation
   protected abstract parseSessionId(line: string): string | null
+
+  /** 执行前准备钩子（如注入 CLI 权限白名单）；子类可选实现。 */
+  prepare?(cwd: string): void
 
   /**
    * 从一行 stdout 中提取要展示给用户的文本增量。
@@ -75,6 +83,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
   ): AgentSessionHandle {
     const fallbackSessionId = resumedSessionId ?? `${this.type}-local-${randomUUID()}`
     let currentSessionId = fallbackSessionId
+    this.prepare?.(cwd)
     const child = spawn(invocation.command, [...invocation.args], {
       cwd,
       env: { ...process.env, NO_COLOR: '1', ...invocation.env },
@@ -96,6 +105,20 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     const semanticOutput: string[] = []
     let lineBuffer = ''
     let sawStructuredStdout = false
+    let stalled = false
+    let silenceTimer: ReturnType<typeof setTimeout> | undefined
+    const armSilenceWatchdog = (): void => {
+      if (silenceTimer !== undefined) clearTimeout(silenceTimer)
+      silenceTimer = setTimeout(() => {
+        stalled = true
+        if (child.exitCode === null) {
+          onEvent({ type: 'stderr', text: `[zephyr] 静默超时 ${Math.round(this.silenceTimeoutMs / 1000)}s 无输出，疑似等待人工输入，已终止执行\n` })
+          child.kill('SIGTERM')
+        }
+      }, this.silenceTimeoutMs)
+      silenceTimer.unref()
+    }
+    armSilenceWatchdog()
     const capture = (target: string[], text: string): void => {
       target.push(text)
       while (target.reduce((sum, item) => sum + item.length, 0) > 262_144) target.shift()
@@ -135,6 +158,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       discoverSession(line)
     }
     child.stdout.on('data', (chunk: string) => {
+      armSilenceWatchdog()
       capture(stdout, chunk)
       lineBuffer += chunk
       const lines = lineBuffer.split(/\r?\n/)
@@ -143,6 +167,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     })
     let stderrLineBuffer = ''
     child.stderr.on('data', (chunk: string) => {
+      armSilenceWatchdog()
       capture(stderr, chunk)
       stderrLineBuffer += chunk
       const lines = stderrLineBuffer.split(/\r?\n/)
@@ -155,6 +180,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     const completed = new Promise<AgentResult>((resolve, reject) => {
       child.once('error', reject)
       child.once('close', (code, signal) => {
+        if (silenceTimer !== undefined) clearTimeout(silenceTimer)
         for (const [key, value] of this.processes) if (value === child) this.processes.delete(key)
         if (lineBuffer !== '') publishStdoutLine(lineBuffer)
         if (stderrLineBuffer !== '') discoverSession(stderrLineBuffer)
@@ -162,9 +188,11 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
           ? semanticOutput.join('\n')
           : sawStructuredStdout ? '' : stdout.join('')).trim()
         const errorOutput = sanitizeStderr(stderr.join(''))
-        const summary = output || errorOutput || (signal === null ? 'Agent process finished without output' : `Agent stopped by ${signal}`)
-        const exitCode = code
-        onEvent({ type: 'status', status: code === 0 ? 'completed' : signal === null ? 'failed' : 'cancelled' })
+        const baseSummary = output || errorOutput || (signal === null ? 'Agent process finished without output' : `Agent stopped by ${signal}`)
+        // 静默看门狗终止的执行按失败处理，并标注疑似原因，便于卡片上直接看到。
+        const summary = stalled ? `疑似等待人工输入（静默超时已终止）\n${baseSummary}` : baseSummary
+        const exitCode = stalled ? 1 : code
+        onEvent({ type: 'status', status: exitCode === 0 ? 'completed' : signal === null || stalled ? 'failed' : 'cancelled' })
         resolve({
           summary,
           exitCode,

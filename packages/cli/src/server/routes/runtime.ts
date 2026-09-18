@@ -8,20 +8,25 @@ const PROBE_COMMANDS: Readonly<Record<string, string>> = {
   'command-code': process.platform === 'win32' ? 'cmdc' : 'cmd',
 }
 
+const AVAILABILITY_TTL_MS = 60_000
+
 export function registerRuntimeRoutes(server: FastifyInstance, core: KanbanCore): void {
-  const availability = new Map<string, { available: boolean; version: string | null }>()
+  // 探测会 spawnSync 阻塞事件循环：结果带 60s TTL 缓存，避免每次请求都探测。
+  const availability = new Map<string, { at: number; available: boolean; version: string | null }>()
   server.get('/api/v1/runtime', async () => ({
     defaultAdapter: core.workflow.defaultAdapterType(),
     adapters: core.workflow.adapterConfigurations().map(adapter => {
       const type = adapter.type
-      let status = availability.get(type)
+      const cached = availability.get(type)
+      let status = cached !== undefined && Date.now() - cached.at < AVAILABILITY_TTL_MS ? cached : undefined
       if (status === undefined) {
-        if (type === 'harness') status = { available: true, version: null }
+        if (type === 'harness') status = { at: Date.now(), available: true, version: null }
         else {
           const result = spawnSync(PROBE_COMMANDS[type] ?? type, ['--version'], {
             encoding: 'utf8', timeout: 2_000, windowsHide: true, shell: false,
           })
           status = {
+            at: Date.now(),
             available: result.status === 0,
             version: result.status === 0 ? (result.stdout || result.stderr).trim().split(/\r?\n/)[0] ?? null : null,
           }

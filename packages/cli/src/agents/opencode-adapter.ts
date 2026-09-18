@@ -24,6 +24,7 @@ const READ_ONLY_PERMISSION = JSON.stringify({
 export class OpencodeAdapter extends ProcessAgentAdapter {
   readonly type = 'opencode'
   readonly permissionModes = ['auto', 'read-only'] as const
+  readonly silentModes = { review: 'read-only', write: 'auto' } as const
   readonly defaultPermissionMode: string
   private readonly executable: string
   private readonly permissionMode: string | undefined

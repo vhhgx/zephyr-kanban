@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -334,6 +334,52 @@ describe('CLI Agent adapters', () => {
 
     expect(events).toContainEqual({ type: 'stdout', text: 'Harness output' })
     expect(bridge.calls).toEqual(['run', 'resume', 'stop'])
+  })
+
+  it('terminates a silent execution through the watchdog and flags the suspected cause', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-silent-'))
+    directories.push(directory)
+    const filename = join(directory, 'silent-fixture.mjs')
+    // 只挂住不输出：模拟 CLI 卡在权限询问/交互等待
+    writeFileSync(filename, ['#!/usr/bin/env node', 'setInterval(() => {}, 1000)', ''].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    class FastWatchdogAdapter extends PiAdapter {
+      constructor() {
+        super({ executable: filename })
+        this.silenceTimeoutMs = 300
+      }
+    }
+    const adapter = new FastWatchdogAdapter()
+    const events: AgentEvent[] = []
+
+    const handle = await adapter.run(task, directory, context, event => events.push(event))
+    const result = await handle.completed
+
+    expect(result.exitCode).toBe(1)
+    expect(result.summary).toContain('疑似等待人工输入')
+    expect(events.some(event => event.type === 'status' && event.status === 'failed')).toBe(true)
+  })
+
+  it('injects the review allowlist only inside worktree directories', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-allow-'))
+    directories.push(directory)
+    const adapter = new CommandCodeAdapter()
+    const plain = join(directory, 'plain')
+    mkdirSync(plain, { recursive: true })
+    adapter.prepare(plain)
+    expect(existsSync(join(plain, '.commandcode', 'settings.json'))).toBe(false)
+
+    const worktree = join(directory, '.kanflow', 'worktrees', 'feat-x')
+    mkdirSync(worktree, { recursive: true })
+    adapter.prepare(worktree)
+    const settings = JSON.parse(readFileSync(join(worktree, '.commandcode', 'settings.json'), 'utf8')) as {
+      permissions: { allow: string[] }
+    }
+    expect(settings.permissions.allow).toContain('Shell(git status:*)')
+    // 已存在时不覆盖
+    writeFileSync(join(worktree, '.commandcode', 'settings.json'), '{"permissions":{"allow":["custom"]}}\n', 'utf8')
+    adapter.prepare(worktree)
+    expect(readFileSync(join(worktree, '.commandcode', 'settings.json'), 'utf8')).toContain('custom')
   })
 
   it('falls back to danger-full-access when the bwrap sandbox is unavailable', () => {

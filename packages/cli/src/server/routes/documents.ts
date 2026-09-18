@@ -1,9 +1,57 @@
 import { DomainError, type KanbanCore } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
 
+const MAX_DOCUMENT_BYTES = 1_000_000
+
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim() === '') throw new DomainError('validation', `${field} is required`)
   return value
+}
+
+/**
+ * 拒绝回环、私网与云元数据地址：远程文档导入只允许公网 HTTP(S)，
+ * 防止 SSRF 打到本机服务或内网端点（审计 AUD-02）。
+ */
+function assertPublicHost(parsed: URL): void {
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const privateHost = host === 'localhost'
+    || host.endsWith('.localhost')
+    || host === '::1'
+    || host === '0.0.0.0'
+    || host === 'metadata.google.internal'
+    || host === '100.100.100.200'
+    || /^127\./.test(host)
+    || /^10\./.test(host)
+    || /^192\.168\./.test(host)
+    || /^169\.254\./.test(host)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    || /^fc[0-9a-f]{2}:/.test(host)
+    || /^fd[0-9a-f]{2}:/.test(host)
+    || /^fe80:/.test(host)
+  if (privateHost) {
+    throw new DomainError('forbidden', 'Remote document host must be a public address', { host })
+  }
+}
+
+/** 流式读取并限制总量，避免 1MB 限制在整段读入之后才生效。 */
+async function readLimited(response: Response): Promise<string> {
+  const body = response.body
+  if (body === null) return await response.text()
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  let bytes = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    bytes += value.byteLength
+    if (bytes > MAX_DOCUMENT_BYTES) {
+      await reader.cancel()
+      throw new DomainError('validation', 'Document is too large')
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+  return text + decoder.decode()
 }
 
 export function registerDocumentRoutes(server: FastifyInstance, core: KanbanCore): void {
@@ -43,10 +91,11 @@ export function registerDocumentRoutes(server: FastifyInstance, core: KanbanCore
       let parsed: URL
       try { parsed = new URL(url) } catch { throw new DomainError('validation', 'Document URL is invalid') }
       if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new DomainError('validation', 'Only plain HTTP(S) document URLs are allowed')
+      assertPublicHost(parsed)
       const response = await fetch(parsed, { redirect: 'error' })
       if (!response.ok) throw new DomainError('unavailable', `Document fetch failed: HTTP ${response.status}`)
-      const content = await response.text()
-      if (content.length > 1_000_000) throw new DomainError('validation', 'Document is too large')
+      const content = await readLimited(response)
+      if (content.length > MAX_DOCUMENT_BYTES) throw new DomainError('validation', 'Document is too large')
       return reply.status(201).send(core.documents.startReviewFromContent(request.params.id, typeof request.body?.title === 'string' ? request.body.title : parsed.pathname.split('/').pop() || '远程文档', content))
     },
   )

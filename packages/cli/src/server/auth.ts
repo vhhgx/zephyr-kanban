@@ -25,6 +25,8 @@ function bearerToken(request: FastifyRequest): string | undefined {
 function requiredScope(request: FastifyRequest): TokenScope {
   const path = request.url.split('?')[0]!
   const readOnly = ['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+  // 登出只是终止自己的会话，不应要求写权限（审计 AUD-19）。
+  if (path === '/api/v1/auth/logout') return 'read'
   if (path.startsWith('/api/v1/tokens')) return 'admin'
   if (path.startsWith('/api/v1/admin/')) return 'admin'
   if (path.startsWith('/api/v1/internal/adapters/')) return 'admin'

@@ -18,6 +18,7 @@ const SESSION_HINT_PATTERN = /\bkimi\s+(?:--session|-S)\s+([A-Za-z0-9][\w-]*)/i
 export class KimiAdapter extends ProcessAgentAdapter {
   readonly type = 'kimi'
   readonly permissionModes = ['auto'] as const
+  readonly silentModes = { review: 'auto', write: 'auto' } as const
   readonly defaultPermissionMode = 'auto'
   private readonly executable: string
   private readonly extraArgs: readonly string[]

@@ -50,6 +50,7 @@ export async function startWeb(options: WebOptions): Promise<void> {
     databaseFile,
     logger: true,
     defaultAdapter: options.adapter,
+    port,
     adapters: [
       new CodexAdapter({
         sandbox: codex.sandbox,

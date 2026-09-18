@@ -1,5 +1,27 @@
 import type { AgentContext, AgentTask } from '@zephyr-kanban/core'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { jsonSessionId, ProcessAgentAdapter } from './process-adapter.js'
+
+/**
+ * 只读审查常用的命令白名单。command-code 的 dont-ask 是 fail-closed：
+ * 未列入 allow 的操作直接拒绝，因此显式放行只读检索与测试类命令，
+ * 让审查能跑脚本又不会写入仓库。
+ */
+const REVIEW_ALLOW_RULES: readonly string[] = [
+  'Shell(git status:*)',
+  'Shell(git log:*)',
+  'Shell(git diff:*)',
+  'Shell(git show:*)',
+  'Shell(git branch:*)',
+  'Shell(npm test:*)',
+  'Shell(npm run test:*)',
+  'Shell(npm run build:*)',
+  'Shell(pnpm test:*)',
+  'Shell(pnpm run test:*)',
+  'Shell(pnpm run build:*)',
+  'Shell(npx tsc:*)',
+]
 
 export interface CommandCodeAdapterOptions {
   readonly executable?: string
@@ -16,6 +38,7 @@ export interface CommandCodeAdapterOptions {
 export class CommandCodeAdapter extends ProcessAgentAdapter {
   readonly type = 'command-code'
   readonly permissionModes = ['default', 'plan', 'auto-accept', 'dont-ask', 'yolo'] as const
+  readonly silentModes = { review: 'dont-ask', write: 'auto-accept' } as const
   readonly defaultPermissionMode: string
   private readonly executable: string
   private readonly permissionMode: string | undefined
@@ -45,6 +68,18 @@ export class CommandCodeAdapter extends ProcessAgentAdapter {
 
   protected parseSessionId(line: string): string | null {
     return jsonSessionId(line)
+  }
+
+  /**
+   * 只读白名单注入：仅在工作树目录内写入 .commandcode/settings.json，
+   * 不污染项目主仓库；文件已存在时不动。dont-ask 档位靠它获得测试类能力。
+   */
+  override prepare(cwd: string): void {
+    if (!cwd.includes(`${join('.kanflow', 'worktrees')}`)) return
+    const file = join(cwd, '.commandcode', 'settings.json')
+    if (existsSync(file)) return
+    mkdirSync(join(cwd, '.commandcode'), { recursive: true })
+    writeFileSync(file, `${JSON.stringify({ permissions: { allow: REVIEW_ALLOW_RULES } }, null, 2)}\n`, 'utf8')
   }
 
   protected override parseStdoutText(line: string): readonly string[] | null {

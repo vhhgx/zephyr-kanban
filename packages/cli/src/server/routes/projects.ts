@@ -2,13 +2,16 @@ import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   DomainError,
+  GitService,
   PROJECT_REVIEW_SCOPES,
   PROJECT_STATUSES,
+  type GitInfo,
   type KanbanCore,
   type ProjectReviewScope,
   type ProjectStatus,
 } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
+import { assertPermissionModeAllowed } from '../permissions.js'
 
 interface ProjectParams {
   id: string
@@ -17,6 +20,11 @@ interface ProjectParams {
 interface CreateProjectBody {
   name?: unknown
   path?: unknown
+}
+
+function requiredText(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim() === '') throw new DomainError('validation', `${field} is required`)
+  return value.trim()
 }
 
 function reviewScope(value: unknown): readonly ProjectReviewScope[] | undefined {
@@ -28,14 +36,101 @@ function reviewScope(value: unknown): readonly ProjectReviewScope[] | undefined 
   return value as ProjectReviewScope[]
 }
 
+
+/** 多模型审查：2~3 个去重后的 adapter，仲裁模型可缺省（默认第一个成功的）。 */
+function reviewAdapters(types: unknown, arbiter: unknown): { adapterTypes?: readonly string[]; arbiterAdapter?: string } {
+  if (types === undefined) return {}
+  if (!Array.isArray(types) || types.length < 2 || types.length > 3
+    || !types.every(item => typeof item === 'string' && item.trim() !== '')) {
+    throw new DomainError('validation', 'adapterTypes must contain 2 to 3 adapter type names')
+  }
+  const unique = [...new Set(types.map(item => (item as string).trim()))]
+  if (unique.length !== types.length) throw new DomainError('validation', 'adapterTypes must not contain duplicates')
+  if (arbiter !== undefined && (typeof arbiter !== 'string' || !unique.includes(arbiter.trim()))) {
+    throw new DomainError('validation', 'arbiterAdapter must be one of adapterTypes')
+  }
+  return {
+    adapterTypes: unique,
+    ...(typeof arbiter === 'string' ? { arbiterAdapter: arbiter.trim() } : {}),
+  }
+}
+
 export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore): void {
   server.get('/api/v1/board', async () => core.projects.globalBoard())
 
   server.get('/api/v1/projects', async () => ({ projects: core.projects.list() }))
 
+  // git 探测结果是启动期的环境事实，做 30s 内存缓存避免看板轮询反复 spawn git。
+  const git = new GitService()
+  const gitInfoCache = new Map<string, { at: number; info: GitInfo }>()
+  server.get<{ Params: ProjectParams }>('/api/v1/projects/:id/git-info', async request => {
+    const project = core.repository.getProject(request.params.id)
+    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+    const cached = gitInfoCache.get(project.path)
+    if (cached !== undefined && Date.now() - cached.at < 30_000) return cached.info
+    const isRepo = git.isRepo(project.path)
+    const info: GitInfo = {
+      isRepo,
+      currentBranch: isRepo ? git.currentBranch(project.path) : null,
+      // 项目设定了开发主分支时优先，否则回退自动探测。
+      defaultBase: isRepo ? project.devBranch ?? git.defaultBase(project.path) : null,
+      devBranch: project.devBranch,
+    }
+    gitInfoCache.set(project.path, { at: Date.now(), info })
+    return info
+  })
+
   server.get<{ Params: ProjectParams }>('/api/v1/projects/:id/board', async request => (
     core.projects.board(request.params.id)
   ))
+
+  // 分支清单与新建：项目 Git 面板使用；新建分支不切换当前工作区。
+  server.get<{ Params: ProjectParams }>('/api/v1/projects/:id/git-branches', async request => {
+    const project = core.repository.getProject(request.params.id)
+    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+    if (!git.isRepo(project.path)) return { branches: [], devBranch: project.devBranch }
+    return { branches: git.listBranches(project.path), devBranch: project.devBranch }
+  })
+
+  server.post<{ Params: ProjectParams; Body: { name?: unknown; base?: unknown } }>('/api/v1/projects/:id/git-branches', async (request, reply) => {
+    const project = core.repository.getProject(request.params.id)
+    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+    const name = requiredText(request.body?.name, 'name')
+    git.createBranch(project.path, name, typeof request.body?.base === 'string' ? request.body.base : undefined)
+    return reply.status(201).send({ branches: git.listBranches(project.path) })
+  })
+
+  server.put<{ Params: ProjectParams; Body: { devBranch?: unknown } }>('/api/v1/projects/:id/dev-branch', async request => {
+    const value = request.body?.devBranch
+    if (value !== null && typeof value !== 'string') throw new DomainError('validation', 'devBranch must be a string or null')
+    const project = core.projects.setDevBranch(request.params.id, typeof value === 'string' ? value : null)
+    if (project.devBranch !== null && !git.branchExists(project.path, project.devBranch)) {
+      // 允许设置尚不存在的分支名（如尚未创建的 release 分支），但提示调用方。
+      return { project, warning: `本地不存在分支 ${project.devBranch}` }
+    }
+    return { project }
+  })
+
+  // 已开启的工作树清单：供卡片「使用现有工作树」入口复用（按分支去重）。
+  server.get<{ Params: ProjectParams }>('/api/v1/projects/:id/worktrees', async request => {
+    const project = core.repository.getProject(request.params.id)
+    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+    const seen = new Set<string>()
+    const worktrees = []
+    for (const card of core.repository.listProjectGitCards(project.id)) {
+      const branch = card.gitBranch!
+      if (seen.has(branch)) continue
+      seen.add(branch)
+      worktrees.push({
+        cardId: card.id,
+        cardTitle: card.title,
+        branch,
+        worktreePath: card.worktreePath,
+        available: card.worktreePath !== null && git.worktreeExists(card.worktreePath),
+      })
+    }
+    return { worktrees }
+  })
 
   server.post<{ Body: CreateProjectBody }>('/api/v1/projects', async (request, reply) => {
     const name = typeof request.body?.name === 'string' ? request.body.name : ''
@@ -52,7 +147,8 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
     return reply.status(201).send({ project })
   })
 
-  server.post<{ Params: ProjectParams; Body: { requestId?: unknown; adapterType?: unknown; permissionMode?: unknown; reviewScope?: unknown } }>('/api/v1/projects/:id/review', async request => {
+  server.post<{ Params: ProjectParams; Body: { requestId?: unknown; adapterType?: unknown; adapterTypes?: unknown; arbiterAdapter?: unknown; permissionMode?: unknown; reviewScope?: unknown } }>('/api/v1/projects/:id/review', async request => {
+    assertPermissionModeAllowed(request, request.body?.permissionMode)
     const scope = reviewScope(request.body?.reviewScope)
     return { trigger: core.workflow.reviewProject(
       request.params.id,
@@ -61,6 +157,7 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
         ...(typeof request.body?.adapterType === 'string' ? { adapterType: request.body.adapterType } : {}),
         ...(typeof request.body?.permissionMode === 'string' ? { permissionMode: request.body.permissionMode } : {}),
         ...(scope === undefined ? {} : { reviewScope: scope }),
+        ...reviewAdapters(request.body?.adapterTypes, request.body?.arbiterAdapter),
       },
     ) }
   })
