@@ -17,6 +17,8 @@ export interface GlobalSettings {
   readonly gitSplitGranularity: GitSplitGranularity
   readonly gitGuideDismissed: boolean
   readonly worktreeRetention: WorktreeRetention
+  /** 每个 CLI 的默认权限模式（按 adapter 类型名索引）；缺省时跟随适配器声明。 */
+  readonly defaultPermissionModes: Readonly<Record<string, string>>
 }
 
 export interface UpdateSettingsInput {
@@ -27,6 +29,7 @@ export interface UpdateSettingsInput {
   readonly gitSplitGranularity?: GitSplitGranularity
   readonly gitGuideDismissed?: boolean
   readonly worktreeRetention?: WorktreeRetention
+  readonly defaultPermissionModes?: Readonly<Record<string, string>>
 }
 
 const DOCUMENT_MODE_KEY = 'documentMode'
@@ -36,6 +39,7 @@ export const DEFAULT_ADAPTER_KEY = 'defaultAdapter'
 export const GIT_SPLIT_GRANULARITY_KEY = 'gitSplitGranularity'
 export const GIT_GUIDE_DISMISSED_KEY = 'gitGuideDismissed'
 export const WORKTREE_RETENTION_KEY = 'worktreeRetention'
+export const DEFAULT_PERMISSION_MODES_KEY = 'defaultPermissionModes'
 const DOCUMENT_MODES: readonly DocumentMode[] = ['central', 'project']
 const CODEX_SANDBOX_MODES: readonly CodexSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
 const GIT_SPLIT_GRANULARITIES: readonly GitSplitGranularity[] = ['task', 'feature', 'document']
@@ -61,6 +65,21 @@ export class SettingsService {
       gitSplitGranularity: GIT_SPLIT_GRANULARITIES.find(item => item === granularity) ?? 'task',
       gitGuideDismissed: guideDismissed === 'true',
       worktreeRetention: WORKTREE_RETENTIONS.find(item => item === retention) ?? 'keep',
+      defaultPermissionModes: this.readPermissionModes(),
+    }
+  }
+
+  private readPermissionModes(): Readonly<Record<string, string>> {
+    const raw = this.repository.getSetting(DEFAULT_PERMISSION_MODES_KEY)
+    if (raw === null || raw === '') return {}
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+      return Object.fromEntries(
+        Object.entries(parsed).filter(([key, value]) => ADAPTER_TYPE_PATTERN.test(key) && typeof value === 'string'),
+      )
+    } catch {
+      return {}
     }
   }
 
@@ -95,6 +114,14 @@ export class SettingsService {
     if ('worktreeRetention' in input) {
       invariant(WORKTREE_RETENTIONS.includes(input.worktreeRetention as WorktreeRetention), 'validation', '工作树留存策略必须是 keep 或 merge-and-delete')
       this.repository.setSetting(WORKTREE_RETENTION_KEY, input.worktreeRetention as WorktreeRetention)
+    }
+    if ('defaultPermissionModes' in input) {
+      const modes = input.defaultPermissionModes
+      invariant(typeof modes === 'object' && modes !== null && !Array.isArray(modes), 'validation', '默认权限模式必须是对象')
+      for (const [adapter, mode] of Object.entries(modes)) {
+        invariant(ADAPTER_TYPE_PATTERN.test(adapter) && typeof mode === 'string' && mode.length > 0 && mode.length <= 64, 'validation', '默认权限模式的键或值不合法')
+      }
+      this.repository.setSetting(DEFAULT_PERMISSION_MODES_KEY, JSON.stringify(modes))
     }
     return this.get()
   }

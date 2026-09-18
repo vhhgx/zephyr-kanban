@@ -1,24 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { Settings, X } from '@lucide/vue'
-import type { CodexSandboxMode, DocumentMode, GitSplitGranularity } from '@zephyr-kanban/core'
+import type { DocumentMode, GitSplitGranularity } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
-import { adapterSelectOptions } from '../agent-options.ts'
+import { adapterName, adapterSelectOptions } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
-
-const CODEX_SANDBOX_OPTIONS = [
-  { value: '', label: '自动检测（启动时探测 bwrap 可用性）' },
-  { value: 'workspace-write', label: 'workspace-write（bwrap 沙箱）' },
-  { value: 'read-only', label: 'read-only（只读沙箱）' },
-  { value: 'danger-full-access', label: 'danger-full-access（无沙箱，bwrap 不可用时使用）' },
-]
 
 const emit = defineEmits<{ close: [] }>()
 const documentMode = ref<DocumentMode>('project')
 const defaultDocumentRoot = ref('')
-const codexSandbox = ref<CodexSandboxMode | ''>('')
 const defaultAdapter = ref('')
+const defaultPermissionModes = ref<Record<string, string>>({})
+const defaultPermissionMode = ref('')
 const gitSplitGranularity = ref<GitSplitGranularity>('task')
 const gitGuideDismissed = ref(false)
 const worktreeRetention = ref<'keep' | 'merge-and-delete'>('keep')
@@ -27,14 +21,22 @@ const busy = ref(false)
 const saved = ref(false)
 const error = ref<string | null>(null)
 
-// 沙箱是 Codex 专属项：只有默认 CLI 解析为 codex 时才展示（跟随 agent 的分组语义）。
-const codexSectionVisible = computed(() => (defaultAdapter.value || runtime.value?.defaultAdapter || 'codex') === 'codex')
-
-// AppSelect 的 v-model 是 string，这里用 computed 桥接回窄类型。
-const codexSandboxModel = computed<string>({
-  get: () => codexSandbox.value,
-  set: value => { codexSandbox.value = value as CodexSandboxMode | '' },
+// 选中的默认 CLI（空值 = 跟随启动参数/运行时默认）
+const effectiveDefaultAdapter = computed(() => defaultAdapter.value || runtime.value?.defaultAdapter || 'codex')
+// 其权限模式选项来自该适配器声明的档位
+const permissionModeOptions = computed(() => {
+  const adapter = runtime.value?.adapters.find(item => item.type === effectiveDefaultAdapter.value)
+  return [
+    { value: '', label: `跟随 ${adapterName(effectiveDefaultAdapter.value)} 默认（${adapter?.defaultPermissionMode ?? 'default'}）` },
+    ...(adapter?.permissionModes ?? []).map(mode => ({ value: mode, label: mode })),
+  ]
 })
+
+// 切换默认 CLI 时，权限模式回显该 CLI 已保存的档位
+watch(effectiveDefaultAdapter, type => {
+  defaultPermissionMode.value = defaultPermissionModes.value[type] ?? ''
+})
+
 // 界面上的开关语义是"显示引导"，存储字段是"已关闭引导"，取反桥接。
 const guideEnabled = computed<boolean>({
   get: () => !gitGuideDismissed.value,
@@ -50,11 +52,11 @@ onMounted(async () => {
     const [settings, runtimeInfo] = await Promise.all([api.settings(), api.runtime().catch(() => null)])
     documentMode.value = settings.documentMode
     defaultDocumentRoot.value = settings.defaultDocumentRoot ?? ''
-    codexSandbox.value = settings.codexSandbox ?? ''
     defaultAdapter.value = settings.defaultAdapter ?? ''
     gitSplitGranularity.value = settings.gitSplitGranularity
     gitGuideDismissed.value = settings.gitGuideDismissed
     worktreeRetention.value = settings.worktreeRetention
+    defaultPermissionModes.value = { ...settings.defaultPermissionModes }
     runtime.value = runtimeInfo
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取全局设置'
@@ -68,14 +70,18 @@ async function save(): Promise<void> {
   saved.value = false
   try {
     const trimmed = defaultDocumentRoot.value.trim()
+    // 当前档位写回所选 CLI；选「跟随默认」时清除该 CLI 的覆盖。
+    const modes = { ...defaultPermissionModes.value }
+    if (defaultPermissionMode.value === '') delete modes[effectiveDefaultAdapter.value]
+    else modes[effectiveDefaultAdapter.value] = defaultPermissionMode.value
     await api.updateSettings({
       documentMode: documentMode.value,
       defaultDocumentRoot: trimmed === '' ? null : trimmed,
-      codexSandbox: codexSandbox.value === '' ? null : codexSandbox.value,
       defaultAdapter: defaultAdapter.value === '' ? null : defaultAdapter.value,
       gitSplitGranularity: gitSplitGranularity.value,
       gitGuideDismissed: gitGuideDismissed.value,
       worktreeRetention: worktreeRetention.value,
+      defaultPermissionModes: modes,
     })
     saved.value = true
   } catch (cause) {
@@ -114,10 +120,10 @@ async function save(): Promise<void> {
               <AppSelect v-model="defaultAdapter" :options="defaultAdapterOptions" aria-label="默认 CLI Agent" />
               <small class="settings-field-hint">未显式指定 CLI 的新执行使用该默认值，保存后立即生效、无需重启；已有会话的卡片仍沿用会话所属 CLI。优先级：卡片会话 &gt; 执行时手动指定 &gt; 此设置 &gt; 启动参数。</small>
             </label>
-            <label v-if="codexSectionVisible" class="settings-field">
-              <span>Codex 执行沙箱</span>
-              <AppSelect v-model="codexSandboxModel" :options="CODEX_SANDBOX_OPTIONS" aria-label="Codex 执行沙箱" />
-              <small class="settings-field-hint">bwrap 受限环境（部分 NAS/容器内核）报 Operation not permitted 时选 danger-full-access；重启服务后生效。优先级：启动参数 --codex-sandbox &gt; 此设置 &gt; 自动检测。</small>
+            <label class="settings-field">
+              <span>默认权限模式</span>
+              <AppSelect v-model="defaultPermissionMode" :options="permissionModeOptions" aria-label="默认权限模式" />
+              <small class="settings-field-hint">跟随上方选择的 CLI 联动：为每个 CLI 单独记住默认档位；未显式指定权限的新执行使用该档位，保存后立即生效。</small>
             </label>
             <div class="settings-field">
               <span>工作树拆分维度</span>

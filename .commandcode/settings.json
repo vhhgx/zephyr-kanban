@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Shell(git:*)",
+      "Shell(pnpm:*)",
+      "Shell(for:*)",
+      "Shell(do:*)",
+      "Shell(case:*)",
+      "Shell(cli:*)",
+      "Shell(harness-plugin:*)",
+      "Shell(mobile:*)",
+      "Shell(esac:*)",
+      "Shell(grep:*)",
+      "Shell(done:*)"
+    ],
+    "deny": [],
+    "defaultMode": "default"
+  }
+}

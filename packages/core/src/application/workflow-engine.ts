@@ -23,7 +23,7 @@ import { GitService } from './git-service.js'
 import type { KnowledgeService } from './knowledge-service.js'
 import type { DocumentReviewService } from './document-review-service.js'
 import type { ServiceDependencies } from './project-service.js'
-import { DEFAULT_ADAPTER_KEY, GIT_SPLIT_GRANULARITY_KEY, WORKTREE_RETENTION_KEY } from './settings-service.js'
+import { DEFAULT_ADAPTER_KEY, DEFAULT_PERMISSION_MODES_KEY, GIT_SPLIT_GRANULARITY_KEY, WORKTREE_RETENTION_KEY } from './settings-service.js'
 
 export type WorkflowAction = 'run_development' | 'create_acceptance' | 'split_tasks' | 'conversation' | 'draft_requirement' | 'review_project' | 'digest_memo'
 
@@ -133,6 +133,19 @@ export class WorkflowEngine {
    * > 构造时注入的启动参数（--adapter）。设置里指向未注册的 adapter 时
    * 静默回退，避免一个失效配置把所有执行卡死。
    */
+  private configuredPermissionModes(): Readonly<Record<string, string>> {
+    const raw = this.repository.getSetting(DEFAULT_PERMISSION_MODES_KEY)
+    if (raw === null || raw === '') return {}
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? parsed as Record<string, string>
+        : {}
+    } catch {
+      return {}
+    }
+  }
+
   private resolveDefaultAdapterType(): string {
     const configured = this.repository.getSetting(DEFAULT_ADAPTER_KEY)?.trim()
     if (configured !== undefined && configured !== '' && this.adapters.has(configured)) return configured
@@ -476,10 +489,12 @@ export class WorkflowEngine {
         ?? this.adapters.values().next().value as AgentAdapter | undefined
       : this.adapters.get(requestedAdapterType)
     const adapterType = action === 'create_acceptance' ? null : selectedAdapter?.type ?? requestedAdapterType
-    // 审查动作默认用静默审查档（应用层永不询问），其余动作用 adapter 默认档。
+    // 默认档位优先级：审查动作用静默审查档；其余动作先看全局设置的「agent → 默认
+    // 权限模式」映射（用户在设置里给某个 CLI 配的档位），再回退适配器声明的默认档。
+    const configuredModes = this.configuredPermissionModes()
     const fallbackPermissionMode = action === 'review_project'
       ? selectedAdapter?.silentModes?.review ?? selectedAdapter?.defaultPermissionMode
-      : selectedAdapter?.defaultPermissionMode
+      : (selectedAdapter !== undefined ? configuredModes[selectedAdapter.type] : undefined) ?? selectedAdapter?.defaultPermissionMode
     const permissionMode = action === 'create_acceptance'
       ? null
       : options.permissionMode?.trim() || fallbackPermissionMode || null

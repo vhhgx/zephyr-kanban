@@ -313,7 +313,7 @@ describe('HTTP server', () => {
 
     const initial = await server.inject({ method: 'GET', url: '/api/v1/settings' })
     expect(initial.statusCode).toBe(200)
-    expect(initial.json()).toEqual({ settings: { documentMode: 'project', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep' } })
+    expect(initial.json()).toEqual({ settings: { documentMode: 'project', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {} } })
 
     const updated = await server.inject({
       method: 'PUT',
@@ -321,7 +321,7 @@ describe('HTTP server', () => {
       payload: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs' },
     })
     expect(updated.statusCode).toBe(200)
-    expect(updated.json()).toEqual({ settings: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs', codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep' } })
+    expect(updated.json()).toEqual({ settings: { documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs', codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {} } })
 
     const invalid = await server.inject({
       method: 'PUT',
