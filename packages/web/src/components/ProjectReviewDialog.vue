@@ -96,6 +96,7 @@ async function confirm(): Promise<void> {
             <div><span class="eyebrow">PROJECT REVIEW</span><Dialog.Title>审查 {{ project.name }}</Dialog.Title></div>
             <button class="icon-button" type="button" aria-label="取消审查" title="关闭" :disabled="busy" @click="emit('cancel')"><X :size="18" /></button>
           </header>
+          <div class="dialog-body">
           <div class="execution-target"><Bot :size="19" /><span><strong>{{ project.name }}</strong><small>cwd: {{ project.path }}</small></span></div>
           <p v-if="error" class="inline-error">{{ error }}</p>
           <div class="form-grid">
@@ -124,6 +125,7 @@ async function confirm(): Promise<void> {
             <label><input v-model="reviewScope" type="checkbox" value="dependencies" :disabled="busy" /> 依赖与安全</label>
             <label><input v-model="reviewScope" type="checkbox" value="tests" :disabled="busy" /> 测试与交付基线</label>
           </fieldset>
+          </div>
           <footer class="dialog-actions">
             <button class="button button-secondary" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
             <button class="button button-primary" type="button" :disabled="busy || !adapter?.available || reviewScope.length === 0" @click="confirm"><ScanSearch :size="16" /> {{ busy ? '正在启动审查…' : crossCheckEnabled ? `开始交叉审查（${estimatedCalls} 次调用）` : '开始审查' }}</button>

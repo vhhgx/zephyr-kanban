@@ -56,10 +56,11 @@ async function openList(): Promise<void> {
   activeIndex.value = props.options.findIndex(option => option.value === props.modelValue)
   open.value = true
   await nextTick()
+  // 先把选中项滚进视野，再挂监听：scrollIntoView 自身触发的 scroll 不会误关闭弹层。
   list.value?.querySelector<HTMLElement>('.app-select-option.selected')?.scrollIntoView({ block: 'nearest' })
   window.addEventListener('pointerdown', onOutside, true)
   window.addEventListener('resize', close)
-  window.addEventListener('scroll', close, true)
+  window.addEventListener('scroll', onScroll, true)
 }
 
 function close(): void {
@@ -67,12 +68,19 @@ function close(): void {
   open.value = false
   window.removeEventListener('pointerdown', onOutside, true)
   window.removeEventListener('resize', close)
-  window.removeEventListener('scroll', close, true)
+  window.removeEventListener('scroll', onScroll, true)
 }
 
 function onOutside(event: PointerEvent): void {
   const target = event.target as Node
   if (root.value?.contains(target) || list.value?.contains(target)) return
+  close()
+}
+
+/** 页面滚动才关闭；弹层自身的滚动必须忽略，否则列表一滚就消失。 */
+function onScroll(event: Event): void {
+  const target = event.target
+  if (target instanceof Node && (list.value?.contains(target) === true || root.value?.contains(target) === true)) return
   close()
 }
 

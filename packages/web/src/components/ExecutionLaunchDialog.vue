@@ -76,6 +76,7 @@ function confirm(): void {
       <Dialog.Positioner class="dialog-positioner execution-launch-positioner">
         <Dialog.Content class="dialog-content execution-launch-dialog">
           <header class="dialog-header"><div><span class="eyebrow">EXECUTION AUTHORIZATION</span><Dialog.Title>选择 Agent 并开始开发</Dialog.Title></div><button class="icon-button" type="button" aria-label="取消执行" title="关闭" @click="emit('cancel')"><X :size="18" /></button></header>
+          <div class="dialog-body">
           <div class="execution-target"><Bot :size="19" /><span><strong>{{ card.title }}</strong><small>{{ project.name }} · {{ project.path }}</small></span></div>
           <p v-if="error" class="inline-error">{{ error }}</p>
           <div class="form-grid">
@@ -112,6 +113,7 @@ function confirm(): void {
                 <small>基于 {{ gitInfo.defaultBase ?? gitInfo.currentBranch ?? '当前分支' }} 创建；工作树位于项目 .kanflow/worktrees/ 下</small>
               </label>
             </template>
+          </div>
           </div>
           <footer class="dialog-actions"><button class="button button-secondary" type="button" @click="emit('cancel')">取消</button><button class="button button-primary" type="button" :disabled="!adapter?.available" @click="confirm"><Play :size="16" /> 确认并启动</button></footer>
         </Dialog.Content>
