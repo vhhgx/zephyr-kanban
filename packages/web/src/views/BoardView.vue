@@ -17,7 +17,7 @@ import {
   Wind,
   X,
 } from '@lucide/vue'
-import type { AgentRunOptions, Card, ColumnKey, GitSplitGranularity, Project, ProjectReviewScope } from '@zephyr-kanban/core'
+import type { AgentRunOptions, Card, ColumnKey, Project, ProjectReviewScope } from '@zephyr-kanban/core'
 import { useBoardStore } from '../stores/board.ts'
 import BoardColumn from '../components/board/BoardColumn.vue'
 import CreateProjectDialog, { type ProjectWizardStage } from '../components/CreateProjectDialog.vue'
@@ -28,7 +28,6 @@ import AgentConsolePanel from '../components/AgentConsolePanel.vue'
 import NotificationPanel from '../components/NotificationPanel.vue'
 import DocumentReviewPanel from '../components/DocumentReviewPanel.vue'
 import ExecutionLaunchDialog from '../components/ExecutionLaunchDialog.vue'
-import WorktreeGuideDialog from '../components/WorktreeGuideDialog.vue'
 import WorktreePickerDialog from '../components/WorktreePickerDialog.vue'
 import ProjectGitDialog from '../components/ProjectGitDialog.vue'
 import ProjectReviewDialog from '../components/ProjectReviewDialog.vue'
@@ -259,8 +258,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('popstate', handlePopState)
 })
 
-const guideOpen = ref(false)
-const guidePending = ref<{ card: Card; beforeCardId?: string } | null>(null)
 // 轻量 toast:替代 alert 类确认反馈,2.2s 自动消失。
 const toastMessage = ref<string | null>(null)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -539,15 +536,6 @@ async function requestMove(cardId: string, target: ColumnKey, beforeCardId?: str
     return
   }
   if (target === 'dev') {
-    // 首次工作树引导：未读过引导且卡片未关联分支时，先弹维度说明弹窗。
-    if (card.gitBranch === null) {
-      const settings = await api.settings().catch(() => null)
-      if (settings !== null && !settings.gitGuideDismissed) {
-        guidePending.value = { card, ...(beforeCardId === undefined ? {} : { beforeCardId }) }
-        guideOpen.value = true
-        return
-      }
-    }
     pendingDevelopmentMove.value = { card, ...(beforeCardId === undefined ? {} : { beforeCardId }) }
     return
   }
@@ -557,29 +545,12 @@ async function requestMove(cardId: string, target: ColumnKey, beforeCardId?: str
 async function confirmDevelopment(options: AgentRunOptions): Promise<void> {
   const pending = pendingDevelopmentMove.value
   pendingDevelopmentMove.value = null
-  guideIsolation.value = undefined
   if (pending !== null) await store.moveCard(pending.card.id, 'dev', {
     ...options,
     ...(pending.beforeCardId === undefined ? {} : { beforeCardId: pending.beforeCardId }),
   })
 }
 
-// 引导弹窗已把维度与"不再弹出"写入全局设置；确认后进入授权浮窗。
-// 选「不拆分」时授权浮窗默认落在「直接在当前目录」。
-const guideIsolation = ref<'none' | 'worktree' | undefined>(undefined)
-
-function onGuideConfirm(granularity: GitSplitGranularity | 'none'): void {
-  guideOpen.value = false
-  guideIsolation.value = granularity === 'none' ? 'none' : 'worktree'
-  const pending = guidePending.value
-  guidePending.value = null
-  if (pending !== null) pendingDevelopmentMove.value = pending
-}
-
-function onGuideCancel(): void {
-  guideOpen.value = false
-  guidePending.value = null
-}
 
 // 卡片右键「使用现有工作树」：选择项目内已开启的工作树并加入当前卡片。
 const attachWorktreeCard = ref<Card | null>(null)
@@ -903,11 +874,6 @@ async function onWorktreeAttached(): Promise<void> {
       v-if="settingsOpen"
       @close="settingsOpen = false"
     />
-    <WorktreeGuideDialog
-      v-if="guideOpen"
-      @confirm="onGuideConfirm"
-      @cancel="onGuideCancel"
-    />
     <ProjectGitDialog
       v-if="gitPanelProject"
       :project="gitPanelProject"
@@ -926,7 +892,6 @@ async function onWorktreeAttached(): Promise<void> {
       v-if="pendingDevelopmentMove && pendingDevelopmentProject"
       :card="pendingDevelopmentMove.card"
       :project="pendingDevelopmentProject"
-      :initial-isolation="guideIsolation"
       @cancel="pendingDevelopmentMove = null"
       @confirm="confirmDevelopment"
     />

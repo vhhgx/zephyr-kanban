@@ -14,16 +14,17 @@ const GRANULARITY_OPTIONS: readonly { value: GitSplitGranularity; label: string;
   { value: 'document', label: '按文档', hint: '同文档拆出的功能与任务共享一树' },
 ]
 
-const props = defineProps<{ card: Card; project: Project; initialIsolation?: 'none' | 'worktree' | undefined }>()
+const props = defineProps<{ card: Card; project: Project }>()
 const emit = defineEmits<{ cancel: []; confirm: [options: AgentRunOptions] }>()
 const runtime = ref<RuntimeInfo | null>(null)
 const adapterType = ref('')
 const permissionMode = ref('')
 const gitInfo = ref<GitInfo | null>(null)
-// 引导弹窗选「不拆分」时显式传 none；未传时 git 仓库项目默认隔离开发
-const gitIsolation = ref<'none' | 'worktree'>(props.initialIsolation ?? 'none')
+// git 仓库项目默认隔离开发
+const gitIsolation = ref<'none' | 'worktree'>('none')
 const gitGranularity = ref<GitSplitGranularity>('task')
 const gitBranch = ref(suggestBranchName(props.card))
+const showGuide = ref(false)
 const error = ref<string | null>(null)
 const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
 const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
@@ -43,13 +44,20 @@ onMounted(async () => {
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法读取 Agent 配置' }
   try {
     gitInfo.value = await api.gitInfo(props.project.id)
-    // git 仓库项目默认隔离开发；引导弹窗已明确选择（含「不拆分」）时尊重该选择
-    if (gitInfo.value.isRepo && props.card.gitBranch === null && props.initialIsolation === undefined) gitIsolation.value = 'worktree'
+    if (gitInfo.value.isRepo && props.card.gitBranch === null) gitIsolation.value = 'worktree'
   } catch { /* git 探测失败时隐藏隔离选项 */ }
   try {
-    gitGranularity.value = (await api.settings()).gitSplitGranularity
+    const settings = await api.settings()
+    gitGranularity.value = settings.gitSplitGranularity
+    // 首次使用时在隔离区块顶部展示说明，可永久关闭（设置里可再开启）
+    showGuide.value = !settings.gitGuideDismissed
   } catch { /* 读取失败时用默认 task */ }
 })
+
+async function dismissGuide(): Promise<void> {
+  showGuide.value = false
+  await api.updateSettings({ gitGuideDismissed: true }).catch(() => {})
+}
 
 function confirm(): void {
   const wantsWorktree = props.card.gitBranch === null && gitInfo.value?.isRepo === true && gitIsolation.value === 'worktree'
@@ -76,6 +84,10 @@ function confirm(): void {
           </div>
           <div v-if="gitInfo?.isRepo" class="git-isolation">
             <p class="section-kicker">Git 隔离</p>
+            <p v-if="showGuide" class="git-guide-note">
+              <GitBranch :size="14" />
+              <span>开发会在项目下创建新的 Git 工作树（.kanflow/worktrees/）并在独立分支上执行，Agent 的改动不影响你当前的工作区。<button type="button" class="git-guide-dismiss" @click="dismissGuide">不再显示</button></span>
+            </p>
             <p v-if="card.gitBranch" class="git-reuse-note"><GitBranch :size="14" /> 沿用卡片现有工作树：<code>{{ card.gitBranch }}</code></p>
             <template v-else>
               <div class="segmented" role="radiogroup" aria-label="Git 隔离">

@@ -4586,19 +4586,6 @@ a:focus-visible {
 .segmented.segmented-three { grid-template-columns: 1fr 1fr 1fr; }
 .segmented.segmented-three button { padding: 0 8px; font-size: 11px; }
 
-/* 工作树引导弹窗。 */
-.dialog-content.worktree-guide-dialog { width: min(520px, calc(100vw - 24px)); }
-.guide-body { display: grid; gap: 14px; padding: 16px 22px; }
-.guide-intro { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 11px 13px; border: 1px solid #d9e8de; border-radius: 9px; background: #eff6f1; color: #33523f; font-size: 12px; line-height: 1.7; }
-.guide-intro svg { flex: none; margin-top: 3px; color: #35785a; }
-.guide-question { margin: 0; color: var(--ink); font-size: 12px; font-weight: 700; }
-.guide-options { display: grid; gap: 8px; }
-.guide-option { display: grid; gap: 4px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 9px; background: #fff; text-align: left; cursor: pointer; transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease; }
-.guide-option:hover { border-color: var(--line-strong); }
-.guide-option.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
-.guide-option strong { color: var(--ink); font-size: 12px; }
-.guide-option small { color: var(--ink-muted); font-size: 11px; line-height: 1.6; }
-
 /* 复用现有工作树的选择弹窗。 */
 .dialog-content.worktree-picker-dialog { width: min(520px, calc(100vw - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
 .picker-body { display: grid; gap: 10px; min-height: 0; padding: 16px 22px; overflow-y: auto; }
@@ -4673,3 +4660,8 @@ a:focus-visible {
   box-shadow: 0 10px 28px rgb(24 34 27 / 22%);
   animation: fade-in 160ms ease-out;
 }
+
+/* 授权浮窗内的首次 Git 引导说明。 */
+.git-guide-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 10px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; color: #33523f; font-size: 11px; line-height: 1.6; }
+.git-guide-note svg { flex: none; margin-top: 2px; color: #35785a; }
+.git-guide-dismiss { margin-left: 6px; padding: 0; border: 0; background: none; color: var(--accent-dark); font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: underline; }
