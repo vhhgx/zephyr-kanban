@@ -14,13 +14,14 @@ const GRANULARITY_OPTIONS: readonly { value: GitSplitGranularity; label: string;
   { value: 'document', label: '按文档', hint: '同文档拆出的功能与任务共享一树' },
 ]
 
-const props = defineProps<{ card: Card; project: Project }>()
+const props = defineProps<{ card: Card; project: Project; initialIsolation?: 'none' | 'worktree' | undefined }>()
 const emit = defineEmits<{ cancel: []; confirm: [options: AgentRunOptions] }>()
 const runtime = ref<RuntimeInfo | null>(null)
 const adapterType = ref('')
 const permissionMode = ref('')
 const gitInfo = ref<GitInfo | null>(null)
-const gitIsolation = ref<'none' | 'worktree'>('none')
+// 引导弹窗选「不拆分」时显式传 none；未传时 git 仓库项目默认隔离开发
+const gitIsolation = ref<'none' | 'worktree'>(props.initialIsolation ?? 'none')
 const gitGranularity = ref<GitSplitGranularity>('task')
 const gitBranch = ref(suggestBranchName(props.card))
 const error = ref<string | null>(null)
@@ -42,8 +43,8 @@ onMounted(async () => {
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法读取 Agent 配置' }
   try {
     gitInfo.value = await api.gitInfo(props.project.id)
-    // git 仓库项目默认隔离开发，存量卡片也能直接确认进入工作树
-    if (gitInfo.value.isRepo && props.card.gitBranch === null) gitIsolation.value = 'worktree'
+    // git 仓库项目默认隔离开发；引导弹窗已明确选择（含「不拆分」）时尊重该选择
+    if (gitInfo.value.isRepo && props.card.gitBranch === null && props.initialIsolation === undefined) gitIsolation.value = 'worktree'
   } catch { /* git 探测失败时隐藏隔离选项 */ }
   try {
     gitGranularity.value = (await api.settings()).gitSplitGranularity

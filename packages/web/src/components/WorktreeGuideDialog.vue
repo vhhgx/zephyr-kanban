@@ -5,15 +5,16 @@ import { GitBranch, X } from '@lucide/vue'
 import type { GitSplitGranularity } from '@zephyr-kanban/core'
 import { api } from '../api/client.ts'
 
-const emit = defineEmits<{ confirm: [granularity: GitSplitGranularity, dismiss: boolean]; cancel: [] }>()
-const granularity = ref<GitSplitGranularity>('task')
+const emit = defineEmits<{ confirm: [granularity: GitSplitGranularity | 'none', dismiss: boolean]; cancel: [] }>()
+const granularity = ref<GitSplitGranularity | 'none'>('task')
 const busy = ref(false)
 const error = ref<string | null>(null)
 
-const OPTIONS: readonly { value: GitSplitGranularity; label: string; description: string }[] = [
+const OPTIONS: readonly { value: GitSplitGranularity | 'none'; label: string; description: string }[] = [
   { value: 'task', label: '按任务卡拆分', description: '每个任务在独立工作树中开发，互不影响；关联紧密的任务需要自行串行合并。' },
   { value: 'feature', label: '按功能卡拆分', description: '同一功能卡下的所有任务共享一个工作树，适合接口/实现相互依赖的关联任务。' },
   { value: 'document', label: '按文档拆分', description: '一份需求文档拆出的所有功能卡和任务共享一个工作树，整体验收后一次合并。' },
+  { value: 'none', label: '不拆分', description: '不创建分支与工作树，直接在当前项目目录中开发；改动会落在你的工作区里。' },
 ]
 
 async function confirm(dismiss: boolean): Promise<void> {
@@ -22,7 +23,8 @@ async function confirm(dismiss: boolean): Promise<void> {
   error.value = null
   try {
     await api.updateSettings({
-      gitSplitGranularity: granularity.value,
+      // 选「不拆分」时不覆盖拆分维度的既有设置，只记不再弹出
+      ...(granularity.value === 'none' ? {} : { gitSplitGranularity: granularity.value }),
       ...(dismiss ? { gitGuideDismissed: true } : {}),
     })
     emit('confirm', granularity.value, dismiss)

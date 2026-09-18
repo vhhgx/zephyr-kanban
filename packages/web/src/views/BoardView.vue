@@ -17,7 +17,7 @@ import {
   Wind,
   X,
 } from '@lucide/vue'
-import type { AgentRunOptions, Card, ColumnKey, Project, ProjectReviewScope } from '@zephyr-kanban/core'
+import type { AgentRunOptions, Card, ColumnKey, GitSplitGranularity, Project, ProjectReviewScope } from '@zephyr-kanban/core'
 import { useBoardStore } from '../stores/board.ts'
 import BoardColumn from '../components/board/BoardColumn.vue'
 import CreateProjectDialog, { type ProjectWizardStage } from '../components/CreateProjectDialog.vue'
@@ -557,6 +557,7 @@ async function requestMove(cardId: string, target: ColumnKey, beforeCardId?: str
 async function confirmDevelopment(options: AgentRunOptions): Promise<void> {
   const pending = pendingDevelopmentMove.value
   pendingDevelopmentMove.value = null
+  guideIsolation.value = undefined
   if (pending !== null) await store.moveCard(pending.card.id, 'dev', {
     ...options,
     ...(pending.beforeCardId === undefined ? {} : { beforeCardId: pending.beforeCardId }),
@@ -564,8 +565,12 @@ async function confirmDevelopment(options: AgentRunOptions): Promise<void> {
 }
 
 // 引导弹窗已把维度与"不再弹出"写入全局设置；确认后进入授权浮窗。
-function onGuideConfirm(): void {
+// 选「不拆分」时授权浮窗默认落在「直接在当前目录」。
+const guideIsolation = ref<'none' | 'worktree' | undefined>(undefined)
+
+function onGuideConfirm(granularity: GitSplitGranularity | 'none'): void {
   guideOpen.value = false
+  guideIsolation.value = granularity === 'none' ? 'none' : 'worktree'
   const pending = guidePending.value
   guidePending.value = null
   if (pending !== null) pendingDevelopmentMove.value = pending
@@ -921,6 +926,7 @@ async function onWorktreeAttached(): Promise<void> {
       v-if="pendingDevelopmentMove && pendingDevelopmentProject"
       :card="pendingDevelopmentMove.card"
       :project="pendingDevelopmentProject"
+      :initial-isolation="guideIsolation"
       @cancel="pendingDevelopmentMove = null"
       @confirm="confirmDevelopment"
     />
