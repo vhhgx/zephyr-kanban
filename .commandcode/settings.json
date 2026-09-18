@@ -11,7 +11,8 @@
       "Shell(mobile:*)",
       "Shell(esac:*)",
       "Shell(grep:*)",
-      "Shell(done:*)"
+      "Shell(done:*)",
+      "Shell(cd /home/vhhg/workspace/www/zephyr-kanban && timeout 300 pnpm --filter @zephyr-kanban/web test > /tmp/webtest.log 2>&1; echo \"--- failure reasons ---\"; grep -E \"Unable to get|Cannot call|AssertionError|expected|❯ tests/\" /tmp/webtest.log | head -25; echo \"--- docs/plan ---\"; ls -la docs/plan/ 2>&1; echo \"--- architecture schema version ---\"; grep -n \"版本为\\|schema\" docs/architecture.md | head)"
     ],
     "deny": [],
     "defaultMode": "default"

@@ -260,10 +260,26 @@ export class WorkflowEngine {
   continue(cardId: string, requestId: string, options: AgentRunOptions = {}): WorkflowTrigger {
     const card = this.requireCard(cardId)
     this.assertProjectActive(card.projectId)
+    // 显式换 CLI 重试：取消旧 CLI 的排队 / 待重试触发器，避免配额耗尽的 CLI 被自动重试。
+    const requestedAdapter = options.adapterType?.trim()
+    if (requestedAdapter !== undefined && requestedAdapter !== '') {
+      this.cancelTriggersForOtherAdapter(card, requestedAdapter)
+    }
     const action = card.type === 'requirement' && card.columnKey === 'backlog' && options.conversationOnly !== true ? 'draft_requirement' : 'conversation'
     const trigger = this.ensureTrigger(card, null, action, requestId, options)
     this.dispatch(trigger)
     return trigger
+  }
+
+  /** 取消该卡片上由其它 CLI 持有的排队与待重试触发器（换 CLI 重试前调用）。 */
+  private cancelTriggersForOtherAdapter(card: Card, adapterType: string): void {
+    const now = this.now()
+    const candidates = this.repository.listOpenTriggersForCard(card.id)
+    for (const trigger of candidates) {
+      if (trigger.adapterType === null || trigger.adapterType === adapterType) continue
+      const cancelled = this.repository.updateTrigger(trigger.id, 'cancelled', now, { lastError: `Switched to ${adapterType}` })
+      this.emitForCard(card.id, 'trigger', cancelled)
+    }
   }
 
   /** Finalize a prepared requirement card into a document review card. */

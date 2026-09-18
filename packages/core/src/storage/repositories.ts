@@ -287,6 +287,7 @@ export interface KanbanRepository {
   listUnsettledTriggers(): readonly WorkflowTrigger[]
   listPendingTriggersForProject(projectId: string): readonly WorkflowTrigger[]
   listRecoverableDevelopmentTriggersForProject(projectId: string): readonly WorkflowTrigger[]
+  listOpenTriggersForCard(cardId: string): readonly WorkflowTrigger[]
   listPendingTriggers(): readonly WorkflowTrigger[]
   listLatestExecutions(): readonly Execution[]
   findCardsBySource(sourceCardId: string, type?: CardType): readonly Card[]
@@ -1033,6 +1034,13 @@ export class SqliteKanbanRepository implements KanbanRepository {
         AND triggers.attempt_count < 3
       ORDER BY triggers.created_at ASC, triggers.id ASC
     `).all(projectId) as TriggerRow[]).map(toTrigger)
+  }
+
+  /** 卡片上尚未终结的触发器（pending / failed），换 CLI 重试前据此清理旧 CLI 的残留。 */
+  listOpenTriggersForCard(cardId: string): readonly WorkflowTrigger[] {
+    return (this.database.prepare(`
+      SELECT * FROM triggers WHERE card_id = ? AND status IN ('pending','failed') ORDER BY created_at ASC
+    `).all(cardId) as TriggerRow[]).map(toTrigger)
   }
 
   listPendingTriggers(): readonly WorkflowTrigger[] {

@@ -46,6 +46,7 @@ import {
 } from '@lucide/vue'
 import type { AgentEvent, Card, CardPriority, ChecklistItem, ColumnKey, Execution, Project } from '@zephyr-kanban/core'
 import { cardCode } from '../card-code.ts'
+import RetryWithAdapterDialog from './RetryWithAdapterDialog.vue'
 import AppSelect from './AppSelect.vue'
 import { api, type CardDetail } from '../api/client.ts'
 import { uuid } from '../uuid.ts'
@@ -207,6 +208,15 @@ async function submitSelectionComment(): Promise<void> {
   window.getSelection()?.removeAllRanges()
   if (quote === '' || note === '') return
   await action(() => api.addComment(props.card.id, `> ${quote}\n\n${note}`).then(() => undefined))
+}
+
+// 「换 CLI 重试」：失败执行可用其它 CLI 重新执行（配额打满等场景）
+const retryAdapterOpen = ref(false)
+
+async function onRetriedWithAdapter(): Promise<void> {
+  retryAdapterOpen.value = false
+  await load()
+  emit('changed')
 }
 
 async function retryExecution(): Promise<void> {
@@ -1269,12 +1279,18 @@ onBeforeUnmount(() => {
                   <strong>最近一次执行失败</strong>
                   <p>{{ failedExecution.resultSummary || 'Agent 进程异常退出，未产出结果。' }}</p>
                 </div>
-                <button class="button button-secondary" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 重试</button>
+                <div class="execution-failure-actions">
+                  <button class="button button-secondary" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 原样重试</button>
+                  <button class="button button-primary" type="button" :disabled="busy" @click="retryAdapterOpen = true"><ArrowRightLeft :size="14" /> 换 CLI 重试</button>
+                </div>
               </div>
               <div v-if="sandboxIssue" class="execution-hint" role="note">
                 检测到沙箱（bwrap）故障：当前环境不支持 codex 的 workspace-write 沙箱，所有写入都会被拒绝。解决：在「设置 → Codex 执行沙箱」改为 danger-full-access 后重启服务；或在支持用户命名空间的环境中运行。
               </div>
-              <button v-if="canRetry && !failedExecution" class="button button-secondary retry-action" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 重新执行</button>
+              <div v-if="canRetry && !failedExecution" class="retry-actions">
+                <button class="button button-secondary retry-action" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 重新执行</button>
+                <button class="button button-secondary" type="button" :disabled="busy" @click="retryAdapterOpen = true"><ArrowRightLeft :size="14" /> 换 CLI 重试</button>
+              </div>
               <button v-if="activeExecution" class="button button-danger stop-action" type="button" :disabled="busy" @click="action(() => api.stopCard(card.id))"><CircleStop :size="16" /> 停止当前执行</button>
               <ol v-if="activityPreview.length" class="activity-feed">
                 <li v-for="item in activityPreview" :key="item.key" :data-kind="item.kind" :class="{ clickable: item.detailText !== '' }" @click="openActivityDetail(item)">
@@ -1474,5 +1490,12 @@ onBeforeUnmount(() => {
         <div class="activity-detail-scroll vp-doc" v-html="activityDetailHtml" />
       </aside>
     </Teleport>
+    <RetryWithAdapterDialog
+      v-if="retryAdapterOpen"
+      :card="card"
+      :failed-adapter-type="failedExecution?.adapterType ?? latestExecution?.adapterType ?? null"
+      @close="retryAdapterOpen = false"
+      @retried="onRetriedWithAdapter"
+    />
   </Dialog.Root>
 </template>

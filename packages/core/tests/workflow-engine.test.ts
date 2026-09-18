@@ -686,6 +686,30 @@ describe('WorkflowEngine', () => {
     core.close()
   })
 
+  it('switching CLI on retry cancels queued retries of the failed adapter', async () => {
+    const { core, adapter, project } = fixture()
+    const alternate = new FakeAdapter('alternate')
+    core.workflow.registerAdapter(alternate)
+    const task = core.cards.create({ projectId: project.id, type: 'task', title: 'Quota exhausted' })
+    adapter.exitCode = 2
+    await core.workflow.move(task.id, { toColumnKey: 'dev', requestId: 'dev-quota' })
+    await core.workflow.waitForIdle()
+    expect(core.workflow.executions(task.id)[0]?.status).toBe('failed')
+
+    // 换 CLI 重试：旧 CLI 的失败触发器被取消，新 CLI 接管执行
+    adapter.exitCode = 0
+    core.workflow.continue(task.id, 'retry-with-alternate', { adapterType: 'alternate' })
+    await core.workflow.waitForIdle()
+
+    const devTriggers = core.database.prepare(
+      "SELECT adapter_type, status FROM triggers WHERE card_id = ? AND action = 'run_development'",
+    ).all(task.id) as { adapter_type: string | null; status: string }[]
+    expect(devTriggers).toEqual([{ adapter_type: 'fake', status: 'cancelled' }])
+    expect(alternate.runs).toBe(1)
+    expect(core.workflow.executions(task.id)[0]?.status).toBe('succeeded')
+    core.close()
+  })
+
   it('batch-develops all feature tasks inside the feature worktree when the feature card moves to dev', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-feature-batch-'))
     directories.push(directory)
