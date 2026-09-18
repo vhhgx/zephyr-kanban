@@ -77,3 +77,20 @@
 ```
 
 `transitions` 可附带 `beforeCardId`，用于跨列移动时指定目标卡片；同列排序使用 `reorder`。文档返修与卡片 `continue` 都接受 `adapterType`、`permissionMode`，从而显式选择 Codex、Claude Code、pi、opencode、Command Code、Kimi Code 或已注册适配器。未显式指定时按「卡片会话所属适配器 > 全局设置 defaultAdapter > 启动参数 --adapter」解析；`defaultAdapter` 通过 `PUT /api/v1/settings` 配置，保存后立即生效。
+
+`transitions` 与 `continue` 还接受 `gitIsolation`（`none` | `worktree`）、`gitBranch`、`gitBase`、`gitGranularity`（`task` | `feature` | `document`）：`worktree` 表示在 `<项目>/.kanflow/worktrees/` 下创建分支工作树并在其中执行，分支名按维度归属锚点卡且返工时复用。
+
+Git 相关路由：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/v1/projects/:id/git-info` | `{ isRepo, currentBranch, defaultBase, devBranch }`，前端据此展示隔离选项 |
+| GET | `/api/v1/projects/:id/worktrees` | 项目内已开启工作树（按分支去重，含归属卡） |
+| POST | `/api/v1/cards/:id/git-attach` | 卡片加入已有分支（`{ branch }`；已关联分支的卡返回 409） |
+| GET | `/api/v1/projects/:id/git-branches` | 本地分支列表与当前开发主分支 |
+| POST | `/api/v1/projects/:id/git-branches` | 基于指定基线新建分支（`{ name, base? }`） |
+| PUT | `/api/v1/projects/:id/dev-branch` | 设置 / 清除开发主分支（`{ devBranch: string \| null }`） |
+
+`POST /api/v1/projects/:id/review` 支持多模型交叉审查：`adapterTypes`（2~3 个去重后的 adapter）与 `arbiterAdapter`（必须是其一）；批次内的审计与仲裁执行共享 `reviewBatchId`，只有仲裁结果裂变缺陷卡。
+
+危险权限档（`bypassPermissions` / `danger-full-access` / `yolo`）仅回环请求或 admin scope 令牌可用，其余返回 403。

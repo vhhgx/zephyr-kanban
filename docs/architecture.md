@@ -2,7 +2,7 @@
 
 ## 运行形态
 
-`zephyr-kanban web` 是统一服务入口。CLI 注册 Codex、Claude Code、pi、opencode、Command Code 与 Kimi Code 适配器，创建 core 实例，恢复未完成执行，然后由 Fastify 同时提供 REST API、终端/通知 WebSocket 和打包后的 Vue GUI。
+`zephyr-kanban web` 是统一服务入口。CLI 注册 Codex、Claude Code、pi、opencode、Command Code 与 Kimi Code 适配器，创建 core 实例，恢复未完成执行，然后由 Fastify 同时提供 REST API、终端/通知 WebSocket 和打包后的 Vue GUI。卡片可选择以 Git 工作树隔离执行：`GitService` 在 `<项目>/.kanflow/worktrees/` 下创建分支工作树，分支与工作树路径归属「维度锚点卡」（任务 / 功能 / 文档）并在返工时复用，引擎据此解析执行 cwd（`resolveExecutionCwd`）。并发门禁分层：只读审查与工作树隔离执行可并行，非隔离写执行在项目内串行（`projectHasBlockingExecution`）。项目卡右键可管理分支并设定开发主分支（`projects.dev_branch`），验收通过后按留存策略 `worktreeRetention` 决定是否干净合并并删除工作树。多模型交叉审查由 `runReviewBatch` 编排：N 个模型并行只读审计，仲裁模型综合后才是缺陷卡唯一来源。
 
 ```text
 浏览器 / PWA ─┐
@@ -15,7 +15,7 @@ core 不依赖 Vue、Fastify、Capacitor 或任何 `@deepseek-ai/*` 包。各客
 
 ## 权威数据与隔离
 
-SQLite schema 当前版本为 10。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`knowledge_entries`、`document_roots`、`document_reviews` 与 `document_annotations`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
+SQLite schema 当前版本为 20。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`knowledge_entries`、`document_roots`、`document_reviews` 与 `document_annotations`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
 
 每个项目的 `.kanflow/` 固定包含：
 
