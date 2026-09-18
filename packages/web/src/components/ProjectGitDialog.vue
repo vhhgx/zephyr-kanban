@@ -70,10 +70,10 @@ async function create(): Promise<void> {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }">
+  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner">
+      <Dialog.Positioner class="dialog-positioner" @click.self="emit('close')">
         <Dialog.Content class="dialog-content project-git-dialog">
           <header class="dialog-header">
             <div><span class="eyebrow">GIT BRANCHES</span><Dialog.Title>{{ project.name }} 的分支</Dialog.Title></div>

@@ -1036,10 +1036,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Dialog.Root open :modal="expanded" @open-change="event => { if (!event.open) emit('close') }">
+  <Dialog.Root open :modal="expanded" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop v-if="expanded" class="dialog-backdrop detail-backdrop" />
-      <Dialog.Positioner class="detail-positioner" :class="{ expanded }">
+      <Dialog.Positioner class="detail-positioner" :class="{ expanded }" @click.self="!expanded && emit('close')">
         <div
           v-if="!expanded && (layerIndex ?? 0) === 0"
           class="detail-dismiss-layer"

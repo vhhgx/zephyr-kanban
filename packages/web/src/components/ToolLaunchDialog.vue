@@ -65,10 +65,10 @@ function launch(): void {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }">
+  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner execution-launch-positioner">
+      <Dialog.Positioner class="dialog-positioner execution-launch-positioner" @click.self="emit('cancel')">
         <Dialog.Content class="dialog-content tool-launch-dialog">
           <header class="dialog-header">
             <div>

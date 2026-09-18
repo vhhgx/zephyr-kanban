@@ -39,9 +39,9 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) clearInterval(refreshTim
 </script>
 
 <template>
-  <Dialog.Root open :modal="false" @open-change="event => { if (!event.open) emit('close') }">
+  <Dialog.Root open :modal="false" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
-      <Dialog.Positioner class="notification-positioner">
+      <Dialog.Positioner class="notification-positioner" @click.self="emit('close')">
         <div class="notification-dismiss" aria-hidden="true" @pointerdown="emit('close')" />
         <Dialog.Content class="notification-panel">
           <header class="panel-header">

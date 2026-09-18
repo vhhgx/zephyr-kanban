@@ -9,26 +9,46 @@ import App from './App.vue'
 import { router } from './router/index.ts'
 import './styles/main.css'
 
-// PWA 更新提示：新版本就绪时给出可点击横幅；每小时主动检查一次更新。
+function showUpdateBanner(): void {
+  if (document.querySelector('.pwa-update-banner') !== null) return
+  const banner = document.createElement('button')
+  banner.className = 'pwa-update-banner'
+  banner.type = 'button'
+  banner.textContent = '新版本已就绪，点击刷新'
+  banner.addEventListener('click', () => window.location.reload())
+  document.body.appendChild(banner)
+}
+
+/**
+ * 构建版本自检：把当前加载的入口脚本与服务端最新 index.html 对比。
+ * service worker 的旧缓存会让人长期停留在旧前端，这里直接暴露差异并给出刷新入口。
+ */
+async function checkBuildVersion(): Promise<void> {
+  const loaded = [...document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')]
+    .map(script => new URL(script.src).pathname)
+    .find(path => path.startsWith('/assets/'))
+  if (loaded === undefined) return
+  try {
+    const html = await fetch('/index.html', { cache: 'no-store' }).then(response => response.text())
+    const latest = /src="(\/assets\/[^"]+)"/.exec(html)?.[1]
+    if (latest !== undefined && latest !== loaded) showUpdateBanner()
+  } catch { /* 离线时忽略 */ }
+}
+
+// service worker 新版本就绪时同样提示；每小时主动检查一次更新。
 if ('serviceWorker' in navigator) {
   void navigator.serviceWorker.ready.then(registration => {
-    const showBanner = (): void => {
-      if (document.querySelector('.pwa-update-banner') !== null) return
-      const banner = document.createElement('button')
-      banner.className = 'pwa-update-banner'
-      banner.type = 'button'
-      banner.textContent = '新版本已就绪，点击刷新'
-      banner.addEventListener('click', () => window.location.reload())
-      document.body.appendChild(banner)
-    }
     registration.addEventListener('updatefound', () => {
       const installing = registration.installing
       installing?.addEventListener('statechange', () => {
-        if (installing.state === 'installed' && navigator.serviceWorker.controller !== null) showBanner()
+        if (installing.state === 'installed' && navigator.serviceWorker.controller !== null) showUpdateBanner()
       })
     })
     setInterval(() => { void registration.update() }, 3_600_000)
   })
 }
+
+void checkBuildVersion()
+setInterval(() => { void checkBuildVersion() }, 600_000)
 
 createApp(App).use(createPinia()).use(router).mount('#app')

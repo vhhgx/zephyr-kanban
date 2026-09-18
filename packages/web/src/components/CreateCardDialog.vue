@@ -73,14 +73,14 @@ function submit(): void {
 </script>
 
 <template>
-  <Dialog.Root v-model:open="open" lazy-mount unmount-on-exit>
+  <Dialog.Root v-model:open="open" lazy-mount unmount-on-exit :close-on-interact-outside="false">
     <Dialog.Trigger class="button button-primary">
       <Plus :size="16" aria-hidden="true" />
       新建卡片
     </Dialog.Trigger>
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner">
+      <Dialog.Positioner class="dialog-positioner" @click.self="open = false">
         <Dialog.Content class="dialog-content dialog-content-wide">
           <header class="dialog-header">
             <div>

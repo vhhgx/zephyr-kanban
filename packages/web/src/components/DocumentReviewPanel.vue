@@ -321,10 +321,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Dialog.Root open :modal="viewMode === 'modal'" @open-change="event => { if (!event.open) emit('close') }">
+  <Dialog.Root open :modal="viewMode === 'modal'" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop v-if="viewMode === 'modal'" class="dialog-backdrop" />
-      <Dialog.Positioner class="document-positioner" :data-mode="viewMode">
+      <Dialog.Positioner class="document-positioner" :data-mode="viewMode" @click.self="emit('close')">
         <Dialog.Content class="document-review-panel" :data-mode="viewMode">
           <header class="panel-header document-review-header">
             <div class="panel-title">

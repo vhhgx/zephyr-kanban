@@ -4709,3 +4709,14 @@ a:focus-visible {
 .retry-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 10px 12px; border: 1px solid #e7ebe6; border-radius: 8px; background: #fafbf9; color: var(--ink-muted); font-size: 11px; line-height: 1.6; }
 .retry-note svg { flex: none; margin-top: 2px; color: #6f8a79; }
 .settings-logout { justify-self: start; min-height: 34px; }
+
+/* 模态弹窗会把 body 设为 pointer-events: none：遮罩与定位层必须显式恢复，
+   否则"点外侧空白关闭"无法命中（关闭行为由各弹窗 Positioner 的 @click.self 承担）。 */
+.dialog-backdrop,
+.dialog-positioner,
+.detail-positioner,
+.notification-positioner,
+.document-positioner,
+.knowledge-positioner,
+.execution-launch-positioner,
+.detail-dismiss-layer { pointer-events: auto; }

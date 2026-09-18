@@ -53,10 +53,10 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }">
+  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner">
+      <Dialog.Positioner class="dialog-positioner" @click.self="emit('close')">
         <Dialog.Content class="dialog-content retry-adapter-dialog">
           <header class="dialog-header">
             <div><span class="eyebrow">RETRY WITH ANOTHER CLI</span><Dialog.Title>换一个 CLI 重试</Dialog.Title></div>

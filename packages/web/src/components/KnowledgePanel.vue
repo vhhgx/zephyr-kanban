@@ -105,9 +105,9 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Dialog.Root :open="true" :modal="false" @open-change="event => { if (!event.open) emit('close') }">
+  <Dialog.Root :open="true" :modal="false" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
-      <Dialog.Positioner class="knowledge-positioner">
+      <Dialog.Positioner class="knowledge-positioner" @click.self="emit('close')">
         <Dialog.Content class="knowledge-drawer">
           <header class="detail-header">
             <div class="panel-title">

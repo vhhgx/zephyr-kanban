@@ -169,11 +169,11 @@ const stageLabel: Record<ProjectWizardStage, string> = {
 </script>
 
 <template>
-  <Dialog.Root v-model:open="open" lazy-mount unmount-on-exit>
+  <Dialog.Root v-model:open="open" lazy-mount unmount-on-exit :close-on-interact-outside="false">
     <Dialog.Trigger v-if="!hideTrigger" class="button button-primary"><FolderPlus :size="16" /> 添加项目</Dialog.Trigger>
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner">
+      <Dialog.Positioner class="dialog-positioner" @click.self="!busy && (open = false)">
         <Dialog.Content class="dialog-content project-wizard">
           <header class="dialog-header">
             <div><span class="eyebrow">PROJECT INTAKE</span><Dialog.Title>接入并审查项目</Dialog.Title></div>

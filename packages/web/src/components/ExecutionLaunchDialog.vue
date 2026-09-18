@@ -70,10 +70,10 @@ function confirm(): void {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }">
+  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner execution-launch-positioner">
+      <Dialog.Positioner class="dialog-positioner execution-launch-positioner" @click.self="emit('cancel')">
         <Dialog.Content class="dialog-content execution-launch-dialog">
           <header class="dialog-header"><div><span class="eyebrow">EXECUTION AUTHORIZATION</span><Dialog.Title>选择 Agent 并开始开发</Dialog.Title></div><button class="icon-button" type="button" aria-label="取消执行" title="关闭" @click="emit('cancel')"><X :size="18" /></button></header>
           <div class="dialog-body">

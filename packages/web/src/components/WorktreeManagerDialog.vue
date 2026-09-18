@@ -59,10 +59,10 @@ async function run(item: ManagedWorktree, action: 'merge' | 'remove'): Promise<v
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }">
+  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner">
+      <Dialog.Positioner class="dialog-positioner" @click.self="emit('close')">
         <Dialog.Content class="dialog-content worktree-manager-dialog">
           <header class="dialog-header">
             <div><span class="eyebrow">WORKTREE MANAGER</span><Dialog.Title>工作树管理</Dialog.Title></div>

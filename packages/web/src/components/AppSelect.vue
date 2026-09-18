@@ -21,6 +21,8 @@ const emit = defineEmits<{ 'update:modelValue': [value: string]; change: [value:
 
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
+// 弹层挂载点：位于弹窗内时挂到弹窗内容里，避免被 Ark 判定为"点击弹窗外部"而关闭整个弹窗。
+const teleportTarget = ref<HTMLElement | string>('body')
 const list = ref<HTMLElement | null>(null)
 const listStyle = ref<Record<string, string>>({})
 const activeIndex = ref(-1)
@@ -52,6 +54,7 @@ function position(): void {
 
 async function openList(): Promise<void> {
   if (props.disabled || open.value) return
+  teleportTarget.value = root.value?.closest<HTMLElement>('.dialog-content') ?? 'body'
   position()
   activeIndex.value = props.options.findIndex(option => option.value === props.modelValue)
   open.value = true
@@ -137,7 +140,7 @@ onBeforeUnmount(close)
       </span>
       <ChevronDown :size="14" class="app-select-caret" />
     </button>
-    <Teleport to="body">
+    <Teleport :to="teleportTarget">
       <ol v-if="open" ref="list" class="app-select-list" role="listbox" :style="listStyle">
         <li v-for="(option, index) in options" :key="option.value || '__empty__'">
           <button

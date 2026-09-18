@@ -87,10 +87,10 @@ async function confirm(): Promise<void> {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }">
+  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner execution-launch-positioner">
+      <Dialog.Positioner class="dialog-positioner execution-launch-positioner" @click.self="!busy && emit('cancel')">
         <Dialog.Content class="dialog-content project-review-dialog">
           <header class="dialog-header">
             <div><span class="eyebrow">PROJECT REVIEW</span><Dialog.Title>审查 {{ project.name }}</Dialog.Title></div>
