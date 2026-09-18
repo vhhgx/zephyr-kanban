@@ -59,13 +59,14 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
   server.delete<{ Params: { cardId: string } }>('/api/v1/cards/:cardId/git-worktree', async request => {
     const card = core.repository.getCard(request.params.cardId)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.cardId })
-    if (card.worktreePath === null) throw new DomainError('validation', '卡片没有工作树')
+    if (card.gitBranch === null) throw new DomainError('validation', '卡片没有关联分支')
     const project = core.repository.getProject(card.projectId)
     if (project === null) throw new DomainError('not_found', 'Project not found')
-    if (git.worktreeExists(card.worktreePath)) {
-      git.removeWorktree(project.path, card.worktreePath)
-    }
-    core.repository.clearCardGit(card.id, Date.now())
-    return { removed: true }
+    // 路径未物化（仅加入分支）时无需删目录；已物化时 removeWorktree 内部处理
+    // "目录已消失 → prune 注册信息"，脏工作树会抛错，不做清理。
+    if (card.worktreePath !== null) git.removeWorktree(project.path, card.worktreePath)
+    // 同一分支可能被多张卡片引用（按功能/文档维度或手动加入），一并清除避免悬空引用。
+    const cleared = core.repository.clearCardGitByBranch(project.id, card.gitBranch, Date.now())
+    return { removed: true, clearedCards: cleared }
   })
 }

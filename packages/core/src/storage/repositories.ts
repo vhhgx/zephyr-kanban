@@ -240,6 +240,7 @@ export interface KanbanRepository {
   setCardGitBranch(cardId: string, gitBranch: string, updatedAt: number): Card
   setCardWorktreePath(cardId: string, worktreePath: string, updatedAt: number): Card
   clearCardGit(cardId: string, updatedAt: number): Card
+  clearCardGitByBranch(projectId: string, gitBranch: string, updatedAt: number): number
   updateCardGit(cardId: string, gitBranch: string, worktreePath: string, updatedAt: number): Card
   updateCardDetails(cardId: string, patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null }, updatedAt: number): Card
   updateMemoDigest(cardId: string, analysis: string, format: 'text' | 'checklist', updatedAt: number): Card
@@ -573,6 +574,15 @@ export class SqliteKanbanRepository implements KanbanRepository {
       UPDATE cards SET worktree_path = ?, updated_at = ? WHERE id = ?
     `).run(worktreePath, updatedAt, cardId)
     return this.requireCard(cardId)
+  }
+
+  /** 清除项目内所有引用该分支的卡片的 Git 关联，返回受影响行数（共享分支删除工作树时用）。 */
+  clearCardGitByBranch(projectId: string, gitBranch: string, updatedAt: number): number {
+    const result = this.database.prepare(`
+      UPDATE cards SET git_branch = NULL, worktree_path = NULL, updated_at = ?
+      WHERE project_id = ? AND git_branch = ?
+    `).run(updatedAt, projectId, gitBranch)
+    return result.changes
   }
 
   /** 清除卡片的 Git 意图与路径（分支已被外部删除时，让卡片回到非隔离流程）。 */

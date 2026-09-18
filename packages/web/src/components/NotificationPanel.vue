@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { Bell, Check, FileCheck2, StickyNote, X } from '@lucide/vue'
 import type { Card } from '@zephyr-kanban/core'
@@ -29,7 +29,13 @@ async function approve(item: ApprovalNotification): Promise<void> {
   }
 }
 
-onMounted(load)
+let refreshTimer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  void load()
+  // 面板打开期间轮询：新审批项无需手动刷新即可出现（补齐实时性缺口）。
+  refreshTimer = setInterval(() => { void load() }, 5_000)
+})
+onBeforeUnmount(() => { if (refreshTimer !== undefined) clearInterval(refreshTimer) })
 </script>
 
 <template>

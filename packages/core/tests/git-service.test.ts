@@ -65,6 +65,55 @@ describe('GitService', () => {
     expect(git.currentBranch(worktree)).toBe('feature/existing')
   })
 
+  it('detects merge conflicts without touching the repo and merges clean branches', () => {
+    const git = new GitService()
+    const repo = gitRepo()
+
+    // 干净分支：干跑无冲突，合并后 main 包含该提交
+    git.createWorktree(repo, 'feat/clean')
+    const clean = git.worktreePathFor(repo, 'feat/clean')
+    writeFileSync(join(clean, 'clean.txt'), 'done\n')
+    execSync('git add -A && git -c user.email=test@example.com -c user.name=test commit -m "feat: clean"', { cwd: clean, stdio: 'ignore' })
+    expect(git.mergeWouldConflict(repo, 'feat/clean', 'main')).toBe(false)
+    git.mergeBranch(repo, 'feat/clean', 'main')
+    expect(execSync('git log --oneline main', { cwd: repo, encoding: 'utf8' })).toContain('feat: clean')
+
+    // 冲突分支：干跑必须报冲突，且不发生任何合并
+    git.createWorktree(repo, 'feat/conflict')
+    const conflict = git.worktreePathFor(repo, 'feat/conflict')
+    writeFileSync(join(conflict, 'clean.txt'), 'from branch\n')
+    execSync('git add -A && git -c user.email=test@example.com -c user.name=test commit -m "feat: conflict"', { cwd: conflict, stdio: 'ignore' })
+    writeFileSync(join(repo, 'clean.txt'), 'from main\n')
+    execSync('git add -A && git -c user.email=test@example.com -c user.name=test commit -m "main change"', { cwd: repo, stdio: 'ignore' })
+    expect(git.mergeWouldConflict(repo, 'feat/conflict', 'main')).toBe(true)
+    expect(execSync('git log --oneline main', { cwd: repo, encoding: 'utf8' })).not.toContain('feat: conflict')
+  })
+
+  it('refuses to remove a dirty worktree and prunes registrations of vanished directories', () => {
+    const git = new GitService()
+    const repo = gitRepo()
+    const worktree = git.createWorktree(repo, 'feat/removable')
+
+    writeFileSync(join(worktree, 'dirty.txt'), 'wip\n')
+    execSync('git add dirty.txt', { cwd: worktree, stdio: 'ignore' })
+    expect(() => git.removeWorktree(repo, worktree)).toThrow('未提交改动')
+
+    execSync('git reset -q', { cwd: worktree, stdio: 'ignore' })
+    rmSync(worktree, { recursive: true, force: true })
+    // 目录已消失时只清理注册信息，不报错
+    git.removeWorktree(repo, worktree)
+    expect(execSync('git worktree list --porcelain', { cwd: repo, encoding: 'utf8' })).not.toContain(worktree)
+  })
+
+  it('counts commits ahead of the target branch', () => {
+    const git = new GitService()
+    const repo = gitRepo()
+    const worktree = git.createWorktree(repo, 'feat/ahead')
+    expect(git.aheadCount(worktree, 'feat/ahead', 'main')).toBe(0)
+    execSync('git -c user.email=test@example.com -c user.name=test commit -q --allow-empty -m one', { cwd: worktree, stdio: 'ignore' })
+    expect(git.aheadCount(worktree, 'feat/ahead', 'main')).toBe(1)
+  })
+
   it('rejects invalid branch names', () => {
     const git = new GitService()
     const repo = gitRepo()

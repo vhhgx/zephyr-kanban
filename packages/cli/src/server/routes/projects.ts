@@ -77,6 +77,16 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
       devBranch: project.devBranch,
     }
     gitInfoCache.set(project.path, { at: Date.now(), info })
+    // 淘汰已不存在项目的条目并限制总量，避免长期运行后缓存只增不减。
+    if (gitInfoCache.size > 64) {
+      const live = new Set(core.projects.list().map(item => item.path))
+      for (const key of gitInfoCache.keys()) if (!live.has(key)) gitInfoCache.delete(key)
+      while (gitInfoCache.size > 64) {
+        const oldest = [...gitInfoCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]?.[0]
+        if (oldest === undefined) break
+        gitInfoCache.delete(oldest)
+      }
+    }
     return info
   })
 

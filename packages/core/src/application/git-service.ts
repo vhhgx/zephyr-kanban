@@ -115,8 +115,16 @@ export class GitService {
 
   /** 删除工作树目录（有未提交改动时拒绝）。 */
   removeWorktree(repoPath: string, worktreePath: string): void {
+    // 目录已被外部删除：清理 git 的注册信息即可（否则 git worktree list 一直留着悬空条目）。
+    if (!this.worktreeExists(worktreePath)) {
+      this.git(['worktree', 'prune'], repoPath)
+      return
+    }
     const dirty = this.git(['status', '--porcelain', '-uno'], worktreePath)
-    if (dirty.status === 0 && dirty.stdout.trim() !== '') {
+    if (dirty.status !== 0) {
+      throw new DomainError('unavailable', `无法读取工作树状态：${dirty.stderr.trim() || 'git status 执行失败'}`, { worktreePath })
+    }
+    if (dirty.stdout.trim() !== '') {
       throw new DomainError('conflict', '工作树内有未提交改动，已保留', { worktreePath })
     }
     const result = this.git(['worktree', 'remove', worktreePath], repoPath)

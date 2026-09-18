@@ -212,8 +212,9 @@ export const useBoardStore = defineStore('board', () => {
       movingCards.value = remaining
       await refresh()
     } catch (cause) {
-      board.value = previous
+      // 与 moveCard 同策略：向服务端重新同步，避免整体回滚连带撤销并发成功的其它卡片改动。
       error.value = errorMessage(cause)
+      await refresh().catch(() => { board.value = previous })
       throw cause
     } finally {
       const remaining = new Set(movingCards.value)

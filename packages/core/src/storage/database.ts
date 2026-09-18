@@ -61,8 +61,11 @@ export function migrateDatabase(database: KanbanDatabase): void {
       .run(migration.version, migration.name, Date.now())
   })
 
+  let appliedVersion = current.version
   for (const migration of MIGRATIONS) {
-    if (migration.version > current.version) apply(migration)
+    if (migration.version <= appliedVersion) continue
+    apply(migration)
+    appliedVersion = migration.version
   }
   // Session tables are additive and kept outside the versioned list so older
   // databases receive them without changing the established schema version.

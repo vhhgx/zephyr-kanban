@@ -373,8 +373,38 @@ describe('HTTP server', () => {
     expect(merged.json()).toMatchObject({ merged: true, branch: 'feat/ZK-1-mergeable', target: 'main' })
     expect(execSync('git log --oneline main', { cwd: projectPath, encoding: 'utf8' })).toContain('feat: merged work')
 
-    // 没有工作树的卡片删除返回 400
-    expect((await server.inject({ method: 'DELETE', url: `/api/v1/cards/${card.id}/git-worktree` })).statusCode).toBe(400)
+    // 没有关联分支的卡片删除工作树返回 400
+    const plain = ((await server.inject({ method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Plain' } })
+      .then(response => response.json())) as { card: { id: string } }).card
+    expect((await server.inject({ method: 'DELETE', url: `/api/v1/cards/${plain.id}/git-worktree` })).statusCode).toBe(400)
+    await server.close()
+  })
+
+  it('removing a worktree clears every card that shares the branch', async () => {
+    const { projectPath, databaseFile } = fixture()
+    execSync('git init -b main', { cwd: projectPath, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: projectPath, stdio: 'ignore' })
+    const server = await createServer({ databaseFile })
+    const projectId = ((await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Shared', path: projectPath } })
+      .then(response => response.json())) as { project: { id: string } }).project.id
+    const first = ((await server.inject({ method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'A' } })
+      .then(response => response.json())) as { card: { id: string } }).card
+    const second = ((await server.inject({ method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'B' } })
+      .then(response => response.json())) as { card: { id: string } }).card
+    for (const card of [first, second]) {
+      await server.inject({ method: 'POST', url: `/api/v1/cards/${card.id}/git-attach`, payload: { branch: 'feat/ZK-9-shared' } })
+    }
+
+    const removed = await server.inject({ method: 'DELETE', url: `/api/v1/cards/${first.id}/git-worktree` })
+    expect(removed.statusCode).toBe(200)
+    expect(removed.json()).toMatchObject({ removed: true, clearedCards: 2 })
+
+    const list = await server.inject({ method: 'GET', url: '/api/v1/worktrees' })
+    expect((list.json() as { worktrees: unknown[] }).worktrees).toEqual([])
+    for (const card of [first, second]) {
+      const detail = await server.inject({ method: 'GET', url: `/api/v1/cards/${card.id}` })
+      expect((detail.json() as { card: { gitBranch: string | null } }).card.gitBranch).toBeNull()
+    }
     await server.close()
   })
 

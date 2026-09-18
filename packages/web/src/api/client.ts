@@ -202,6 +202,10 @@ export const api = {
     csrfToken = result.csrfToken
   },
 
+  async logout(): Promise<void> {
+    await request('/api/v1/auth/logout', { method: 'POST' })
+  },
+
   async setup(setupToken: string, password: string): Promise<void> {
     const result = await request<{ csrfToken: string }>('/api/v1/auth/setup', {
       method: 'POST',

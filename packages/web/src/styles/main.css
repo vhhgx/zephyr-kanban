@@ -4708,3 +4708,4 @@ a:focus-visible {
 .dialog-content.retry-adapter-dialog { width: min(520px, calc(100vw - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
 .retry-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 10px 12px; border: 1px solid #e7ebe6; border-radius: 8px; background: #fafbf9; color: var(--ink-muted); font-size: 11px; line-height: 1.6; }
 .retry-note svg { flex: none; margin-top: 2px; color: #6f8a79; }
+.settings-logout { justify-self: start; min-height: 34px; }

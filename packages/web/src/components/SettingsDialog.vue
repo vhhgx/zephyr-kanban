@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Settings, X } from '@lucide/vue'
+import { LogOut, Settings, X } from '@lucide/vue'
 import type { DocumentMode, GitSplitGranularity } from '@zephyr-kanban/core'
-import { api, type RuntimeInfo } from '../api/client.ts'
+import { api, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
 import { adapterName, adapterSelectOptions } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
 
@@ -17,6 +17,7 @@ const gitSplitGranularity = ref<GitSplitGranularity>('task')
 const gitGuideDismissed = ref(false)
 const worktreeRetention = ref<'keep' | 'merge-and-delete'>('keep')
 const runtime = ref<RuntimeInfo | null>(null)
+const authStatus = ref<AuthStatus | null>(null)
 const busy = ref(false)
 const saved = ref(false)
 const error = ref<string | null>(null)
@@ -49,7 +50,12 @@ const defaultAdapterOptions = computed(() => [
 
 onMounted(async () => {
   try {
-    const [settings, runtimeInfo] = await Promise.all([api.settings(), api.runtime().catch(() => null)])
+    const [settings, runtimeInfo, auth] = await Promise.all([
+      api.settings(),
+      api.runtime().catch(() => null),
+      api.authStatus().catch(() => null),
+    ])
+    authStatus.value = auth
     documentMode.value = settings.documentMode
     defaultDocumentRoot.value = settings.defaultDocumentRoot ?? ''
     defaultAdapter.value = settings.defaultAdapter ?? ''
@@ -62,6 +68,14 @@ onMounted(async () => {
     error.value = cause instanceof Error ? cause.message : '无法读取全局设置'
   }
 })
+
+// 仅在本机回环以外（真的存在登录会话）时提供登出
+const canLogout = computed(() => authStatus.value !== null && authStatus.value.configured && !authStatus.value.loopback)
+
+async function logout(): Promise<void> {
+  await api.logout().catch(() => {})
+  window.location.reload()
+}
 
 async function save(): Promise<void> {
   if (busy.value) return
@@ -155,6 +169,11 @@ async function save(): Promise<void> {
                 <li>添加项目时仍可覆盖全局默认，为该次接入单独选择存储方式。</li>
                 <li>项目接入后，可在「文档审阅」面板中追加或移除该项目的文档位置。</li>
               </ol>
+            </div>
+            <div v-if="canLogout" class="settings-field">
+              <span>登录会话</span>
+              <button class="button button-secondary settings-logout" type="button" @click="logout"><LogOut :size="15" /> 退出登录</button>
+              <small class="settings-field-hint">退出后当前浏览器需要重新输入口令才能访问看板。</small>
             </div>
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
             <p v-if="saved" class="settings-saved">已保存</p>
