@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Bot, Play, X } from '@lucide/vue'
-import type { AgentRunOptions, Card, Project } from '@zephyr-kanban/core'
+import { Bot, GitBranch, Play, X } from '@lucide/vue'
+import { suggestBranchName, type GitSplitGranularity } from '@zephyr-kanban/core/domain/git'
+import type { AgentRunOptions, Card, GitInfo, Project } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
 import { adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
+
+const GRANULARITY_OPTIONS: readonly { value: GitSplitGranularity; label: string; hint: string }[] = [
+  { value: 'task', label: '按任务卡', hint: '每个任务独立工作树' },
+  { value: 'feature', label: '按功能卡', hint: '同功能的任务共享一树' },
+  { value: 'document', label: '按文档', hint: '同文档拆出的功能与任务共享一树' },
+]
 
 const props = defineProps<{ card: Card; project: Project }>()
 const emit = defineEmits<{ cancel: []; confirm: [options: AgentRunOptions] }>()
 const runtime = ref<RuntimeInfo | null>(null)
 const adapterType = ref('')
 const permissionMode = ref('')
+const gitInfo = ref<GitInfo | null>(null)
+const gitIsolation = ref<'none' | 'worktree'>('none')
+const gitGranularity = ref<GitSplitGranularity>('task')
+const gitBranch = ref(suggestBranchName(props.card))
 const error = ref<string | null>(null)
 const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
 const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
@@ -29,12 +40,20 @@ onMounted(async () => {
       ?? runtime.value.adapters.find(item => item.available)?.type
       ?? ''
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法读取 Agent 配置' }
+  try {
+    gitInfo.value = await api.gitInfo(props.project.id)
+  } catch { /* git 探测失败时隐藏隔离选项 */ }
+  try {
+    gitGranularity.value = (await api.settings()).gitSplitGranularity
+  } catch { /* 读取失败时用默认 task */ }
 })
 
 function confirm(): void {
+  const wantsWorktree = props.card.gitBranch === null && gitInfo.value?.isRepo === true && gitIsolation.value === 'worktree'
   emit('confirm', {
     ...(adapterType.value ? { adapterType: adapterType.value } : {}),
     ...(permissionMode.value && permissionMode.value !== 'default' ? { permissionMode: permissionMode.value } : {}),
+    ...(wantsWorktree ? { gitIsolation: 'worktree' as const, gitBranch: gitBranch.value.trim(), gitGranularity: gitGranularity.value } : {}),
   })
 }
 </script>
@@ -51,6 +70,33 @@ function confirm(): void {
           <div class="form-grid">
             <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" aria-label="CLI Agent" /></label>
             <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" aria-label="权限模式" /></label>
+          </div>
+          <div v-if="gitInfo?.isRepo" class="git-isolation">
+            <p class="section-kicker">Git 隔离</p>
+            <p v-if="card.gitBranch" class="git-reuse-note"><GitBranch :size="14" /> 沿用卡片现有工作树：<code>{{ card.gitBranch }}</code></p>
+            <template v-else>
+              <div class="segmented" role="radiogroup" aria-label="Git 隔离">
+                <button type="button" role="radio" :aria-checked="gitIsolation === 'none'" :class="{ active: gitIsolation === 'none' }" @click="gitIsolation = 'none'">直接在当前目录</button>
+                <button type="button" role="radio" :aria-checked="gitIsolation === 'worktree'" :class="{ active: gitIsolation === 'worktree' }" @click="gitIsolation = 'worktree'">新分支 + 新工作树（推荐）</button>
+              </div>
+              <div v-if="gitIsolation === 'worktree'" class="segmented segmented-three" role="radiogroup" aria-label="拆分维度">
+                <button
+                  v-for="option in GRANULARITY_OPTIONS"
+                  :key="option.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="gitGranularity === option.value"
+                  :title="option.hint"
+                  :class="{ active: gitGranularity === option.value }"
+                  @click="gitGranularity = option.value"
+                >{{ option.label }}</button>
+              </div>
+              <label v-if="gitIsolation === 'worktree'" class="git-branch-field">
+                分支名
+                <input v-model="gitBranch" spellcheck="false" />
+                <small>基于 {{ gitInfo.defaultBase ?? gitInfo.currentBranch ?? '当前分支' }} 创建；工作树位于项目 .kanflow/worktrees/ 下</small>
+              </label>
+            </template>
           </div>
           <footer class="dialog-actions"><button class="button button-secondary" type="button" @click="emit('cancel')">取消</button><button class="button button-primary" type="button" :disabled="!adapter?.available" @click="confirm"><Play :size="16" /> 确认并启动</button></footer>
         </Dialog.Content>

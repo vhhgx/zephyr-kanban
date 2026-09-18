@@ -26,6 +26,7 @@ import type {
   DocumentReview,
   DocumentRoot,
   Transition,
+  GitInfo,
 } from '@zephyr-kanban/core'
 
 export interface CardDetail {
@@ -59,10 +60,25 @@ export interface ApprovalNotification {
   readonly kind: 'review' | 'acceptance'
 }
 
+export interface GitBranch {
+  readonly name: string
+  readonly head: string
+  readonly subject: string
+}
+
+export interface ProjectWorktree {
+  readonly cardId: string
+  readonly cardTitle: string
+  readonly branch: string
+  readonly worktreePath: string | null
+  readonly available: boolean
+}
+
 export interface RuntimeAdapter {
   readonly type: string
   readonly permissionModes: readonly string[]
   readonly defaultPermissionMode: string | null
+  readonly silentModes: { readonly review: string; readonly write: string } | null
   readonly available: boolean
   readonly version: string | null
 }
@@ -126,15 +142,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
   })
-  const body = await response.json() as T & { error?: { code?: string; message?: string } }
+  // 先判状态再解析：204/非 JSON 响应不能让 JSON 解析错误掩盖真实 HTTP 错误。
+  const text = await response.text()
+  let body: (T & { error?: { code?: string; message?: string } }) | null = null
+  if (text !== '') {
+    try { body = JSON.parse(text) as T & { error?: { code?: string; message?: string } } }
+    catch { body = null }
+  }
   if (!response.ok) {
     throw new ApiError(
-      body.error?.message ?? `Request failed with status ${response.status}`,
+      body?.error?.message ?? `Request failed with status ${response.status}`,
       response.status,
-      body.error?.code ?? 'request_failed',
+      body?.error?.code ?? 'request_failed',
     )
   }
-  return body
+  return (body ?? ({} as T))
 }
 
 export const api = {
@@ -392,6 +414,39 @@ export const api = {
 
   async projectExecutions(projectId: string): Promise<readonly Execution[]> {
     return (await request<{ executions: Execution[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/executions`)).executions
+  },
+
+  async gitInfo(projectId: string): Promise<GitInfo> {
+    return await request<GitInfo>(`/api/v1/projects/${encodeURIComponent(projectId)}/git-info`)
+  },
+
+  async projectBranches(projectId: string): Promise<{ branches: readonly GitBranch[]; devBranch: string | null }> {
+    return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/git-branches`)
+  },
+
+  async createBranch(projectId: string, name: string, base?: string): Promise<readonly GitBranch[]> {
+    return (await request<{ branches: GitBranch[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/git-branches`, {
+      method: 'POST',
+      body: JSON.stringify({ name, ...(base === undefined ? {} : { base }) }),
+    })).branches
+  },
+
+  async setDevBranch(projectId: string, devBranch: string | null): Promise<Project> {
+    return (await request<{ project: Project }>(`/api/v1/projects/${encodeURIComponent(projectId)}/dev-branch`, {
+      method: 'PUT',
+      body: JSON.stringify({ devBranch }),
+    })).project
+  },
+
+  async projectWorktrees(projectId: string): Promise<readonly ProjectWorktree[]> {
+    return (await request<{ worktrees: ProjectWorktree[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/worktrees`)).worktrees
+  },
+
+  async attachWorktree(cardId: string, branch: string): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}/git-attach`, {
+      method: 'POST',
+      body: JSON.stringify({ branch }),
+    })).card
   },
 
   async reviewProject(projectId: string, options: AgentRunOptions = {}, requestId: string = uuid()): Promise<void> {

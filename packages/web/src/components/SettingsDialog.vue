@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { Settings, X } from '@lucide/vue'
-import type { CodexSandboxMode, DocumentMode } from '@zephyr-kanban/core'
+import type { CodexSandboxMode, DocumentMode, GitSplitGranularity } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
 import { adapterSelectOptions } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
@@ -19,6 +19,8 @@ const documentMode = ref<DocumentMode>('project')
 const defaultDocumentRoot = ref('')
 const codexSandbox = ref<CodexSandboxMode | ''>('')
 const defaultAdapter = ref('')
+const gitSplitGranularity = ref<GitSplitGranularity>('task')
+const gitGuideDismissed = ref(false)
 const runtime = ref<RuntimeInfo | null>(null)
 const busy = ref(false)
 const saved = ref(false)
@@ -28,6 +30,11 @@ const error = ref<string | null>(null)
 const codexSandboxModel = computed<string>({
   get: () => codexSandbox.value,
   set: value => { codexSandbox.value = value as CodexSandboxMode | '' },
+})
+// 界面上的开关语义是"显示引导"，存储字段是"已关闭引导"，取反桥接。
+const guideEnabled = computed<boolean>({
+  get: () => !gitGuideDismissed.value,
+  set: value => { gitGuideDismissed.value = !value },
 })
 const defaultAdapterOptions = computed(() => [
   { value: '', label: `跟随启动参数（--adapter，当前：${runtime.value?.defaultAdapter ?? 'codex'}）` },
@@ -41,6 +48,8 @@ onMounted(async () => {
     defaultDocumentRoot.value = settings.defaultDocumentRoot ?? ''
     codexSandbox.value = settings.codexSandbox ?? ''
     defaultAdapter.value = settings.defaultAdapter ?? ''
+    gitSplitGranularity.value = settings.gitSplitGranularity
+    gitGuideDismissed.value = settings.gitGuideDismissed
     runtime.value = runtimeInfo
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取全局设置'
@@ -59,6 +68,8 @@ async function save(): Promise<void> {
       defaultDocumentRoot: trimmed === '' ? null : trimmed,
       codexSandbox: codexSandbox.value === '' ? null : codexSandbox.value,
       defaultAdapter: defaultAdapter.value === '' ? null : defaultAdapter.value,
+      gitSplitGranularity: gitSplitGranularity.value,
+      gitGuideDismissed: gitGuideDismissed.value,
     })
     saved.value = true
   } catch (cause) {
@@ -101,6 +112,20 @@ async function save(): Promise<void> {
               <span>默认 CLI Agent</span>
               <AppSelect v-model="defaultAdapter" :options="defaultAdapterOptions" aria-label="默认 CLI Agent" />
               <small class="settings-field-hint">未显式指定 CLI 的新执行使用该默认值，保存后立即生效、无需重启；已有会话的卡片仍沿用会话所属 CLI。优先级：卡片会话 &gt; 执行时手动指定 &gt; 此设置 &gt; 启动参数。</small>
+            </label>
+            <div class="settings-field">
+              <span>工作树拆分维度</span>
+              <div class="segmented segmented-three" role="radiogroup" aria-label="工作树拆分维度">
+                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'task'" :class="{ active: gitSplitGranularity === 'task' }" @click="gitSplitGranularity = 'task'">按任务卡</button>
+                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'feature'" :class="{ active: gitSplitGranularity === 'feature' }" @click="gitSplitGranularity = 'feature'">按功能卡</button>
+                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'document'" :class="{ active: gitSplitGranularity === 'document' }" @click="gitSplitGranularity = 'document'">按文档</button>
+              </div>
+              <small class="settings-field-hint">{{ gitSplitGranularity === 'task' ? '每个任务卡独立创建分支与工作树，互不影响。' : gitSplitGranularity === 'feature' ? '同一功能卡下的所有任务共享一个工作树，适合相互依赖的关联任务。' : '一份需求文档拆出的所有功能与任务共享一个工作树，整体验收后一次合并。' }} 授权浮窗可单次覆盖。</small>
+            </div>
+            <label class="settings-field settings-toggle">
+              <span>首次开发显示工作树引导</span>
+              <input v-model="guideEnabled" type="checkbox" />
+              <small class="settings-field-hint">勾选后，下次把卡片拖入开发列时会重新弹出工作树说明与维度选择。</small>
             </label>
             <div class="settings-rule">
               <p><strong>文档路径配置规则</strong></p>

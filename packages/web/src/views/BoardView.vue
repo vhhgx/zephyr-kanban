@@ -5,6 +5,7 @@ import {
   Activity,
   ArchiveRestore,
   Bell,
+  FolderPlus,
   Bot,
   BookOpenText,
   Command,
@@ -27,6 +28,9 @@ import AgentConsolePanel from '../components/AgentConsolePanel.vue'
 import NotificationPanel from '../components/NotificationPanel.vue'
 import DocumentReviewPanel from '../components/DocumentReviewPanel.vue'
 import ExecutionLaunchDialog from '../components/ExecutionLaunchDialog.vue'
+import WorktreeGuideDialog from '../components/WorktreeGuideDialog.vue'
+import WorktreePickerDialog from '../components/WorktreePickerDialog.vue'
+import ProjectGitDialog from '../components/ProjectGitDialog.vue'
 import ProjectReviewDialog from '../components/ProjectReviewDialog.vue'
 import ArchivedCardsPanel from '../components/ArchivedCardsPanel.vue'
 import SettingsDialog from '../components/SettingsDialog.vue'
@@ -139,8 +143,10 @@ const queueItems = computed<readonly QueueItem[]>(() => {
     return (a.position ?? 0) - (b.position ?? 0)
   })
 })
-const queueRunningCount = computed(() => queueItems.value.filter(item => item.state === 'running').length)
-const queuePendingCount = computed(() => queueItems.value.filter(item => item.state === 'queued').length)
+const queueRunningCount = computed(() => queueRunning.value.length)
+const queuePendingCount = computed(() => queueQueued.value.length)
+const queueRunning = computed(() => queueItems.value.filter(item => item.state === 'running'))
+const queueQueued = computed(() => queueItems.value.filter(item => item.state === 'queued'))
 
 async function toggleQueue(): Promise<void> {
   queueOpen.value = !queueOpen.value
@@ -156,7 +162,8 @@ async function toggleQueue(): Promise<void> {
 
 function handleQueueOutside(event: PointerEvent): void {
   const element = event.target as Element
-  if (typeof element.closest === 'function' && element.closest('.queue-popover, .metric-queue') !== null) return
+  // 队列浮窗自身与触发按钮（顶栏「执行中」胶囊）都不算外部点击。
+  if (typeof element.closest === 'function' && element.closest('.queue-popover, .status-chip.is-queue') !== null) return
   queueOpen.value = false
 }
 
@@ -243,28 +250,17 @@ onMounted(async () => {
     if (document.visibilityState === 'visible') void store.refresh()
   }, 2_000)
   document.addEventListener('pointerdown', handleQueueOutside)
-  document.addEventListener('pointerdown', handleSwitcherOutside)
   window.addEventListener('popstate', handlePopState)
 })
 
 onBeforeUnmount(() => {
   if (refreshTimer !== undefined) clearInterval(refreshTimer)
   document.removeEventListener('pointerdown', handleQueueOutside)
-  document.removeEventListener('pointerdown', handleSwitcherOutside)
   window.removeEventListener('popstate', handlePopState)
 })
 
-const switcherOpen = ref(false)
-const activeProjectName = computed(() => store.projects.find(item => item.id === store.currentProjectId)?.name ?? '未选择')
-async function chooseActiveProject(projectId: string): Promise<void> {
-  switcherOpen.value = false
-  await selectProject(projectId)
-}
-function handleSwitcherOutside(event: PointerEvent): void {
-  if (!switcherOpen.value) return
-  if ((event.target as Element).closest('.project-switch-chip') !== null) return
-  switcherOpen.value = false
-}
+const guideOpen = ref(false)
+const guidePending = ref<{ card: Card; beforeCardId?: string } | null>(null)
 // 轻量 toast:替代 alert 类确认反馈,2.2s 自动消失。
 const toastMessage = ref<string | null>(null)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -358,7 +354,7 @@ async function releaseWithVersion(): Promise<void> {
 }
 
 // 项目卡的右键菜单动作：AI 审查 / 暂停恢复 / 归档。
-function handleProjectAction(action: 'review' | 'toggle-status' | 'archive' | 'set-active', projectId: string): void {
+function handleProjectAction(action: 'review' | 'toggle-status' | 'archive' | 'set-active' | 'git', projectId: string): void {
   const project = store.projects.find(item => item.id === projectId)
   if (project === undefined) return
   if (action === 'set-active') {
@@ -371,6 +367,10 @@ function handleProjectAction(action: 'review' | 'toggle-status' | 'archive' | 's
   }
   if (action === 'archive') {
     void archiveProject(projectId)
+    return
+  }
+  if (action === 'git') {
+    gitPanelProject.value = project
     return
   }
   void projectAction(() => store.setProjectStatus(project.status === 'paused' ? 'active' : 'paused', projectId))
@@ -539,19 +539,55 @@ async function requestMove(cardId: string, target: ColumnKey, beforeCardId?: str
     return
   }
   if (target === 'dev') {
+    // 首次工作树引导：未读过引导且卡片未关联分支时，先弹维度说明弹窗。
+    if (card.gitBranch === null) {
+      const settings = await api.settings().catch(() => null)
+      if (settings !== null && !settings.gitGuideDismissed) {
+        guidePending.value = { card, ...(beforeCardId === undefined ? {} : { beforeCardId }) }
+        guideOpen.value = true
+        return
+      }
+    }
     pendingDevelopmentMove.value = { card, ...(beforeCardId === undefined ? {} : { beforeCardId }) }
     return
   }
   await store.moveCard(cardId, target, { ...(beforeCardId === undefined ? {} : { beforeCardId }) })
 }
 
-async function confirmDevelopment(options: { adapterType?: string; permissionMode?: string }): Promise<void> {
+async function confirmDevelopment(options: AgentRunOptions): Promise<void> {
   const pending = pendingDevelopmentMove.value
   pendingDevelopmentMove.value = null
   if (pending !== null) await store.moveCard(pending.card.id, 'dev', {
     ...options,
     ...(pending.beforeCardId === undefined ? {} : { beforeCardId: pending.beforeCardId }),
   })
+}
+
+// 引导弹窗已把维度与"不再弹出"写入全局设置；确认后进入授权浮窗。
+function onGuideConfirm(): void {
+  guideOpen.value = false
+  const pending = guidePending.value
+  guidePending.value = null
+  if (pending !== null) pendingDevelopmentMove.value = pending
+}
+
+function onGuideCancel(): void {
+  guideOpen.value = false
+  guidePending.value = null
+}
+
+// 卡片右键「使用现有工作树」：选择项目内已开启的工作树并加入当前卡片。
+const attachWorktreeCard = ref<Card | null>(null)
+const gitPanelProject = ref<Project | null>(null)
+
+function openWorktreePicker(card: Card): void {
+  attachWorktreeCard.value = card
+}
+
+async function onWorktreeAttached(): Promise<void> {
+  attachWorktreeCard.value = null
+  await refreshBoard()
+  showToast('已加入工作树，下次执行将在其中进行')
 }
 </script>
 
@@ -561,24 +597,6 @@ async function confirmDevelopment(options: { adapterType?: string; permissionMod
       <div class="topbar-brand" title="zephyr-kanban · 本地服务">
         <span class="brand-mark"><Wind :size="16" stroke-width="2" /></span>
         <strong>zephyr</strong>
-      </div>
-      <div class="project-switch-chip">
-        <button type="button" @click="switcherOpen = !switcherOpen">
-          <span class="mode-dot" />
-          操作:<strong>{{ activeProjectName }}</strong>
-        </button>
-        <div v-if="switcherOpen" class="switcher-menu">
-          <button
-            v-for="project in store.projects"
-            :key="project.id"
-            type="button"
-            :class="{ active: project.id === store.currentProjectId }"
-            @click="chooseActiveProject(project.id)"
-          >
-            <span>{{ project.name }}</span>
-            <small>{{ project.path }}</small>
-          </button>
-        </div>
       </div>
 
       <dl v-if="store.board" class="status-chips">
@@ -682,6 +700,7 @@ async function confirmDevelopment(options: { adapterType?: string; permissionMod
               @add-project="createProjectOpen = true"
               @quick-add="quickAddCard"
               @add-requirement="openRequirementAgent"
+              @attach-worktree="openWorktreePicker"
             />
           </div>
         </div>
@@ -696,7 +715,7 @@ async function confirmDevelopment(options: { adapterType?: string; permissionMod
         <span class="empty-mark"><Wind :size="28" /></span>
         <p class="eyebrow">NO PROJECT REGISTERED</p>
         <h1>zephyr-kanban</h1>
-        <CreateProjectDialog v-model:open="createProjectOpen" :create-project="createProject" />
+        <button class="button button-primary" type="button" @click="createProjectOpen = true"><FolderPlus :size="16" /> 添加项目</button>
       </section>
 
       <section v-else class="loading-state" aria-live="polite">
@@ -771,14 +790,23 @@ async function confirmDevelopment(options: { adapterType?: string; permissionMod
         <strong>执行队列</strong>
         <button type="button" aria-label="关闭执行队列" title="关闭" @click="queueOpen = false"><X :size="15" /></button>
       </header>
-      <ol v-if="queueItems.length">
-        <li v-for="item in queueItems" :key="item.card.id" :data-state="item.state">
+      <ol v-if="queueRunning.length">
+        <li class="queue-group-title">运行中 · {{ queueRunning.length }}</li>
+        <li v-for="item in queueRunning" :key="item.card.id" :data-state="item.state">
           <button class="queue-open" type="button" :title="`打开「${item.card.title}」`" @click="openFromQueue(item.card)">
-            <span class="queue-pos">{{ item.state === 'running' ? '执行中' : `#${item.position ?? '-'}` }}</span>
+            <span class="queue-pos">执行中</span>
+            <span class="queue-name">{{ item.projectName }} · {{ item.card.title }}</span>
+          </button>
+        </li>
+      </ol>
+      <ol v-if="queueQueued.length">
+        <li class="queue-group-title">排队中 · {{ queueQueued.length }}</li>
+        <li v-for="item in queueQueued" :key="item.card.id" :data-state="item.state">
+          <button class="queue-open" type="button" :title="`打开「${item.card.title}」`" @click="openFromQueue(item.card)">
+            <span class="queue-pos">#{{ item.position ?? '-' }}</span>
             <span class="queue-name">{{ item.projectName }} · {{ item.card.title }}</span>
           </button>
           <button
-            v-if="item.state === 'queued'"
             class="queue-cancel"
             type="button"
             :disabled="queueBusyId === item.card.id"
@@ -786,7 +814,7 @@ async function confirmDevelopment(options: { adapterType?: string; permissionMod
           >取消</button>
         </li>
       </ol>
-      <p v-else class="queue-empty">当前没有执行中或排队的任务</p>
+      <p v-if="!queueItems.length" class="queue-empty">当前没有执行中或排队的任务</p>
     </div>
     <CardDetailPanel
       v-for="(layer, index) in cardLayers"
@@ -869,6 +897,25 @@ async function confirmDevelopment(options: { adapterType?: string; permissionMod
     <SettingsDialog
       v-if="settingsOpen"
       @close="settingsOpen = false"
+    />
+    <WorktreeGuideDialog
+      v-if="guideOpen"
+      @confirm="onGuideConfirm"
+      @cancel="onGuideCancel"
+    />
+    <ProjectGitDialog
+      v-if="gitPanelProject"
+      :project="gitPanelProject"
+      @close="gitPanelProject = null"
+      @changed="refreshBoard"
+    />
+    <WorktreePickerDialog
+      v-if="attachWorktreeCard"
+      :card="attachWorktreeCard"
+      :project-id="attachWorktreeCard.projectId"
+      :project-name="store.projects.find(project => project.id === attachWorktreeCard?.projectId)?.name ?? '当前项目'"
+      @close="attachWorktreeCard = null"
+      @attached="onWorktreeAttached"
     />
     <ExecutionLaunchDialog
       v-if="pendingDevelopmentMove && pendingDevelopmentProject"

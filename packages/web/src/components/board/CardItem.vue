@@ -9,6 +9,7 @@ import {
   CircleDot,
   FileText,
   FolderKanban,
+  GitBranch,
   Maximize2,
   MessageSquareText,
   Archive,
@@ -40,7 +41,8 @@ const emit = defineEmits<{
   move: [cardId: string, target: ColumnKey, beforeCardId?: string]
   openTool: [kind: 'terminal' | 'agent', projectId: string]
   archive: [cardId: string]
-  projectAction: [action: 'review' | 'toggle-status' | 'archive' | 'set-active', projectId: string]
+  projectAction: [action: 'review' | 'toggle-status' | 'archive' | 'set-active' | 'git', projectId: string]
+  attachWorktree: [card: Card]
 }>()
 
 const root = ref<HTMLElement | null>(null)
@@ -189,7 +191,12 @@ function archiveFromMenu(): void {
   closeContextMenu()
 }
 
-function launchProjectAction(action: 'review' | 'toggle-status' | 'archive' | 'set-active'): void {
+function attachWorktreeFromMenu(): void {
+  emit('attachWorktree', props.card)
+  closeContextMenu()
+}
+
+function launchProjectAction(action: 'review' | 'toggle-status' | 'archive' | 'set-active' | 'git'): void {
   emit('projectAction', action, props.card.projectId)
   closeContextMenu()
 }
@@ -303,6 +310,7 @@ onBeforeUnmount(() => {
           <span class="context-menu-separator" />
           <button v-if="card.type === 'project'" type="button" :disabled="card.projectId === activeProjectId" @click="launchProjectAction('set-active')"><CircleDot :size="15" /> {{ card.projectId === activeProjectId ? '当前操作项目' : '设为操作项目' }}</button>
           <button type="button" @click="launchProjectAction('review')"><ScanSearch :size="15" /> AI 审查项目</button>
+          <button type="button" @click="launchProjectAction('git')"><GitBranch :size="15" /> Git 分支管理</button>
           <button type="button" @click="launchProjectAction('toggle-status')">
             <Play v-if="projectStatus === 'paused'" :size="15" />
             <Pause v-else :size="15" />
@@ -313,6 +321,9 @@ onBeforeUnmount(() => {
         <template v-else>
           <span class="context-menu-label">移动到</span>
           <button v-for="target in moveTargets" :key="target.key" type="button" @click="moveFromMenu(target.key)">{{ target.name }}</button>
+          <span class="context-menu-separator" />
+          <button v-if="card.gitBranch === null" type="button" @click="attachWorktreeFromMenu"><GitBranch :size="15" /> 使用现有工作树</button>
+          <button v-else type="button" disabled><GitBranch :size="15" /> 已关联 {{ card.gitBranch }}</button>
           <span class="context-menu-separator" />
           <button class="context-menu-danger" type="button" @click="archiveFromMenu"><Archive :size="15" /> 归档卡片</button>
         </template>

@@ -23,10 +23,11 @@ const emit = defineEmits<{
   openSession: [card: Card]
   openTool: [kind: 'terminal' | 'agent', projectId: string]
   archive: [cardId: string]
-  projectAction: [action: 'review' | 'toggle-status' | 'archive' | 'set-active', projectId: string]
+  projectAction: [action: 'review' | 'toggle-status' | 'archive' | 'set-active' | 'git', projectId: string]
   addProject: []
   quickAdd: [columnKey: ColumnKey, title: string, beforeCardId?: string]
   addRequirement: []
+  attachWorktree: [card: Card]
 }>()
 
 const root = ref<HTMLElement | null>(null)
@@ -129,6 +130,7 @@ onBeforeUnmount(() => cleanup?.())
         @move="(cardId, target, beforeCardId) => emit('move', cardId, target, beforeCardId)"
         @archive="cardId => emit('archive', cardId)"
         @project-action="(action, projectId) => emit('projectAction', action, projectId)"
+        @attach-worktree="card => emit('attachWorktree', card)"
       />
       <button
         v-if="column.key === 'project'"

@@ -15,6 +15,9 @@ const emit = defineEmits<{ cancel: []; confirm: [options: AgentRunOptions] }>()
 const REVIEW_SCOPES: readonly ProjectReviewScope[] = ['architecture', 'bugs', 'dependencies', 'tests']
 const runtime = ref<RuntimeInfo | null>(null)
 const adapterType = ref('')
+// 多模型交叉审查：勾选 2~3 个模型并行审计，再由仲裁模型综合出唯一结论。
+const crossCheckTypes = ref<string[]>([])
+const arbiterAdapter = ref('')
 const permissionMode = ref('')
 const reviewScope = ref<ProjectReviewScope[]>([...REVIEW_SCOPES])
 const error = ref<string | null>(null)
@@ -22,6 +25,19 @@ const busy = ref(false)
 const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
 const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
 const permissionOptions = computed(() => permissionSelectOptions(adapter.value))
+const availableAdapters = computed(() => (runtime.value?.adapters ?? []).filter(item => item.available))
+const crossCheckEnabled = computed(() => crossCheckTypes.value.length >= 2)
+const arbiterOptions = computed(() => adapterSelectOptions(runtime.value).filter(option => crossCheckTypes.value.includes(option.value)))
+const estimatedCalls = computed(() => crossCheckEnabled.value ? crossCheckTypes.value.length + 1 : 1)
+
+function toggleCrossCheck(type: string): void {
+  if (busy.value) return
+  const next = crossCheckTypes.value.includes(type)
+    ? crossCheckTypes.value.filter(item => item !== type)
+    : crossCheckTypes.value.length >= 3 ? crossCheckTypes.value : [...crossCheckTypes.value, type]
+  crossCheckTypes.value = next
+  if (!next.includes(arbiterAdapter.value)) arbiterAdapter.value = next[0] ?? ''
+}
 
 watch(adapter, value => {
   if (value !== null && !value.permissionModes.includes(permissionMode.value)) {
@@ -47,6 +63,12 @@ async function confirm(): Promise<void> {
     ...(adapterType.value ? { adapterType: adapterType.value } : {}),
     ...(permissionMode.value && permissionMode.value !== 'default' ? { permissionMode: permissionMode.value } : {}),
     reviewScope: reviewScope.value,
+    ...(crossCheckEnabled.value
+      ? {
+          adapterTypes: [...crossCheckTypes.value],
+          ...(arbiterAdapter.value === '' ? {} : { arbiterAdapter: arbiterAdapter.value }),
+        }
+      : {}),
   }
   if (props.startReview === undefined) {
     emit('confirm', options)
@@ -80,6 +102,21 @@ async function confirm(): Promise<void> {
             <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" :disabled="busy" aria-label="CLI Agent" /></label>
             <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" :disabled="busy" aria-label="权限模式" /></label>
           </div>
+          <section class="cross-check">
+            <p class="section-kicker">多模型交叉审查</p>
+            <p class="cross-check-hint">勾选 2~3 个模型并行只读审计，再由仲裁模型综合出唯一结论；只有综合结果会生成缺陷卡。当前预计调用 {{ estimatedCalls }} 次。</p>
+            <div class="cross-check-models">
+              <button
+                v-for="item in availableAdapters"
+                :key="item.type"
+                type="button"
+                :disabled="busy"
+                :class="{ active: crossCheckTypes.includes(item.type) }"
+                @click="toggleCrossCheck(item.type)"
+              >{{ item.type }}<small>{{ item.version ?? '' }}</small></button>
+            </div>
+            <label v-if="crossCheckEnabled" class="cross-check-arbiter">仲裁模型<AppSelect v-model="arbiterAdapter" :options="arbiterOptions" :disabled="busy" aria-label="仲裁模型" /></label>
+          </section>
           <fieldset class="review-scope"><legend>审查范围</legend>
             <label><input v-model="reviewScope" type="checkbox" value="architecture" :disabled="busy" /> 项目用途与架构</label>
             <label><input v-model="reviewScope" type="checkbox" value="bugs" :disabled="busy" /> 缺陷与风险</label>
@@ -88,7 +125,7 @@ async function confirm(): Promise<void> {
           </fieldset>
           <footer class="dialog-actions">
             <button class="button button-secondary" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
-            <button class="button button-primary" type="button" :disabled="busy || !adapter?.available || reviewScope.length === 0" @click="confirm"><ScanSearch :size="16" /> {{ busy ? '正在启动审查…' : '开始审查' }}</button>
+            <button class="button button-primary" type="button" :disabled="busy || !adapter?.available || reviewScope.length === 0" @click="confirm"><ScanSearch :size="16" /> {{ busy ? '正在启动审查…' : crossCheckEnabled ? `开始交叉审查（${estimatedCalls} 次调用）` : '开始审查' }}</button>
           </footer>
         </Dialog.Content>
       </Dialog.Positioner>

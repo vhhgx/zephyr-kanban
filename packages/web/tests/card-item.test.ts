@@ -25,6 +25,8 @@ const card: Card = {
   memoFormat: null,
   dueAt: null,
   archivedAt: null,
+  gitBranch: null,
+  worktreePath: null,
   createdAt: 1,
   updatedAt: 1,
 }

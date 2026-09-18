@@ -184,8 +184,9 @@ export const useBoardStore = defineStore('board', () => {
       movingCards.value = remaining
       await refresh()
     } catch (cause) {
-      board.value = previous
+      // 失败时向服务端重新同步：整体回滚本地快照会连带回退并发成功落库的其它卡片移动。
       error.value = errorMessage(cause)
+      await refresh().catch(() => { board.value = previous })
       throw cause
     } finally {
       const remaining = new Set(movingCards.value)

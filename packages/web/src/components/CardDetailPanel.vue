@@ -21,6 +21,7 @@ import {
   FileText,
   Flag,
   FolderKanban,
+  GitBranch,
   History,
   ImagePlus,
   Link2,
@@ -395,7 +396,7 @@ const panelStyle = computed(() => {
   const maxPanelHeight = Math.max(1, Math.round(viewportHeight * 0.7))
   const edgeGap = 12
   const topSafeArea = 40
-  const bottomDockHeight = document.querySelector<HTMLElement>('.workspace-tools-dock')
+  const bottomDockHeight = document.querySelector<HTMLElement>('.tools-dock, .mobile-tool-sheet')
     ?.getBoundingClientRect().height ?? 0
   const bottomSafeArea = topSafeArea + bottomDockHeight
   if (expanded.value) return { width: `${Math.min(1120, availableWidth)}px`, zIndex: String(zIndex) }
@@ -1031,7 +1032,6 @@ onBeforeUnmount(() => {
       <Dialog.Positioner class="detail-positioner" :class="{ expanded }">
         <div
           v-if="!expanded && (layerIndex ?? 0) === 0"
-        <div
           class="detail-dismiss-layer"
           :style="{ zIndex: String(29 + (layerIndex ?? 0) * 3) }"
           aria-hidden="true"
@@ -1118,6 +1118,12 @@ onBeforeUnmount(() => {
               <AppSelect :model-value="detail?.card.columnKey ?? card.columnKey" :options="columnOptions" aria-label="状态" @change="moveTo" />
             </label>
             <button class="button button-secondary" type="button" :disabled="busy" @click="saveCard"><Save :size="15" /> 保存全部</button>
+          </div>
+
+          <div v-if="expanded && (detail?.card.gitBranch ?? card.gitBranch)" class="card-git-info">
+            <GitBranch :size="14" />
+            <code>{{ detail?.card.gitBranch ?? card.gitBranch }}</code>
+            <small v-if="detail?.card.worktreePath ?? card.worktreePath">{{ detail?.card.worktreePath ?? card.worktreePath }}</small>
           </div>
 
           <p v-if="error" class="inline-error detail-error" role="alert">{{ error }}</p>
