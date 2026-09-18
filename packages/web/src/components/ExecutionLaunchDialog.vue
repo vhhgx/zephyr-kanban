@@ -42,6 +42,8 @@ onMounted(async () => {
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法读取 Agent 配置' }
   try {
     gitInfo.value = await api.gitInfo(props.project.id)
+    // git 仓库项目默认隔离开发，存量卡片也能直接确认进入工作树
+    if (gitInfo.value.isRepo && props.card.gitBranch === null) gitIsolation.value = 'worktree'
   } catch { /* git 探测失败时隐藏隔离选项 */ }
   try {
     gitGranularity.value = (await api.settings()).gitSplitGranularity

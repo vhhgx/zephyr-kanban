@@ -102,8 +102,8 @@ async function create(): Promise<void> {
                 </li>
               </ol>
               <div class="branch-create">
-                <label>新建分支<input v-model="newBranch" placeholder="如 dev_0918" spellcheck="false" /></label>
                 <label>基于<AppSelect v-model="newBranchBase" :options="baseOptions" aria-label="基线分支" /></label>
+                <label>新建分支<input v-model="newBranch" placeholder="如 dev_0918" spellcheck="false" /></label>
                 <button class="button button-primary" type="button" :disabled="busy || newBranch.trim() === ''" @click="create"><Plus :size="15" /> 创建</button>
               </div>
               <button v-if="devBranch !== null" class="button button-secondary branch-reset" type="button" :disabled="busy" @click="setDev(null)">恢复自动探测</button>

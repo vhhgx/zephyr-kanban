@@ -4,7 +4,7 @@ import { Dialog } from '@ark-ui/vue/dialog'
 import { Bot, ScanSearch, X } from '@lucide/vue'
 import type { AgentRunOptions, Project, ProjectReviewScope } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
-import { adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
+import { adapterName, adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
@@ -61,7 +61,7 @@ async function confirm(): Promise<void> {
   if (busy.value) return
   const options: AgentRunOptions = {
     ...(adapterType.value ? { adapterType: adapterType.value } : {}),
-    ...(permissionMode.value && permissionMode.value !== 'default' ? { permissionMode: permissionMode.value } : {}),
+    ...(permissionMode.value && permissionMode.value !== 'default' && !crossCheckEnabled.value ? { permissionMode: permissionMode.value } : {}),
     reviewScope: reviewScope.value,
     ...(crossCheckEnabled.value
       ? {
@@ -100,11 +100,12 @@ async function confirm(): Promise<void> {
           <p v-if="error" class="inline-error">{{ error }}</p>
           <div class="form-grid">
             <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" :disabled="busy" aria-label="CLI Agent" /></label>
-            <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" :disabled="busy" aria-label="权限模式" /></label>
+            <label v-if="!crossCheckEnabled">权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" :disabled="busy" aria-label="权限模式" /></label>
+            <div v-else class="review-silent-note">交叉审查中每个模型自动使用静默只读档，不会在执行中向你请求权限。</div>
           </div>
           <section class="cross-check">
             <p class="section-kicker">多模型交叉审查</p>
-            <p class="cross-check-hint">勾选 2~3 个模型并行只读审计，再由仲裁模型综合出唯一结论；只有综合结果会生成缺陷卡。当前预计调用 {{ estimatedCalls }} 次。</p>
+            <p class="cross-check-hint">勾选 2~3 个模型并行只读审计，再由仲裁模型综合出唯一结论；只有综合结果会生成缺陷卡。预计调用 {{ estimatedCalls }} 次（{{ crossCheckTypes.length }} 次审计 + 1 次仲裁）。</p>
             <div class="cross-check-models">
               <button
                 v-for="item in availableAdapters"
@@ -113,7 +114,7 @@ async function confirm(): Promise<void> {
                 :disabled="busy"
                 :class="{ active: crossCheckTypes.includes(item.type) }"
                 @click="toggleCrossCheck(item.type)"
-              >{{ item.type }}<small>{{ item.version ?? '' }}</small></button>
+              >{{ adapterName(item.type) }}<small>{{ item.version ?? '' }}</small></button>
             </div>
             <label v-if="crossCheckEnabled" class="cross-check-arbiter">仲裁模型<AppSelect v-model="arbiterAdapter" :options="arbiterOptions" :disabled="busy" aria-label="仲裁模型" /></label>
           </section>

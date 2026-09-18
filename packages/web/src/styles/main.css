@@ -4651,3 +4651,7 @@ a:focus-visible {
 .settings-toggle > span { grid-column: 1; }
 .settings-toggle > input[type='checkbox'] { grid-column: 2; width: 18px; height: 18px; accent-color: var(--accent); justify-self: end; }
 .settings-toggle > small { grid-column: 1 / -1; }
+
+/* 交叉审查开启时替代权限选择的静默说明。 */
+.review-silent-note { align-self: center; padding: 9px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; color: #33523f; font-size: 11px; line-height: 1.6; }
+.cross-check-models button.active::after { content: ' ✓'; color: var(--accent-dark); font-weight: 800; }
