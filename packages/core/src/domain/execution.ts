@@ -8,6 +8,9 @@ export interface Execution {
   readonly triggerId: string | null
   readonly sessionId: string | null
   readonly adapterType: AgentAdapterType
+  /** 多模型审查：同批次的 audit / arbiter 执行共享同一个 batch id。 */
+  readonly reviewBatchId: string | null
+  readonly reviewRole: 'audit' | 'arbiter' | null
   readonly status: ExecutionStatus
   readonly promptSnapshot: string
   readonly resultSummary: string | null
@@ -39,6 +42,8 @@ export interface WorkflowTrigger {
   readonly adapterType: string | null
   readonly permissionMode: string | null
   readonly reviewScope: readonly ProjectReviewScope[]
+  /** 多模型审查配置：随触发器持久化，排队/恢复执行时仍按批次编排。 */
+  readonly reviewAdapters: { readonly adapterTypes: readonly string[]; readonly arbiterAdapter: string | null } | null
   readonly status: TriggerStatus
   readonly attemptCount: number
   readonly leaseUntil: number | null

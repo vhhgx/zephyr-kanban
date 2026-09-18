@@ -1,6 +1,9 @@
 import { isAbsolute } from 'node:path'
 import { invariant } from '../domain/errors.js'
+import type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 import type { KanbanRepository } from '../storage/repositories.js'
+
+export type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 
 export type DocumentMode = 'central' | 'project'
 
@@ -11,6 +14,9 @@ export interface GlobalSettings {
   readonly defaultDocumentRoot: string | null
   readonly codexSandbox: CodexSandboxMode | null
   readonly defaultAdapter: string | null
+  readonly gitSplitGranularity: GitSplitGranularity
+  readonly gitGuideDismissed: boolean
+  readonly worktreeRetention: WorktreeRetention
 }
 
 export interface UpdateSettingsInput {
@@ -18,14 +24,22 @@ export interface UpdateSettingsInput {
   readonly defaultDocumentRoot?: string | null
   readonly codexSandbox?: CodexSandboxMode | null
   readonly defaultAdapter?: string | null
+  readonly gitSplitGranularity?: GitSplitGranularity
+  readonly gitGuideDismissed?: boolean
+  readonly worktreeRetention?: WorktreeRetention
 }
 
 const DOCUMENT_MODE_KEY = 'documentMode'
 const DEFAULT_DOCUMENT_ROOT_KEY = 'defaultDocumentRoot'
 const CODEX_SANDBOX_KEY = 'codexSandbox'
 export const DEFAULT_ADAPTER_KEY = 'defaultAdapter'
+export const GIT_SPLIT_GRANULARITY_KEY = 'gitSplitGranularity'
+export const GIT_GUIDE_DISMISSED_KEY = 'gitGuideDismissed'
+export const WORKTREE_RETENTION_KEY = 'worktreeRetention'
 const DOCUMENT_MODES: readonly DocumentMode[] = ['central', 'project']
 const CODEX_SANDBOX_MODES: readonly CodexSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
+const GIT_SPLIT_GRANULARITIES: readonly GitSplitGranularity[] = ['task', 'feature', 'document']
+const WORKTREE_RETENTIONS: readonly WorktreeRetention[] = ['keep', 'merge-and-delete']
 const ADAPTER_TYPE_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/i
 
 export class SettingsService {
@@ -36,11 +50,17 @@ export class SettingsService {
     const root = this.repository.getSetting(DEFAULT_DOCUMENT_ROOT_KEY)
     const sandbox = this.repository.getSetting(CODEX_SANDBOX_KEY)
     const adapter = this.repository.getSetting(DEFAULT_ADAPTER_KEY)
+    const granularity = this.repository.getSetting(GIT_SPLIT_GRANULARITY_KEY)
+    const guideDismissed = this.repository.getSetting(GIT_GUIDE_DISMISSED_KEY)
+    const retention = this.repository.getSetting(WORKTREE_RETENTION_KEY)
     return {
       documentMode: DOCUMENT_MODES.find(item => item === mode) ?? 'project',
       defaultDocumentRoot: root === null || root === '' ? null : root,
       codexSandbox: CODEX_SANDBOX_MODES.find(item => item === sandbox) ?? null,
       defaultAdapter: adapter === null || adapter === '' ? null : adapter,
+      gitSplitGranularity: GIT_SPLIT_GRANULARITIES.find(item => item === granularity) ?? 'task',
+      gitGuideDismissed: guideDismissed === 'true',
+      worktreeRetention: WORKTREE_RETENTIONS.find(item => item === retention) ?? 'keep',
     }
   }
 
@@ -63,6 +83,18 @@ export class SettingsService {
       const value = input.defaultAdapter?.trim() ?? ''
       invariant(value === '' || ADAPTER_TYPE_PATTERN.test(value), 'validation', '默认 CLI Agent 必须是合法的 adapter 类型名')
       this.repository.setSetting(DEFAULT_ADAPTER_KEY, value)
+    }
+    if ('gitSplitGranularity' in input) {
+      invariant(GIT_SPLIT_GRANULARITIES.includes(input.gitSplitGranularity as GitSplitGranularity), 'validation', '工作树拆分维度必须是 task、feature 或 document')
+      this.repository.setSetting(GIT_SPLIT_GRANULARITY_KEY, input.gitSplitGranularity as GitSplitGranularity)
+    }
+    if ('gitGuideDismissed' in input) {
+      invariant(typeof input.gitGuideDismissed === 'boolean', 'validation', 'gitGuideDismissed 必须是布尔值')
+      this.repository.setSetting(GIT_GUIDE_DISMISSED_KEY, input.gitGuideDismissed ? 'true' : 'false')
+    }
+    if ('worktreeRetention' in input) {
+      invariant(WORKTREE_RETENTIONS.includes(input.worktreeRetention as WorktreeRetention), 'validation', '工作树留存策略必须是 keep 或 merge-and-delete')
+      this.repository.setSetting(WORKTREE_RETENTION_KEY, input.worktreeRetention as WorktreeRetention)
     }
     return this.get()
   }

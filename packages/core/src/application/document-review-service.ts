@@ -162,7 +162,10 @@ export class DocumentReviewService {
   }): DocumentAnnotation {
     const review = this.requireReview(reviewId)
     invariant(review.status !== 'approved', 'conflict', 'Approved reviews cannot receive new annotations')
-    const markdown = this.readConfiguredFile(review.projectId, review.filePath)
+    // card 型审阅（需求转文档/导入/远程文档）的正文在卡片上，与 detail/refresh 同口径。
+    const markdown = review.filePath.startsWith('card:')
+      ? this.repository.getCard(review.cardId)?.body ?? ''
+      : this.readConfiguredFile(review.projectId, review.filePath)
     invariant(this.hash(markdown) === review.contentHash, 'conflict', 'Document changed; refresh the review before commenting')
     invariant(Number.isInteger(input.startOffset) && Number.isInteger(input.endOffset), 'validation', 'Annotation offsets are invalid')
     invariant(input.startOffset >= 0 && input.endOffset > input.startOffset && input.endOffset <= markdown.length, 'validation', 'Annotation range is invalid')
@@ -207,10 +210,10 @@ export class DocumentReviewService {
       'conflict',
       'Resolve all document annotations before approval',
     )
-    if (review.filePath.startsWith('card:')) {
-      return this.repository.updateDocumentReview(review.id, 'approved', review.contentHash, this.now())
-    }
-    const markdown = this.readConfiguredFile(review.projectId, review.filePath)
+    // 两类审阅都必须重算正文 hash：正文被改动后不得直接批准（与文件型一致）。
+    const markdown = review.filePath.startsWith('card:')
+      ? this.repository.getCard(review.cardId)?.body ?? ''
+      : this.readConfiguredFile(review.projectId, review.filePath)
     invariant(this.hash(markdown) === review.contentHash, 'conflict', 'Document changed; refresh the review before approval')
     return this.repository.updateDocumentReview(review.id, 'approved', this.hash(markdown), this.now())
   }

@@ -1,4 +1,4 @@
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { BoardSnapshot, CardActivity, GlobalBoardSnapshot } from '../contracts/board.js'
 import { DEFAULT_COLUMNS } from '../domain/column.js'
@@ -28,6 +28,17 @@ export class ProjectService {
   create(input: CreateProjectInput): Project {
     validateProjectInput(input)
     invariant(isAbsolute(input.path), 'validation', 'Project path must be absolute')
+    // 知识目录必须在项目目录内：initialize/memoryWrite 会对其 mkdirSync（审计 AUD-13）。
+    if (input.knowledgeDirectory !== undefined) {
+      const root = resolve(input.path)
+      const knowledge = resolve(input.knowledgeDirectory)
+      invariant(
+        knowledge === root || knowledge.startsWith(`${root}${sep}`),
+        'validation',
+        '知识库目录必须位于项目目录内',
+        { knowledgeDirectory: input.knowledgeDirectory },
+      )
+    }
     const createdAt = this.now()
     const projectId = this.id()
     try {
@@ -85,6 +96,16 @@ export class ProjectService {
       throw new DomainError('not_found', 'Project not found', { projectId })
     }
     return this.repository.updateProjectStatus(projectId, status, this.now())
+  }
+
+  /** 设置开发主分支：空值表示回退自动探测（origin/HEAD → main → master）。 */
+  setDevBranch(projectId: string, devBranch: string | null): Project {
+    if (this.repository.getProject(projectId) === null) {
+      throw new DomainError('not_found', 'Project not found', { projectId })
+    }
+    const value = devBranch?.trim() ?? ''
+    invariant(value === '' || /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value), 'validation', '开发主分支名不合法', { devBranch })
+    return this.repository.updateProjectDevBranch(projectId, value === '' ? null : value, this.now())
   }
 
   board(projectId: string): BoardSnapshot {

@@ -142,6 +142,8 @@ export interface NewTransitionRecord {
 }
 
 export interface NewExecutionRecord {
+  readonly reviewBatchId?: string | null
+  readonly reviewRole?: 'audit' | 'arbiter' | null
   readonly id: string
   readonly cardId: string
   readonly triggerId?: string | null
@@ -167,6 +169,7 @@ export interface NewCommentRecord {
 }
 
 export interface NewTriggerRecord {
+  readonly reviewAdapters?: { readonly adapterTypes: readonly string[]; readonly arbiterAdapter: string | null } | null
   readonly id: string
   readonly cardId: string
   readonly transitionId: string | null
@@ -220,27 +223,35 @@ export interface KanbanRepository {
   listProjects(): readonly Project[]
   getProject(projectId: string): Project | null
   updateProjectStatus(projectId: string, status: ProjectStatus, updatedAt: number): Project
+  updateProjectDevBranch(projectId: string, devBranch: string | null, updatedAt: number): Project
   getCard(cardId: string): Card | null
   listGlobalCards(): readonly Card[]
   listArchivedCards(projectId?: string): readonly Card[]
   listSubtasks(parentCardId: string): readonly Card[]
+  listProjectGitCards(projectId: string): readonly Card[]
   getColumn(projectId: string, key: ColumnKey): Column | null
   getBoard(projectId: string): BoardSnapshot | null
-  nextCardPosition(projectId: string, columnKey: ColumnKey): number
+  nextCardPosition(columnKey: ColumnKey): number
   updateCardColumn(cardId: string, columnKey: ColumnKey, position: number, updatedAt: number): Card
   updateCardPosition(cardId: string, position: number, updatedAt: number): Card
   updateCardArchived(cardId: string, archivedAt: number | null, updatedAt: number): Card
   updateCardExecution(cardId: string, sessionId: string | null, contextSnapshot: string | null, updatedAt: number, sessionAdapterType?: string | null): Card
   updateCardContent(cardId: string, body: string, acceptanceCriteria: string, updatedAt: number): Card
+  setCardGitBranch(cardId: string, gitBranch: string, updatedAt: number): Card
+  setCardWorktreePath(cardId: string, worktreePath: string, updatedAt: number): Card
+  clearCardGit(cardId: string, updatedAt: number): Card
+  updateCardGit(cardId: string, gitBranch: string, worktreePath: string, updatedAt: number): Card
   updateCardDetails(cardId: string, patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null }, updatedAt: number): Card
   updateMemoDigest(cardId: string, analysis: string, format: 'text' | 'checklist', updatedAt: number): Card
   insertTransition(transition: NewTransitionRecord): Transition
   getTransitionByRequestId(requestId: string): Transition | null
   listTransitions(cardId: string): readonly Transition[]
   insertExecution(execution: NewExecutionRecord): Execution
+  listExecutionsByReviewBatch(batchId: string): readonly Execution[]
   updateExecutionSession(executionId: string, sessionId: string, status: ExecutionStatus): Execution
   finishExecution(executionId: string, patch: Pick<NewExecutionRecord, 'status' | 'resultSummary' | 'exitCode' | 'inputTokens' | 'outputTokens' | 'tokenEstimated' | 'endedAt'>): Execution
   finishExecutionIfOpen(executionId: string, patch: Pick<NewExecutionRecord, 'status' | 'resultSummary' | 'exitCode' | 'inputTokens' | 'outputTokens' | 'tokenEstimated' | 'endedAt'>): Execution
+  hasActiveExecution(cardId: string): boolean
   listExecutions(cardId: string): readonly Execution[]
   listProjectExecutions(projectId: string): readonly Execution[]
   listOpenExecutions(): readonly Execution[]
@@ -394,6 +405,14 @@ export class SqliteKanbanRepository implements KanbanRepository {
     return row === undefined ? null : toProject(row)
   }
 
+  updateProjectDevBranch(projectId: string, devBranch: string | null, updatedAt: number): Project {
+    this.database.prepare('UPDATE projects SET dev_branch = ?, updated_at = ? WHERE id = ?')
+      .run(devBranch, updatedAt, projectId)
+    const project = this.getProject(projectId)
+    if (project === null) throw new Error('Updated project could not be read')
+    return project
+  }
+
   updateProjectStatus(projectId: string, status: ProjectStatus, updatedAt: number): Project {
     const result = this.database.prepare(`
       UPDATE projects SET status = ?, updated_at = ?, revision = revision + 1 WHERE id = ?
@@ -447,6 +466,14 @@ export class SqliteKanbanRepository implements KanbanRepository {
     `).all(parentCardId) as CardRow[]).map(toCard)
   }
 
+  /** 项目内所有已关联 Git 分支的卡片（工作树复用入口的数据源）。 */
+  listProjectGitCards(projectId: string): readonly Card[] {
+    return (this.database.prepare(`
+      SELECT * FROM cards WHERE project_id = ? AND git_branch IS NOT NULL AND archived_at IS NULL
+      ORDER BY created_at ASC
+    `).all(projectId) as CardRow[]).map(toCard)
+  }
+
   getColumn(projectId: string, key: ColumnKey): Column | null {
     const row = this.database.prepare('SELECT * FROM columns WHERE project_id = ? AND key = ?')
       .get(projectId, key) as ColumnRow | undefined
@@ -480,11 +507,12 @@ export class SqliteKanbanRepository implements KanbanRepository {
     }
   }
 
-  nextCardPosition(projectId: string, columnKey: ColumnKey): number {
+  /** 列内全局坐标：全局看板的同一列可跨项目排序，与 placeCard 共用坐标空间。 */
+  nextCardPosition(columnKey: ColumnKey): number {
     const row = this.database.prepare(`
       SELECT COALESCE(MAX(position), 0) + 1024 AS position
-      FROM cards WHERE project_id = ? AND column_key = ? AND archived_at IS NULL
-    `).get(projectId, columnKey) as { position: number }
+      FROM cards WHERE column_key = ? AND archived_at IS NULL
+    `).get(columnKey) as { position: number }
     return row.position
   }
 
@@ -527,6 +555,39 @@ export class SqliteKanbanRepository implements KanbanRepository {
     this.database.prepare(`
       UPDATE cards SET body = ?, acceptance_criteria = ?, updated_at = ? WHERE id = ?
     `).run(body, acceptanceCriteria, updatedAt, cardId)
+    return this.requireCard(cardId)
+  }
+
+  /** 仅在卡片尚未关联分支时写入分支名（启动开发时的隔离意图，排队期间也要保留）。 */
+  setCardGitBranch(cardId: string, gitBranch: string, updatedAt: number): Card {
+    this.database.prepare(`
+      UPDATE cards SET git_branch = ?, updated_at = ? WHERE id = ? AND git_branch IS NULL
+    `).run(gitBranch, updatedAt, cardId)
+    return this.requireCard(cardId)
+  }
+
+  /** 工作树创建/重建后回填路径（覆盖失效路径）。 */
+  setCardWorktreePath(cardId: string, worktreePath: string, updatedAt: number): Card {
+    this.database.prepare(`
+      UPDATE cards SET worktree_path = ?, updated_at = ? WHERE id = ?
+    `).run(worktreePath, updatedAt, cardId)
+    return this.requireCard(cardId)
+  }
+
+  /** 清除卡片的 Git 意图与路径（分支已被外部删除时，让卡片回到非隔离流程）。 */
+  clearCardGit(cardId: string, updatedAt: number): Card {
+    this.database.prepare(`
+      UPDATE cards SET git_branch = NULL, worktree_path = NULL, updated_at = ? WHERE id = ?
+    `).run(updatedAt, cardId)
+    return this.requireCard(cardId)
+  }
+
+  /** @deprecated 用 setCardWorktreePath；保留兼容：仅在无路径时回填。 */
+  updateCardGit(cardId: string, gitBranch: string, worktreePath: string, updatedAt: number): Card {
+    this.database.prepare(`
+      UPDATE cards SET worktree_path = ?, updated_at = ? WHERE id = ?
+        AND git_branch = ? AND worktree_path IS NULL
+    `).run(worktreePath, updatedAt, cardId, gitBranch)
     return this.requireCard(cardId)
   }
 
@@ -581,13 +642,28 @@ export class SqliteKanbanRepository implements KanbanRepository {
     this.database.prepare(`
       INSERT INTO executions (
         id, card_id, trigger_id, session_id, adapter_type, status, prompt_snapshot, result_summary,
-        exit_code, input_tokens, output_tokens, token_estimated, started_at, ended_at
+        exit_code, input_tokens, output_tokens, token_estimated, started_at, ended_at,
+        review_batch_id, review_role
       ) VALUES (
         @id, @cardId, @triggerId, @sessionId, @adapterType, @status, @promptSnapshot, @resultSummary,
-        @exitCode, @inputTokens, @outputTokens, @tokenEstimated, @startedAt, @endedAt
+        @exitCode, @inputTokens, @outputTokens, @tokenEstimated, @startedAt, @endedAt,
+        @reviewBatchId, @reviewRole
       )
-    `).run({ ...execution, triggerId: execution.triggerId ?? null, tokenEstimated: execution.tokenEstimated ? 1 : 0 })
+    `).run({
+      ...execution,
+      triggerId: execution.triggerId ?? null,
+      tokenEstimated: execution.tokenEstimated ? 1 : 0,
+      reviewBatchId: execution.reviewBatchId ?? null,
+      reviewRole: execution.reviewRole ?? null,
+    })
     return this.requireExecution(execution.id)
+  }
+
+  /** 某审查批次内的全部执行（含 audit 与 arbiter）。 */
+  listExecutionsByReviewBatch(batchId: string): readonly Execution[] {
+    return (this.database.prepare(`
+      SELECT * FROM executions WHERE review_batch_id = ? ORDER BY started_at ASC
+    `).all(batchId) as ExecutionRow[]).map(toExecution)
   }
 
   updateExecutionSession(executionId: string, sessionId: string, status: ExecutionStatus): Execution {
@@ -630,6 +706,14 @@ export class SqliteKanbanRepository implements KanbanRepository {
       WHERE id = @executionId AND status IN ('pending', 'running')
     `).run({ executionId, ...patch, tokenEstimated: patch.tokenEstimated ? 1 : 0 })
     return this.requireExecution(executionId)
+  }
+
+  /** 卡片是否仍有未结束的执行（不受列表分页影响，替代 LIMIT 20 的检查）。 */
+  hasActiveExecution(cardId: string): boolean {
+    const row = this.database.prepare(`
+      SELECT 1 AS hit FROM executions WHERE card_id = ? AND status IN ('pending','running') LIMIT 1
+    `).get(cardId) as { hit: number } | undefined
+    return row !== undefined
   }
 
   listExecutions(cardId: string): readonly Execution[] {
@@ -818,13 +902,19 @@ export class SqliteKanbanRepository implements KanbanRepository {
       INSERT INTO triggers (
         id, card_id, transition_id, action, idempotency_key, action_fingerprint,
         adapter_type, permission_mode, review_scope_json, status,
-        attempt_count, lease_until, last_error, created_at, updated_at
+        attempt_count, lease_until, last_error, created_at, updated_at, review_adapters_json
       ) VALUES (
         @id, @cardId, @transitionId, @action, @idempotencyKey, @actionFingerprint,
         @adapterType, @permissionMode, @reviewScopeJson, @status,
-        @attemptCount, @leaseUntil, @lastError, @createdAt, @updatedAt
+        @attemptCount, @leaseUntil, @lastError, @createdAt, @updatedAt, @reviewAdaptersJson
       )
-    `).run({ ...trigger, reviewScopeJson: JSON.stringify(trigger.reviewScope) })
+    `).run({
+      ...trigger,
+      reviewScopeJson: JSON.stringify(trigger.reviewScope),
+      reviewAdaptersJson: trigger.reviewAdapters === undefined || trigger.reviewAdapters === null
+        ? null
+        : JSON.stringify(trigger.reviewAdapters),
+    })
     const created = this.getTriggerByIdempotencyKey(trigger.idempotencyKey)
     if (created === null) throw new Error('Inserted trigger could not be read')
     return created
@@ -1020,7 +1110,7 @@ export class SqliteKanbanRepository implements KanbanRepository {
       VALUES (@id, @projectId, @filePath, @type, @summary, @wordCount, @injected, @updatedAt)
       ON CONFLICT(project_id, file_path) DO UPDATE SET
         type = excluded.type, summary = excluded.summary,
-        word_count = excluded.word_count, updated_at = excluded.updated_at
+        word_count = excluded.word_count, injected = excluded.injected, updated_at = excluded.updated_at
     `).run({ ...entry, injected: entry.injected ? 1 : 0 })
     const row = this.database.prepare('SELECT * FROM knowledge_entries WHERE project_id = ? AND file_path = ?')
       .get(entry.projectId, entry.filePath) as KnowledgeEntryRow

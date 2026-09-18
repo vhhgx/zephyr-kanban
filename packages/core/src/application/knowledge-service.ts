@@ -185,10 +185,13 @@ export class KnowledgeService {
     const card = this.repository.getCard(cardId)
     if (card === null) throw new DomainError('not_found', 'Review card not found', { cardId })
     invariant(card.reviewKind === 'knowledge_change', 'validation', 'Card is not a knowledge review')
-    const targetMatch = /^Target: (OVERVIEW\.md|UI-SPEC\.md|CONVENTIONS\.md|DECISIONS\.md)$/m.exec(card.body)
+    const targetMatch = /^Target: (.+)$/m.exec(card.body)
     const contentMatch = /\nProposed addition:\n([\s\S]+)$/.exec(card.body)
     invariant(targetMatch !== null && contentMatch !== null, 'validation', 'Knowledge proposal is malformed')
-    const targetFile = targetMatch[1] as KnowledgeFile
+    const target = targetMatch[1]!.trim()
+    this.assertKnowledgeFile(target)
+    invariant(target !== 'INDEX.md', 'validation', 'Knowledge proposal target is invalid')
+    const targetFile = target
     const project = this.requireProject(card.projectId)
     const current = this.read(card.projectId, targetFile)
     const addition = `\n${contentMatch[1]!.trim()}\n`
@@ -333,6 +336,8 @@ export class KnowledgeService {
     invariant(request.content.trim().length > 0, 'validation', 'Memory content is required')
     invariant(Array.from(request.content).length <= 500, 'validation', 'Memory content must not exceed 500 characters')
     this.assertKnowledgeFile(request.targetFile)
+    // INDEX.md 由 reindex 自动维护，写入提案无法应用，直接在校验阶段拒绝。
+    invariant(request.targetFile !== 'INDEX.md', 'validation', 'INDEX.md is generated automatically and cannot receive memory writes')
   }
 
   private assertKnowledgeFile(file: string): asserts file is KnowledgeFile {

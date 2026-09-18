@@ -29,6 +29,9 @@ export interface Card {
   readonly memoFormat: 'text' | 'checklist' | null
   readonly dueAt: number | null
   readonly archivedAt: number | null
+  /** 卡片关联的 Git 分支与工作树（工作树隔离开发时写入，返工复用）。 */
+  readonly gitBranch: string | null
+  readonly worktreePath: string | null
   readonly createdAt: number
   readonly updatedAt: number
   readonly taskProgress?: { readonly total: number; readonly completed: number; readonly testing: number; readonly percent: number }
@@ -58,8 +61,6 @@ export interface UpdateCardInput {
   readonly priority?: CardPriority
   readonly tags?: readonly string[]
   readonly dueAt?: number | null
-  readonly memoAnalysis?: string | null
-  readonly memoFormat?: 'text' | 'checklist' | null
 }
 
 export interface ChecklistItem {

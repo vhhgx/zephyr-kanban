@@ -17,6 +17,7 @@ export interface ProjectRow {
   created_at: number
   updated_at: number
   revision: number
+  dev_branch: string | null
 }
 
 export interface ColumnRow {
@@ -52,6 +53,8 @@ export interface CardRow {
   memo_format: string | null
   due_at: number | null
   archived_at: number | null
+  git_branch: string | null
+  worktree_path: string | null
   created_at: number
   updated_at: number
 }
@@ -120,6 +123,8 @@ export interface TransitionRow {
 }
 
 export interface ExecutionRow {
+  review_batch_id: string | null
+  review_role: string | null
   id: string
   card_id: string
   trigger_id: string | null
@@ -145,6 +150,7 @@ export interface CommentRow {
 }
 
 export interface TriggerRow {
+  review_adapters_json: string | null
   id: string
   card_id: string
   transition_id: string | null
@@ -197,6 +203,7 @@ export function toProject(row: ProjectRow): Project {
     knowledgeDirectory: row.knowledge_directory,
     status: row.status,
     revision: row.revision,
+    devBranch: row.dev_branch ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -239,6 +246,8 @@ export function toCard(row: CardRow): Card {
     memoFormat: (row.memo_format as 'text' | 'checklist' | null) ?? null,
     dueAt: row.due_at,
     archivedAt: row.archived_at,
+    gitBranch: row.git_branch ?? null,
+    worktreePath: row.worktree_path ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -320,6 +329,8 @@ export function toExecution(row: ExecutionRow): Execution {
     triggerId: row.trigger_id,
     sessionId: row.session_id,
     adapterType: row.adapter_type,
+    reviewBatchId: row.review_batch_id ?? null,
+    reviewRole: (row.review_role as 'audit' | 'arbiter' | null) ?? null,
     status: row.status,
     promptSnapshot: row.prompt_snapshot,
     resultSummary: row.result_summary,
@@ -353,6 +364,9 @@ export function toTrigger(row: TriggerRow): WorkflowTrigger {
     adapterType: row.adapter_type,
     permissionMode: row.permission_mode,
     reviewScope: JSON.parse(row.review_scope_json) as ProjectReviewScope[],
+    reviewAdapters: row.review_adapters_json === null || row.review_adapters_json === ''
+      ? null
+      : JSON.parse(row.review_adapters_json) as { adapterTypes: string[]; arbiterAdapter: string | null },
     status: row.status,
     attemptCount: row.attempt_count,
     leaseUntil: row.lease_until,

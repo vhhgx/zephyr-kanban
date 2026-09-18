@@ -1,4 +1,5 @@
 import type { CardType } from './card.js'
+import type { GitSplitGranularity } from './git.js'
 
 export type AgentAdapterType = 'claude' | 'codex' | 'harness' | (string & {})
 
@@ -19,6 +20,15 @@ export interface AgentRunOptions {
   readonly permissionMode?: string
   readonly reviewScope?: readonly ProjectReviewScope[]
   readonly conversationOnly?: boolean
+  /** 'worktree' = 在新 Git 工作树中隔离执行；省略或 'none' = 项目目录直接执行。 */
+  readonly gitIsolation?: 'none' | 'worktree'
+  readonly gitBranch?: string
+  readonly gitBase?: string
+  /** 工作树拆分维度：任务卡 / 功能卡 / 文档卡共享一树；省略时读全局设置。 */
+  readonly gitGranularity?: GitSplitGranularity
+  /** 多模型交叉审查：2~3 个 adapter 并行只读审计，再由 arbiterAdapter 综合。 */
+  readonly adapterTypes?: readonly string[]
+  readonly arbiterAdapter?: string
 }
 
 export interface AgentContext {
@@ -50,6 +60,13 @@ export interface AgentAdapter {
   readonly type: AgentAdapterType
   readonly permissionModes?: readonly string[]
   readonly defaultPermissionMode?: string
+  /**
+   * 后台静默执行的档位预设：review 用于只读审查（应用层永不询问），
+   * write 用于开发执行。缺失时回退 defaultPermissionMode。
+   */
+  readonly silentModes?: { readonly review: string; readonly write: string }
+  /** 执行前准备（如向工作目录注入 CLI 权限白名单），失败时应抛出可读错误。 */
+  prepare?(cwd: string): void
   run(
     task: AgentTask,
     cwd: string,

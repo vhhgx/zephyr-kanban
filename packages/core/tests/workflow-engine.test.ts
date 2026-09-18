@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -24,6 +25,7 @@ class FakeAdapter implements AgentAdapter {
   runs = 0
   resumes = 0
   readonly prompts: string[] = []
+  readonly cwds: string[] = []
   failResume = false
   failRun = false
   exitCode = 0
@@ -31,9 +33,10 @@ class FakeAdapter implements AgentAdapter {
 
   constructor(readonly type: string = 'fake') {}
 
-  async run(task: AgentTask, _cwd: string, context: AgentContext, onEvent: AgentEventHandler): Promise<AgentSessionHandle> {
+  async run(task: AgentTask, cwd: string, context: AgentContext, onEvent: AgentEventHandler): Promise<AgentSessionHandle> {
     if (this.failRun) throw new Error('run failed')
     this.runs += 1
+    this.cwds.push(cwd)
     this.prompts.push(context.prompt)
     const sessionId = `session-${this.runs}`
     onEvent({ type: 'session', sessionId })
@@ -435,6 +438,268 @@ describe('WorkflowEngine', () => {
   it('validates the defaultAdapter setting value', () => {
     const { core } = fixture()
     expect(() => core.settings.update({ defaultAdapter: 'bad adapter!' })).toThrow('adapter')
+    core.close()
+  })
+
+  it('runs development inside a git worktree when isolation is requested and reuses it on rework', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-worktree-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    core.workflow.registerAdapter(adapter)
+    const project = core.projects.create({ name: 'Repo', path: directory })
+    core.knowledge.initialize(project.id)
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Add export' })
+
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-worktree', gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+
+    const updated = core.repository.getCard(card.id)
+    expect(updated?.gitBranch).toMatch(/^feat\/ZK-\d+/)
+    expect(updated?.worktreePath).toContain(join('.kanflow', 'worktrees'))
+    expect(adapter.cwds[0]).toBe(updated?.worktreePath)
+    expect(existsSync(join(updated!.worktreePath!, '.git'))).toBe(true)
+
+    // 返工/继续会话复用同一工作树，不新建
+    core.workflow.continue(card.id, 'continue-worktree')
+    await core.workflow.waitForIdle()
+    expect(adapter.runs).toBe(2)
+    expect(adapter.cwds[1]).toBe(updated?.worktreePath)
+    core.close()
+  })
+
+  it('runs in the project directory when no isolation is requested', async () => {
+    const { core, adapter, project } = fixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Plain task' })
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-plain' })
+    await core.workflow.waitForIdle()
+    expect(adapter.cwds[0]).toBe(project.path)
+    expect(core.repository.getCard(card.id)?.gitBranch).toBeNull()
+    core.close()
+  })
+
+  it('shares one worktree across tasks of the same feature when granularity is feature', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-granularity-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    core.workflow.registerAdapter(adapter)
+    const project = core.projects.create({ name: 'Repo', path: directory })
+    core.knowledge.initialize(project.id)
+    const feature = core.cards.create({ projectId: project.id, type: 'feature', title: 'Export suite' })
+    // 子任务跟随父卡不能独立移动，通过 continue 触发执行（等价于功能卡调度/返工路径）
+    const taskA = core.cards.create({ projectId: project.id, type: 'task', title: 'Task A', parentCardId: feature.id })
+    const taskB = core.cards.create({ projectId: project.id, type: 'task', title: 'Task B', parentCardId: feature.id })
+    core.settings.update({ gitSplitGranularity: 'feature' })
+
+    core.workflow.continue(taskA.id, 'continue-a', { gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+    core.workflow.continue(taskB.id, 'continue-b', { gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+
+    // 分支意图落在功能卡上，两个任务共享同一工作树
+    const featureCard = core.repository.getCard(feature.id)
+    expect(featureCard?.gitBranch).toMatch(/^feat\/ZK-\d+/)
+    expect(core.repository.getCard(taskA.id)?.gitBranch).toBeNull()
+    expect(core.repository.getCard(taskB.id)?.gitBranch).toBeNull()
+    expect(adapter.cwds[0]).toBe(featureCard?.worktreePath)
+    expect(adapter.cwds[1]).toBe(featureCard?.worktreePath)
+    core.close()
+  })
+
+  it('rebuilds the worktree when the directory was deleted externally but the branch survives', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-rebuild-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    core.workflow.registerAdapter(adapter)
+    const project = core.projects.create({ name: 'Repo', path: directory })
+    core.knowledge.initialize(project.id)
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Rebuildable' })
+
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-first', gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+    const worktreePath = core.repository.getCard(card.id)?.worktreePath
+    expect(worktreePath).not.toBeNull()
+
+    // 外部删除工作树目录（分支仍在）→ 继续执行时自动重建，不再永久卡死
+    execSync(`git worktree remove --force ${JSON.stringify(worktreePath!)}`, { cwd: directory, stdio: 'ignore' })
+    core.workflow.continue(card.id, 'continue-after-delete')
+    await core.workflow.waitForIdle()
+
+    expect(adapter.cwds[1]).toBe(worktreePath)
+    expect(existsSync(join(worktreePath!, '.git'))).toBe(true)
+    core.close()
+  })
+
+  it('runs a multi-model review batch and only creates defect cards from the arbiter result', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-review-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'auditA' })
+    const calls: string[] = []
+    const reviewReport = (overview: string, title: string, sources: string[]): string =>
+      `<<<PROJECT_REVIEW>>>${JSON.stringify({ overview, bugs: [{ title, body: '证据', acceptanceCriteria: '已验证', priority: 'high', sources }] })}<<<END_PROJECT_REVIEW>>>`
+
+    class ReviewAdapter implements AgentAdapter {
+      constructor(readonly type: string, private readonly summary: string) {}
+      async run(_task: AgentTask, _cwd: string, _context: AgentContext, onEvent: AgentEventHandler): Promise<AgentSessionHandle> {
+        calls.push(this.type)
+        onEvent({ type: 'session', sessionId: `${this.type}-session` })
+        return {
+          sessionId: `${this.type}-session`,
+          completed: Promise.resolve({ summary: this.summary, exitCode: 0, inputTokens: 5, outputTokens: 5, tokenEstimated: false }),
+        }
+      }
+      async resume(sessionId: string, task: AgentTask, cwd: string, context: AgentContext, onEvent: AgentEventHandler) {
+        return await this.run(task, cwd, context, onEvent)
+      }
+      async stop(): Promise<void> {}
+    }
+    core.workflow.registerAdapter(new ReviewAdapter('auditA', reviewReport('A 概览', 'A 独有缺陷', ['auditA'])))
+    core.workflow.registerAdapter(new ReviewAdapter('auditB', reviewReport('B 概览', 'B 独有缺陷', ['auditB'])))
+    core.workflow.registerAdapter(new ReviewAdapter('arbiter', reviewReport('仲裁概览', '综合缺陷', ['auditA', 'auditB'])))
+
+    const project = core.projects.create({ name: 'Review', path: directory })
+    core.knowledge.initialize(project.id)
+    const projectCard = core.repository.getBoard(project.id)!.cards.find(card => card.type === 'project')!
+
+    core.workflow.reviewProject(project.id, 'review-batch', { adapterTypes: ['auditA', 'auditB'], arbiterAdapter: 'arbiter' })
+    await core.workflow.waitForIdle()
+
+    // 只有仲裁结果裂变缺陷卡，审计模型的独立结论不直接落卡
+    const defects = core.repository.findCardsBySource(projectCard.id, 'bug')
+    expect(defects.map(card => card.title)).toEqual(['综合缺陷'])
+    expect(defects[0]?.tags).toEqual(expect.arrayContaining(['交叉审查', '共识×2']))
+    expect(calls).toEqual(['auditA', 'auditB', 'arbiter'])
+
+    const executions = core.workflow.executions(projectCard.id)
+    expect(executions.filter(execution => execution.reviewRole === 'audit')).toHaveLength(2)
+    expect(executions.filter(execution => execution.reviewRole === 'arbiter')).toHaveLength(1)
+    expect(new Set(executions.map(execution => execution.reviewBatchId)).size).toBe(1)
+    core.close()
+  })
+
+  it('falls back to the single successful audit when the other model fails', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-review-degraded-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'ok' })
+    const reviewReport = `<<<PROJECT_REVIEW>>>${JSON.stringify({ overview: '唯一概览', bugs: [{ title: '唯一缺陷', body: 'b', acceptanceCriteria: 'a', priority: 'low' }] })}<<<END_PROJECT_REVIEW>>>`
+
+    core.workflow.registerAdapter({
+      type: 'ok',
+      async run(_task, _cwd, _context, onEvent) {
+        onEvent({ type: 'session', sessionId: 'ok-session' })
+        return { sessionId: 'ok-session', completed: Promise.resolve({ summary: reviewReport, exitCode: 0, inputTokens: 1, outputTokens: 1, tokenEstimated: false }) }
+      },
+      async resume(_sessionId, task, cwd, context, onEvent) { return await this.run(task, cwd, context, onEvent) },
+      async stop() {},
+    })
+    core.workflow.registerAdapter({
+      type: 'broken',
+      async run() { throw new Error('CLI 未安装') },
+      async resume() { throw new Error('CLI 未安装') },
+      async stop() {},
+    })
+
+    const project = core.projects.create({ name: 'Degraded', path: directory })
+    core.knowledge.initialize(project.id)
+    const projectCard = core.repository.getBoard(project.id)!.cards.find(card => card.type === 'project')!
+
+    core.workflow.reviewProject(project.id, 'review-degraded', { adapterTypes: ['ok', 'broken'], arbiterAdapter: 'ok' })
+    await core.workflow.waitForIdle()
+
+    expect(core.repository.findCardsBySource(projectCard.id, 'bug').map(card => card.title)).toEqual(['唯一缺陷'])
+    core.close()
+  })
+
+  it('merges the worktree branch into the dev branch and removes the worktree after acceptance', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-retention-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    core.workflow.registerAdapter(adapter)
+    core.settings.update({ worktreeRetention: 'merge-and-delete' })
+    const project = core.projects.create({ name: 'Retention', path: directory })
+    core.knowledge.initialize(project.id)
+    const task = core.cards.create({ projectId: project.id, type: 'task', title: 'Mergeable work' })
+
+    await core.workflow.move(task.id, { toColumnKey: 'dev', requestId: 'dev-retention', gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+    const worktreePath = core.repository.getCard(task.id)!.worktreePath!
+    const branch = core.repository.getCard(task.id)!.gitBranch!
+    // 模拟 Agent 在工作树里产生提交
+    writeFileSync(join(worktreePath, 'feature.txt'), 'done\n')
+    execSync(`git -c user.email=test@example.com -c user.name=test add -A && git -c user.email=test@example.com -c user.name=test commit -m "feat: done"`, { cwd: worktreePath, stdio: 'ignore' })
+
+    const acceptance = core.repository.findCardsBySource(task.id, 'acceptance')[0]!
+    core.workflow.approve(acceptance.id, 'approve-retention')
+    await core.workflow.waitForIdle()
+
+    // 分支合入 main、工作树删除、卡片 Git 字段清空
+    expect(execSync('git log --oneline main', { cwd: directory, encoding: 'utf8' })).toContain('feat: done')
+    expect(existsSync(join(worktreePath, '.git'))).toBe(false)
+    const updated = core.repository.getCard(task.id)
+    expect(updated?.gitBranch).toBeNull()
+    expect(updated?.worktreePath).toBeNull()
+    expect(branch).toMatch(/^feat\/ZK-/)
+    core.close()
+  })
+
+  it('keeps the worktree when retention is keep or the merge would conflict', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-retention-keep-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    writeFileSync(join(directory, 'shared.txt'), 'base\n')
+    execSync('git add -A && git -c user.email=test@example.com -c user.name=test commit -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    core.workflow.registerAdapter(new FakeAdapter())
+    core.settings.update({ worktreeRetention: 'merge-and-delete' })
+    const project = core.projects.create({ name: 'Conflict', path: directory })
+    core.knowledge.initialize(project.id)
+    const task = core.cards.create({ projectId: project.id, type: 'task', title: 'Conflicting work' })
+
+    await core.workflow.move(task.id, { toColumnKey: 'dev', requestId: 'dev-conflict', gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+    const worktreePath = core.repository.getCard(task.id)!.worktreePath!
+    // 两侧改同一文件 → 合并必冲突
+    writeFileSync(join(worktreePath, 'shared.txt'), 'worktree change\n')
+    execSync('git -c user.email=test@example.com -c user.name=test commit -am "worktree"', { cwd: worktreePath, stdio: 'ignore' })
+    writeFileSync(join(directory, 'shared.txt'), 'main change\n')
+    execSync('git -c user.email=test@example.com -c user.name=test commit -am "main"', { cwd: directory, stdio: 'ignore' })
+
+    const acceptance = core.repository.findCardsBySource(task.id, 'acceptance')[0]!
+    core.workflow.approve(acceptance.id, 'approve-conflict')
+    await core.workflow.waitForIdle()
+
+    // 冲突时保留现场：工作树仍在、卡片仍记录分支，并留下系统评论
+    expect(existsSync(join(worktreePath, '.git'))).toBe(true)
+    expect(core.repository.getCard(task.id)?.gitBranch).not.toBeNull()
+    expect(core.repository.listComments(task.id).some(comment => comment.body.includes('合并冲突'))).toBe(true)
+    core.close()
+  })
+
+  it('rejects an invalid branch name before it reaches the card', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-badbranch-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    core.workflow.registerAdapter(adapter)
+    const project = core.projects.create({ name: 'Repo', path: directory })
+    core.knowledge.initialize(project.id)
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Bad branch' })
+
+    expect(() => core.workflow.continue(card.id, 'bad-branch', { gitIsolation: 'worktree', gitBranch: 'bad name!' })).toThrow('分支名不合法')
+    expect(core.repository.getCard(card.id)?.gitBranch).toBeNull()
     core.close()
   })
 

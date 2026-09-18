@@ -12,15 +12,18 @@ import {
 import type { Card, CardPriority } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
 import type { Execution, WorkflowTrigger } from '../domain/execution.js'
+import type { GitSplitGranularity } from '../domain/git.js'
+import type { Project } from '../domain/project.js'
 import type { MemoryWriteRequest } from '../domain/knowledge.js'
 import type { MoveCardRequest } from '../contracts/board.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { CardService, MoveCardResult } from './card-service.js'
 import type { CommentService } from './comment-service.js'
+import { GitService } from './git-service.js'
 import type { KnowledgeService } from './knowledge-service.js'
 import type { DocumentReviewService } from './document-review-service.js'
 import type { ServiceDependencies } from './project-service.js'
-import { DEFAULT_ADAPTER_KEY } from './settings-service.js'
+import { DEFAULT_ADAPTER_KEY, GIT_SPLIT_GRANULARITY_KEY, WORKTREE_RETENTION_KEY } from './settings-service.js'
 
 export type WorkflowAction = 'run_development' | 'create_acceptance' | 'split_tasks' | 'conversation' | 'draft_requirement' | 'review_project' | 'digest_memo'
 
@@ -38,6 +41,7 @@ export interface WorkflowEvent {
 export interface WorkflowDependencies extends ServiceDependencies {
   readonly defaultAdapter?: string
   readonly triggerLeaseMs?: number
+  readonly git?: GitService
 }
 
 interface ParsedTask {
@@ -76,6 +80,7 @@ export class WorkflowEngine {
   private readonly now: () => number
   private readonly defaultAdapter: string
   private readonly triggerLeaseMs: number
+  private readonly git: GitService
 
   constructor(
     private readonly repository: KanbanRepository,
@@ -89,6 +94,7 @@ export class WorkflowEngine {
     this.now = dependencies.now ?? Date.now
     this.defaultAdapter = dependencies.defaultAdapter ?? 'codex'
     this.triggerLeaseMs = dependencies.triggerLeaseMs ?? 30_000
+    this.git = dependencies.git ?? new GitService()
   }
 
   registerAdapter(adapter: AgentAdapter): () => void {
@@ -106,12 +112,14 @@ export class WorkflowEngine {
     readonly type: string
     readonly permissionModes: readonly string[]
     readonly defaultPermissionMode: string | null
+    readonly silentModes: { readonly review: string; readonly write: string } | null
   }[] {
     return [...this.adapters.values()]
       .map(adapter => ({
         type: adapter.type,
         permissionModes: adapter.permissionModes ?? ['default'],
         defaultPermissionMode: adapter.defaultPermissionMode ?? null,
+        silentModes: adapter.silentModes ?? null,
       }))
       .sort((left, right) => left.type.localeCompare(right.type))
   }
@@ -151,7 +159,9 @@ export class WorkflowEngine {
     const trigger = action === null ? null : this.ensureTrigger(result.card, result.transition.id, action, undefined, request)
     if (trigger !== null) this.dispatch(trigger)
     if (result.card.type === 'feature' && result.transition.toColumnKey === 'dev') {
-      this.scheduleFeatureTasks(result.card)
+      // 功能卡自身不产生触发动作；隔离意图先落到维度锚点卡，子任务调度时按链复用。
+      this.recordGitIntent(result.card, request)
+      this.scheduleFeatureTasks(result.card, request)
     }
     this.emit({ type: 'board', projectId: result.card.projectId, cardId, payload: result })
     return { ...result, trigger }
@@ -187,6 +197,8 @@ export class WorkflowEngine {
           })
         }
       }
+      // 验收通过后按留存策略处理工作树：干净才合并，冲突降级为人工提示，不阻塞验收。
+      this.applyWorktreeRetention(card.sourceCardId ?? cardId)
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
       return { ...result, trigger: null }
     }
@@ -399,7 +411,7 @@ export class WorkflowEngine {
     return null
   }
 
-  private scheduleFeatureTasks(feature: Card): void {
+  private scheduleFeatureTasks(feature: Card, options: AgentRunOptions = {}): void {
     const tasks = this.repository.listSubtasks(feature.id)
       .filter(task => task.type === 'task' && task.columnKey === 'ready')
     for (const task of tasks) {
@@ -408,7 +420,7 @@ export class WorkflowEngine {
         requestId: `feature:${feature.id}:task:${task.id}:dev`,
         triggeredBy: 'automatic',
       })
-      const trigger = this.ensureTrigger(transition.card, transition.transition.id, 'run_development')
+      const trigger = this.ensureTrigger(transition.card, transition.transition.id, 'run_development', undefined, options)
       this.dispatch(trigger)
       // Project-level queueing ensures only one Agent execution runs at a time.
     }
@@ -466,9 +478,13 @@ export class WorkflowEngine {
         ?? this.adapters.values().next().value as AgentAdapter | undefined
       : this.adapters.get(requestedAdapterType)
     const adapterType = action === 'create_acceptance' ? null : selectedAdapter?.type ?? requestedAdapterType
+    // 审查动作默认用静默审查档（应用层永不询问），其余动作用 adapter 默认档。
+    const fallbackPermissionMode = action === 'review_project'
+      ? selectedAdapter?.silentModes?.review ?? selectedAdapter?.defaultPermissionMode
+      : selectedAdapter?.defaultPermissionMode
     const permissionMode = action === 'create_acceptance'
       ? null
-      : options.permissionMode?.trim() || selectedAdapter?.defaultPermissionMode || null
+      : options.permissionMode?.trim() || fallbackPermissionMode || null
     const reviewScope = action === 'review_project' ? this.normalizeReviewScope(options.reviewScope) : []
     if (requestedAdapterType !== null && selectedAdapter === undefined) {
       throw new DomainError('validation', 'Agent adapter is not available', { adapterType: requestedAdapterType })
@@ -477,8 +493,15 @@ export class WorkflowEngine {
       && !selectedAdapter.permissionModes.includes(permissionMode)) {
       throw new DomainError('validation', 'Agent permission mode is not available', { adapterType, permissionMode })
     }
+    // 工作树隔离意图落到维度锚点卡上（任务/功能/文档），排队/返工/恢复执行都复用它。
+    // 分支名先校验再落库：非法名称不得进入卡片（审计加固：校验时机前置）。
+    const gitBranch = action === 'create_acceptance' ? null : this.recordGitIntent(card, options)
+    // 多模型审查配置同样随触发器持久化：排队/恢复执行后仍按批次编排。
+    const reviewAdapters = action === 'review_project' && options.adapterTypes !== undefined && options.adapterTypes.length >= 2
+      ? { adapterTypes: [...new Set(options.adapterTypes)], arbiterAdapter: options.arbiterAdapter ?? null }
+      : null
     const fingerprint = createHash('sha256')
-      .update(JSON.stringify({ cardId: card.id, action, adapterType, permissionMode, reviewScope }))
+      .update(JSON.stringify({ cardId: card.id, action, adapterType, permissionMode, reviewScope, reviewAdapters, gitIsolation: options.gitIsolation ?? null, gitGranularity: options.gitIsolation === 'worktree' ? this.granularityOf(options) : null, gitBranch }))
       .digest('hex')
     const existing = this.repository.getTriggerByIdempotencyKey(idempotencyKey)
     if (existing !== null) {
@@ -496,6 +519,7 @@ export class WorkflowEngine {
       adapterType,
       permissionMode,
       reviewScope,
+      reviewAdapters,
       status: 'pending',
       attemptCount: 0,
       leaseUntil: null,
@@ -509,23 +533,55 @@ export class WorkflowEngine {
     if (trigger.status === 'succeeded' || trigger.status === 'cancelled') return
     if (AGENT_EXECUTION_ACTIONS.has(trigger.action)) {
       const card = this.repository.getCard(trigger.cardId)
-      if (card !== null && this.projectHasActiveExecution(card.projectId)) return
+      if (card !== null && this.projectHasBlockingExecution(card.projectId, this.triggerClass(trigger))) return
     }
     const promise = this.executeTrigger(trigger)
     this.track(promise)
   }
 
-  private projectHasActiveExecution(projectId: string): boolean {
+  /**
+   * 并发门禁：只读审查与工作树隔离的执行可无限并行；非隔离写执行与另一条
+   * 非隔离写执行互斥（同目录并发写会互相破坏）。排队的触发器等空闲后由
+   * advanceQueue 重新派发。
+   */
+  private projectHasBlockingExecution(projectId: string, incoming: 'write' | 'parallel'): boolean {
+    if (incoming === 'parallel') return false
     return this.repository.listProjectExecutions(projectId)
-      .some(execution => execution.status === 'pending' || execution.status === 'running')
+      .filter(execution => execution.status === 'pending' || execution.status === 'running')
+      .some(execution => this.executionClass(execution) === 'write')
+  }
+
+  /** 已有执行的并发类别：审查动作与已关联工作树的执行视为可并行。 */
+  private executionClass(execution: Execution): 'write' | 'parallel' {
+    const trigger = execution.triggerId === null ? null : this.repository.getTrigger(execution.triggerId)
+    if (trigger !== null && !AGENT_EXECUTION_ACTIONS.has(trigger.action)) return 'parallel'
+    if (trigger?.action === 'review_project') return 'parallel'
+    const card = this.repository.getCard(execution.cardId)
+    if (card === null) return 'write'
+    return this.gitOwnerOf(card).gitBranch !== null ? 'parallel' : 'write'
+  }
+
+  /** 新触发的并发类别：审查只读可并行；开发/对话在有关联工作树时可并行。 */
+  private triggerClass(trigger: WorkflowTrigger): 'write' | 'parallel' {
+    if (!AGENT_EXECUTION_ACTIONS.has(trigger.action)) return 'parallel'
+    if (trigger.action === 'review_project') return 'parallel'
+    const card = this.repository.getCard(trigger.cardId)
+    if (card === null) return 'write'
+    return this.gitOwnerOf(card).gitBranch !== null ? 'parallel' : 'write'
   }
 
   private advanceQueue(cardId: string): void {
     const card = this.repository.getCard(cardId)
-    if (card === null || this.projectHasActiveExecution(card.projectId)) return
-    const next = this.repository.listPendingTriggersForProject(card.projectId)[0]
-      ?? this.repository.listRecoverableDevelopmentTriggersForProject(card.projectId)[0]
-    if (next !== undefined) this.track(this.executeTrigger(next))
+    if (card === null) return
+    // 派发所有当前不被门禁阻塞的排队触发器（隔离/只读任务可同时起跑）。
+    const candidates = [
+      ...this.repository.listPendingTriggersForProject(card.projectId),
+      ...this.repository.listRecoverableDevelopmentTriggersForProject(card.projectId),
+    ]
+    for (const next of candidates) {
+      if (this.projectHasBlockingExecution(card.projectId, this.triggerClass(next))) continue
+      this.track(this.executeTrigger(next))
+    }
   }
 
   private track(promise: Promise<void>): void {
@@ -667,27 +723,106 @@ export class WorkflowEngine {
     const card = this.requireCard(cardId)
     invariant(card.type === 'project', 'validation', 'Project review requires a project card')
     const reviewScope = this.normalizeReviewScope(options.reviewScope)
+    const instruction = this.reviewInstruction(reviewScope)
+    // 多模型交叉审查：≥2 个可用 adapter 时走批次编排（并行审计 + 仲裁综合）。
+    const auditAdapters = (options.adapterTypes ?? []).filter(type => this.adapters.has(type))
+    if (auditAdapters.length >= 2 && recoveryExecution === undefined) {
+      await this.runReviewBatch(card, instruction, reviewScope, auditAdapters, options, triggerId)
+      return
+    }
+    const result = await this.launchOrReplay(card, instruction, options, triggerId, recoveryExecution)
+    if (result.exitCode !== 0) throw new Error(`Project review failed: ${result.summary}`)
+    this.applyReviewOutput(card, result.summary, [])
+  }
+
+  private reviewInstruction(reviewScope: readonly ProjectReviewScope[]): string {
     const scopeInstructions: Readonly<Record<ProjectReviewScope, string>> = {
       architecture: 'Describe the project purpose, runtime shape, architecture and important module boundaries.',
       bugs: 'Find concrete bugs and risks supported by repository evidence.',
       dependencies: 'Review dependency health, configuration exposure and security-sensitive integration points.',
       tests: 'Review automated tests, build checks and delivery readiness.',
     }
-    const instruction = [
+    return [
       'Review this software project using repository evidence only.',
       `Review scope: ${reviewScope.join(', ')}.`,
       ...reviewScope.map(scope => scopeInstructions[scope]),
       'Return JSON wrapped exactly by these markers:',
       '<<<PROJECT_REVIEW>>>',
-      '{"overview":"...","bugs":[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none"}]}',
+      '{"overview":"...","bugs":[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none","sources":["codex","kimi"]}]}',
       '<<<END_PROJECT_REVIEW>>>',
       'Set each bug priority from its severity: 高风险/P0 → high, 中风险/P1 → medium, 低风险/P2 → low; omit when unclear.',
     ].join('\n')
-    const result = await this.launchOrReplay(card, instruction, options, triggerId, recoveryExecution)
-    if (result.exitCode !== 0) throw new Error(`Project review failed: ${result.summary}`)
-    const match = PROJECT_REVIEW_PATTERN.exec(result.summary)
-    let overview = result.summary
-    let bugs: ParsedTask[] = []
+  }
+
+  /**
+   * 批次编排：N 个 adapter 并行只读审计（各自一条 audit 执行记录），全部落定后
+   * 由仲裁 adapter 综合三份报告输出唯一结论——只有仲裁结果更新项目卡并裂变缺陷卡。
+   */
+  private async runReviewBatch(
+    card: Card,
+    instruction: string,
+    reviewScope: readonly ProjectReviewScope[],
+    auditAdapters: readonly string[],
+    options: AgentRunOptions,
+    triggerId: string | null,
+  ): Promise<void> {
+    const batchId = this.id()
+    const audits = await Promise.all(auditAdapters.map(async type => {
+      try {
+        const result = await this.launch(
+          card,
+          instruction,
+          { ...options, adapterType: type },
+          triggerId,
+          undefined,
+          { batchId, role: 'audit', concurrent: true },
+        )
+        return { type, summary: result.summary, exitCode: result.exitCode }
+      } catch (error) {
+        return { type, summary: error instanceof Error ? error.message : String(error), exitCode: 1 }
+      }
+    }))
+    const succeeded = audits.filter(item => item.exitCode === 0)
+    // 全部失败或仅一份成功时没有仲裁价值，直接用唯一一份（或报错），避免浪费一次调用。
+    if (succeeded.length === 0) throw new Error(`Project review failed: ${audits.map(item => `${item.type}: ${item.summary}`).join(' | ')}`)
+    if (succeeded.length === 1) {
+      this.applyReviewOutput(card, succeeded[0]!.summary, [])
+      return
+    }
+    const arbiterType = options.arbiterAdapter !== undefined && this.adapters.has(options.arbiterAdapter)
+      ? options.arbiterAdapter
+      : succeeded[0]!.type
+    const reports = succeeded.map(item => `## ${item.type} 的审计结论\n${Array.from(item.summary).slice(0, 4000).join('')}`).join('\n\n')
+    const missing = audits.filter(item => item.exitCode !== 0).map(item => item.type)
+    const arbiterInstruction = [
+      instruction,
+      '',
+      '以下是多个模型针对同一项目的独立审计结论。请做交叉验证与综合：',
+      '1. 多个模型共同发现的问题合并为一条，并在 sources 中列出全部发现的模型名；',
+      '2. 只被单个模型发现的问题保留，但必须能在仓库中找到证据，sources 只写该模型名；',
+      '3. 互相矛盾或无法验证的说法不要写入结论；',
+      '4. 仍然只输出同一个 JSON 结构（overview + bugs，每条 bug 必须带 sources 字段）。',
+      ...(missing.length > 0 ? [`注意：${missing.join('、')} 本次审计失败或缺席，结论基于其余模型。`] : []),
+      '',
+      reports,
+    ].join('\n')
+    const arbiter = await this.launch(
+      card,
+      arbiterInstruction,
+      { ...options, adapterType: arbiterType },
+      triggerId,
+      undefined,
+      { batchId, role: 'arbiter', concurrent: true },
+    )
+    if (arbiter.exitCode !== 0) throw new Error(`Project review arbiter failed: ${arbiter.summary}`)
+    this.applyReviewOutput(card, arbiter.summary, Array.from(new Set(succeeded.map(item => item.type))))
+  }
+
+  /** 解析审查输出：更新项目卡概览并裂变缺陷卡（带发现来源标签）。 */
+  private applyReviewOutput(card: Card, summary: string, crossCheckedBy: readonly string[]): void {
+    const match = PROJECT_REVIEW_PATTERN.exec(summary)
+    let overview = summary
+    let bugs: (ParsedTask & { sources?: unknown })[] = []
     if (match !== null) {
       const parsed = JSON.parse(match[1]!) as { overview?: unknown; bugs?: unknown }
       invariant(typeof parsed.overview === 'string' && parsed.overview.trim().length > 0, 'validation', 'Project overview is invalid')
@@ -695,8 +830,10 @@ export class WorkflowEngine {
       overview = parsed.overview
       bugs = parsed.bugs.flatMap(item => {
         if (typeof item !== 'object' || item === null) return []
-        const value = item as Partial<ParsedTask>
-        return typeof value.title === 'string' && value.title.trim() !== '' ? [value as ParsedTask] : []
+        const value = item as Partial<ParsedTask> & { sources?: unknown }
+        return typeof value.title === 'string' && value.title.trim() !== ''
+          ? [{ ...value, title: value.title } as ParsedTask & { sources?: unknown }]
+          : []
       })
     }
     this.cards.update(card.id, { body: overview }, 'agent')
@@ -706,6 +843,10 @@ export class WorkflowEngine {
         && existing.body === (bug.body ?? '')
         && existing.acceptanceCriteria === (bug.acceptanceCriteria ?? ''))) continue
       const bugPriority = normalizeAgentPriority(bug.priority)
+      const sources = Array.isArray(bug.sources)
+        ? bug.sources.filter((item): item is string => typeof item === 'string')
+        : crossCheckedBy
+      const confidence = sources.length >= 2 ? `共识×${sources.length}` : sources[0]
       this.cards.create({
         projectId: card.projectId,
         type: 'bug',
@@ -715,6 +856,7 @@ export class WorkflowEngine {
         ...(bugPriority === undefined ? {} : { priority: bugPriority }),
         columnKey: 'ready',
         sourceCardId: card.id,
+        ...(confidence === undefined ? {} : { tags: ['交叉审查', confidence] }),
       }, 'agent')
     }
     this.knowledge.memoryWrite(card.projectId, {
@@ -814,12 +956,118 @@ export class WorkflowEngine {
     return await this.launch(card, instruction, options, triggerId, recoveryExecution)
   }
 
+  /**
+   * 维度锚点解析（写意图时）：task=自身；feature=父功能卡（parentCardId）；
+   * document=父功能卡的 sourceCardId 文档卡，功能卡自身则取其 sourceCardId。
+   * 链断裂逐级回退，最坏落到卡片自身。
+   */
+  private gitAnchorFor(card: Card, granularity: GitSplitGranularity): Card {
+    if (granularity === 'task') return card
+    const parent = card.parentCardId === null ? null : this.repository.getCard(card.parentCardId)
+    if (granularity === 'feature') return parent ?? card
+    const viaParent = parent?.sourceCardId != null ? this.repository.getCard(parent.sourceCardId) : null
+    if (viaParent !== null) return viaParent
+    const viaSelf = card.sourceCardId === null ? null : this.repository.getCard(card.sourceCardId)
+    return viaSelf ?? parent ?? card
+  }
+
+  private granularityOf(options: AgentRunOptions): GitSplitGranularity {
+    if (options.gitGranularity !== undefined) return options.gitGranularity
+    const configured = this.repository.getSetting(GIT_SPLIT_GRANULARITY_KEY)
+    return configured === 'feature' || configured === 'document' ? configured : 'task'
+  }
+
+  /**
+   * Git 归属卡解析（执行时）：沿 parent/source 链向上找最近一张已有分支意图的卡。
+   * 意图写到哪张卡由触发时的维度决定；执行时只看链上事实，与设置变更解耦。
+   */
+  private gitOwnerOf(card: Card): Card {
+    let current: Card | null = card
+    const seen = new Set<string>()
+    while (current !== null && !seen.has(current.id)) {
+      if (current.gitBranch !== null || current.worktreePath !== null) return current
+      seen.add(current.id)
+      const nextId: string | null = current.parentCardId ?? current.sourceCardId
+      current = nextId === null ? null : this.repository.getCard(nextId)
+    }
+    return card
+  }
+
+  /**
+   * 工作树隔离意图落库：按维度解析锚点卡，分支名先校验再写入；锚点卡已有分支时复用。
+   * 返回最终生效的分支名（未选择隔离时为 null）。
+   */
+  private recordGitIntent(card: Card, options: AgentRunOptions): string | null {
+    if (options.gitIsolation !== 'worktree') return null
+    const anchor = this.gitAnchorFor(card, this.granularityOf(options))
+    const branch = anchor.gitBranch ?? (options.gitBranch?.trim() || this.git.suggestBranch(anchor))
+    this.git.assertValidBranch(branch)
+    if (anchor.gitBranch === null) this.repository.setCardGitBranch(anchor.id, branch, this.now())
+    return branch
+  }
+
+  /**
+   * 工作树留存策略：设置为 merge-and-delete 时，验收通过后在合并干跑干净的前提下
+   * 合入项目开发主分支、删除工作树并清空卡片 Git 字段；任何冲突都保留现场并留言提示。
+   */
+  private applyWorktreeRetention(cardId: string): void {
+    if (this.repository.getSetting(WORKTREE_RETENTION_KEY) !== 'merge-and-delete') return
+    const card = this.repository.getCard(cardId)
+    if (card === null) return
+    const owner = this.gitOwnerOf(card)
+    if (owner.gitBranch === null) return
+    const project = this.repository.getProject(card.projectId)
+    if (project === null || !this.git.isRepo(project.path)) return
+    const target = project.devBranch ?? this.git.defaultBase(project.path)
+    if (target === null || target === owner.gitBranch) return
+    try {
+      if (this.git.mergeWouldConflict(project.path, owner.gitBranch, target)) {
+        this.comments.add(owner.id, `工作树分支 ${owner.gitBranch} 与 ${target} 存在合并冲突，已保留工作树，请人工处理后合并。`, 'system')
+        return
+      }
+      this.git.mergeBranch(project.path, owner.gitBranch, target)
+      if (owner.worktreePath !== null && this.git.worktreeExists(owner.worktreePath)) {
+        this.git.removeWorktree(project.path, owner.worktreePath)
+      }
+      this.repository.clearCardGit(owner.id, this.now())
+      this.comments.add(owner.id, `已按留存策略把 ${owner.gitBranch} 合并到 ${target} 并删除工作树。`, 'system')
+    } catch (error) {
+      this.comments.add(owner.id, `自动合并未执行：${error instanceof Error ? error.message : String(error)}。工作树与分支均已保留。`, 'system')
+    }
+  }
+
+  /**
+   * 执行目录解析：归属卡已有可用工作树 → 工作树；路径失效但分支还在 → 重建；
+   * 路径失效且分支也没了 → 清除意图按非隔离执行；只有分支意图（首次执行）→
+   * 直接创建（分支不存在时由 createWorktree 新建）；无意图 → 项目目录。
+   */
+  private resolveExecutionCwd(card: Card, project: Project, options: AgentRunOptions): string {
+    const owner = this.gitOwnerOf(card)
+    if (owner.gitBranch === null) return project.path
+    if (!this.git.isRepo(project.path)) {
+      throw new DomainError('validation', '项目目录不是 Git 仓库，无法创建工作树', { path: project.path })
+    }
+    if (owner.worktreePath !== null) {
+      if (this.git.worktreeExists(owner.worktreePath)) return owner.worktreePath
+      if (!this.git.branchExists(project.path, owner.gitBranch)) {
+        this.repository.clearCardGit(owner.id, this.now())
+        return project.path
+      }
+    }
+    // 基线优先级：调用方显式 gitBase > 项目开发主分支 > 自动探测。
+    const base = options.gitBase ?? project.devBranch ?? undefined
+    const worktreePath = this.git.createWorktree(project.path, owner.gitBranch, base)
+    this.repository.setCardWorktreePath(owner.id, worktreePath, this.now())
+    return worktreePath
+  }
+
   private async launch(
     card: Card,
     instruction: string,
     options: AgentRunOptions = {},
     triggerId: string | null = null,
     recoveryExecution?: Execution,
+    review?: { batchId: string; role: 'audit' | 'arbiter'; concurrent: boolean },
   ): Promise<AgentResult> {
     const adapter = recoveryExecution === undefined
       ? (options.adapterType === undefined ? this.adapters.get(this.resolveDefaultAdapterType()) : this.adapters.get(options.adapterType))
@@ -828,7 +1076,9 @@ export class WorkflowEngine {
     if (adapter === undefined) throw new DomainError('unavailable', 'No Agent adapter is configured')
     const project = this.repository.getProject(card.projectId)
     if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: card.projectId })
-    if (recoveryExecution === undefined) {
+    const cwd = this.resolveExecutionCwd(card, project, options)
+    // 批次内的并行审计共用一张卡片，跳过"卡片已有活跃执行"的门禁。
+    if (recoveryExecution === undefined && review?.concurrent !== true) {
       const active = this.repository.listExecutions(card.id)
         .find(item => item.status === 'pending' || item.status === 'running')
       if (active !== undefined) {
@@ -871,8 +1121,10 @@ export class WorkflowEngine {
       tokenEstimated: true,
       startedAt: this.now(),
       endedAt: null,
+      ...(review === undefined ? {} : { reviewBatchId: review.batchId, reviewRole: review.role }),
     })
-    if (recoveryExecution === undefined) this.repository.trimExecutions(card.id, 20)
+    // 批次审计共用卡片：只裁剪窗口，不把同一批次的其它执行记录挤掉。
+    if (recoveryExecution === undefined && review === undefined) this.repository.trimExecutions(card.id, 20)
     const onEvent = (event: AgentEvent): void => {
       if (event.type === 'session') {
         this.repository.updateExecutionSession(execution.id, event.sessionId, 'running')
@@ -884,8 +1136,8 @@ export class WorkflowEngine {
     try {
       const resumeSessionId = recoveryExecution?.sessionId ?? (canResumeCardSession ? card.sessionId : null)
       handle = resumeSessionId === null
-        ? await adapter.run(task, project.path, context, onEvent)
-        : await this.resumeOrRun(adapter, resumeSessionId, task, project.path, context, onEvent)
+        ? await adapter.run(task, cwd, context, onEvent)
+        : await this.resumeOrRun(adapter, resumeSessionId, task, cwd, context, onEvent)
       this.repository.updateExecutionSession(execution.id, handle.sessionId, 'running')
       this.repository.updateCardExecution(card.id, handle.sessionId, context.frozenContext, this.now(), adapter.type)
       this.emit({ type: 'execution', projectId: card.projectId, cardId: card.id, payload: this.repository.listExecutions(card.id)[0] })
@@ -1021,6 +1273,12 @@ export class WorkflowEngine {
       ...(trigger.adapterType === null ? {} : { adapterType: trigger.adapterType }),
       ...(trigger.permissionMode === null ? {} : { permissionMode: trigger.permissionMode }),
       ...(trigger.reviewScope.length === 0 ? {} : { reviewScope: trigger.reviewScope }),
+      ...(trigger.reviewAdapters === null
+        ? {}
+        : {
+            adapterTypes: trigger.reviewAdapters.adapterTypes,
+            ...(trigger.reviewAdapters.arbiterAdapter === null ? {} : { arbiterAdapter: trigger.reviewAdapters.arbiterAdapter }),
+          }),
     }
   }
 

@@ -16,6 +16,10 @@ import { FEATURE_CARD_MIGRATION } from './migrations/012-feature-card.js'
 import { CARD_NUMBER_MIGRATION } from './migrations/013-card-number.js'
 import { MEMO_FIELDS_MIGRATION, CARDS_TYPE_CHECK_REBUILD_MIGRATION } from './migrations/014-memo.js'
 import { KNOWLEDGE_INJECTED_MIGRATION } from './migrations/015-knowledge-injected.js'
+import { CARD_GIT_MIGRATION } from './migrations/016-card-git.js'
+import { REVIEW_BATCH_MIGRATION } from './migrations/018-review-batch.js'
+import { REVIEW_TRIGGER_ADAPTERS_MIGRATION } from './migrations/019-review-trigger-adapters.js'
+import { PROJECT_DEV_BRANCH_MIGRATION } from './migrations/020-project-dev-branch.js'
 
 interface Migration {
   readonly version: number
@@ -99,7 +103,41 @@ export function migrateDatabase(database: KanbanDatabase): void {
       database.pragma('foreign_keys = ON')
     }
   }
+  // 卡片 Git 隔离列：增量迁移，按列存在性幂等（须在表重建之后检查）。
+  const cardColumnsAfterRebuild = database.pragma('table_info(cards)') as readonly { name: string }[]
+  if (!cardColumnsAfterRebuild.some(column => column.name === 'git_branch')) {
+    database.exec(CARD_GIT_MIGRATION)
+  }
+  // 多模型审查批次列：同样按列存在性幂等补齐。
+  const executionColumns = database.pragma('table_info(executions)') as readonly { name: string }[]
+  if (!executionColumns.some(column => column.name === 'review_batch_id')) {
+    database.exec(REVIEW_BATCH_MIGRATION)
+  }
+  const triggerColumns = database.pragma('table_info(triggers)') as readonly { name: string }[]
+  if (!triggerColumns.some(column => column.name === 'review_adapters_json')) {
+    database.exec(REVIEW_TRIGGER_ADAPTERS_MIGRATION)
+  }
+  const projectColumns = database.pragma('table_info(projects)') as readonly { name: string }[]
+  if (!projectColumns.some(column => column.name === 'dev_branch')) {
+    database.exec(PROJECT_DEV_BRANCH_MIGRATION)
+  }
+  // 增量迁移按列存在性执行，版本号未进 MIGRATIONS 数组；这里补记 schema_migrations，
+  // 让表里能还原完整迁移历史（审计 AUD-08）。
+  const record = database.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+  for (const [version, name] of ADDITIVE_MIGRATIONS) record.run(version, name, Date.now())
 }
+
+/** 增量（列存在性）迁移的版本登记：仅用于补全历史，不参与执行。 */
+const ADDITIVE_MIGRATIONS: readonly (readonly [number, string])[] = [
+  [12, 'feature-card'],
+  [13, 'card-number'],
+  [14, 'memo'],
+  [15, 'knowledge-injected'],
+  [16, 'card-git'],
+  [18, 'review-batch'],
+  [19, 'review-trigger-adapters'],
+  [20, 'project-dev-branch'],
+]
 
 export function openDatabase(filename: string): KanbanDatabase {
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true })

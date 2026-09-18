@@ -37,7 +37,8 @@ describe('SQLite storage', () => {
       'transitions',
       'triggers',
     ]))
-    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 11 })
+    // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史（含 016 卡片 Git、018 审查批次等）。
+    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 20 })
     core.close()
   })
 
@@ -245,17 +246,19 @@ describe('SQLite storage', () => {
 
   it('persists global settings with validation', () => {
     const core = createKanbanCore(':memory:')
-    expect(core.settings.get()).toEqual({ documentMode: 'project', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null })
+    expect(core.settings.get()).toEqual({ documentMode: 'project', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep' })
 
-    core.settings.update({ defaultDocumentRoot: '/workspace/docs-shared', documentMode: 'central', codexSandbox: 'danger-full-access', defaultAdapter: 'kimi' })
-    expect(core.settings.get()).toEqual({ documentMode: 'central', defaultDocumentRoot: '/workspace/docs-shared', codexSandbox: 'danger-full-access', defaultAdapter: 'kimi' })
+    core.settings.update({ defaultDocumentRoot: '/workspace/docs-shared', documentMode: 'central', codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete' })
+    expect(core.settings.get()).toEqual({ documentMode: 'central', defaultDocumentRoot: '/workspace/docs-shared', codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete' })
 
     core.settings.update({ defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null })
-    expect(core.settings.get()).toEqual({ documentMode: 'central', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null })
+    expect(core.settings.get()).toEqual({ documentMode: 'central', defaultDocumentRoot: null, codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete' })
 
     expect(() => core.settings.update({ defaultDocumentRoot: 'relative/path' })).toThrow('文档库路径必须是绝对路径')
     expect(() => core.settings.update({ documentMode: 'unknown' as never })).toThrow('文档管理模式必须是 central 或 project')
     expect(() => core.settings.update({ codexSandbox: 'bogus' as never })).toThrow('Codex 沙箱模式必须是')
+    expect(() => core.settings.update({ gitSplitGranularity: 'bogus' as never })).toThrow('工作树拆分维度必须是')
+    expect(() => core.settings.update({ worktreeRetention: 'bogus' as never })).toThrow('工作树留存策略必须是')
     core.close()
   })
 })

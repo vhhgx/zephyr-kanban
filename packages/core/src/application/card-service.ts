@@ -63,7 +63,7 @@ export class CardService {
         body: input.body ?? '',
         acceptanceCriteria: input.acceptanceCriteria ?? '',
         columnKey,
-        position: this.repository.nextCardPosition(input.projectId, columnKey),
+        position: this.repository.nextCardPosition(columnKey),
         sessionId: input.sessionId ?? null,
         sessionAdapterType: input.sessionAdapterType ?? null,
         contextSnapshot: null,
@@ -258,7 +258,7 @@ export class CardService {
       const moved = this.repository.updateCardColumn(
         card.id,
         request.toColumnKey,
-        this.repository.nextCardPosition(card.projectId, request.toColumnKey),
+        this.repository.nextCardPosition(request.toColumnKey),
         now,
       )
       const transition = this.repository.insertTransition({
@@ -301,9 +301,8 @@ export class CardService {
       const card = this.requireCard(cardId)
       invariant(card.type !== 'project', 'validation', 'Project cards are archived through project status')
       if (card.archivedAt !== null) return card
-      const active = this.repository.listExecutions(card.id)
-        .find(execution => execution.status === 'pending' || execution.status === 'running')
-      invariant(active === undefined, 'conflict', 'Stop the active Agent execution before archiving the card')
+      // 用专用查询判断活跃执行：listExecutions 有 20 条上限，会漏检更早的执行。
+      invariant(!this.repository.hasActiveExecution(card.id), 'conflict', 'Stop the active Agent execution before archiving the card')
       const now = this.now()
       const archived = this.repository.updateCardArchived(card.id, now, now)
       this.repository.touchProject(card.projectId, now)
@@ -326,8 +325,13 @@ export class CardService {
   }
 
   private placeCard(card: Card, beforeCardId: string | undefined, now: number): Card {
+    // 位置坐标是「列内全局」的：全局看板允许跨项目卡片在同一列内排序，
+    // 与 nextCardPosition 统一到同一坐标空间（审计 AUD-09）。
     const siblings = this.repository.listGlobalCards()
-      .filter(item => item.type !== 'project' && item.parentCardId === null && item.columnKey === card.columnKey && item.id !== card.id)
+      .filter(item => item.type !== 'project'
+        && item.parentCardId === null
+        && item.columnKey === card.columnKey
+        && item.id !== card.id)
     const insertAt = beforeCardId === undefined ? siblings.length : siblings.findIndex(item => item.id === beforeCardId)
     invariant(insertAt >= 0, 'validation', 'Card placement anchor is not in the target column', { beforeCardId })
     const ordered = [...siblings]

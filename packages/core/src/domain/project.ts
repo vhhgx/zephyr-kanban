@@ -10,6 +10,8 @@ export interface Project {
   readonly knowledgeDirectory: string
   readonly status: ProjectStatus
   readonly revision: number
+  /** 开发主分支：工作树基线 / 验收后合并目标；null = 自动探测。 */
+  readonly devBranch: string | null
   readonly createdAt: number
   readonly updatedAt: number
 }
