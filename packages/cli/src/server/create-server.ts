@@ -18,6 +18,7 @@ import { registerDocumentRoutes } from './routes/documents.js'
 import { registerFilesystemRoutes } from './routes/filesystem.js'
 import { registerAdapterRoutes } from './routes/adapters.js'
 import { registerSettingsRoutes } from './routes/settings.js'
+import { registerWorktreeRoutes } from './routes/worktrees.js'
 import { registerRequirementSessionRoutes } from './routes/requirement-sessions.js'
 
 export interface CreateServerOptions {
@@ -77,6 +78,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   registerDocumentRoutes(server, core)
   registerFilesystemRoutes(server)
   registerSettingsRoutes(server, core)
+  registerWorktreeRoutes(server, core)
   registerRequirementSessionRoutes(server, core)
   registerAdapterRoutes(server, core, {
     ...(options.adapterLeaseMs === undefined ? {} : { leaseMs: options.adapterLeaseMs }),

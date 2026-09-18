@@ -4679,3 +4679,25 @@ a:focus-visible {
 .git-guide-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 10px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; color: #33523f; font-size: 11px; line-height: 1.6; }
 .git-guide-note svg { flex: none; margin-top: 2px; color: #35785a; }
 .git-guide-dismiss { margin-left: 6px; padding: 0; border: 0; background: none; color: var(--accent-dark); font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: underline; }
+
+/* 工作树管理面板。 */
+.dialog-content.worktree-manager-dialog { width: min(720px, calc(100vw - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
+.dialog-content.worktree-manager-dialog .dialog-header { gap: 8px; }
+.dialog-content.worktree-manager-dialog .dialog-header > div:first-child { flex: 1; }
+.worktree-group { display: grid; gap: 8px; }
+.worktree-manage-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.worktree-manage-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 6px 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.worktree-manage-main { display: grid; gap: 3px; min-width: 0; }
+.worktree-manage-main strong { display: flex; align-items: center; gap: 6px; color: var(--ink); font-size: 12px; }
+.worktree-manage-main strong svg { color: #35785a; }
+.worktree-manage-main small { color: var(--ink-muted); font-size: 11px; }
+.worktree-manage-main code { overflow: hidden; color: var(--ink-muted); font: 10px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.worktree-missing { color: var(--danger) !important; }
+.worktree-manage-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; grid-column: 1; }
+.worktree-tag { padding: 2px 8px; border-radius: 999px; background: #eef1ec; color: var(--ink-muted); font-size: 10px; font-weight: 650; }
+.worktree-tag.is-ok { background: #e6f3ea; color: var(--accent-dark); }
+.worktree-tag.is-warn { background: #faf0e2; color: #8a6a2f; }
+.worktree-manage-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; grid-row: 1 / span 2; grid-column: 2; }
+.worktree-manage-actions .button { min-height: 30px; padding: 0 10px; font-size: 11px; }
+.worktree-danger { color: var(--danger) !important; }
+.worktree-danger:disabled { opacity: 0.5; }

@@ -6,6 +6,7 @@ import {
   ArchiveRestore,
   Bell,
   FolderPlus,
+  GitBranch,
   Bot,
   BookOpenText,
   Command,
@@ -30,6 +31,7 @@ import DocumentReviewPanel from '../components/DocumentReviewPanel.vue'
 import ExecutionLaunchDialog from '../components/ExecutionLaunchDialog.vue'
 import WorktreePickerDialog from '../components/WorktreePickerDialog.vue'
 import ProjectGitDialog from '../components/ProjectGitDialog.vue'
+import WorktreeManagerDialog from '../components/WorktreeManagerDialog.vue'
 import ProjectReviewDialog from '../components/ProjectReviewDialog.vue'
 import ArchivedCardsPanel from '../components/ArchivedCardsPanel.vue'
 import SettingsDialog from '../components/SettingsDialog.vue'
@@ -302,6 +304,14 @@ function projectSetActive(projectId: string): void {
   void selectProject(projectId).then(() => showToast(`操作项目:${store.projects.find(item => item.id === projectId)?.name ?? projectId}`))
 }
 
+// 供工作树管理等面板按 id 打开卡片（跨项目时先切换当前项目）。
+async function openCardById(cardId: string): Promise<void> {
+  const cached = store.board?.cards.find(item => item.id === cardId)
+  const card = cached ?? (await api.card(cardId)).card
+  if (card.projectId !== store.currentProjectId) await store.selectProject(card.projectId)
+  openCard(card, null)
+}
+
 function openCardSession(card: Card): void {
   // 已有绑定该卡的 Agent 窗口时聚焦复用，避免重复开窗。
   const existing = agentWindows.value.find(item => item.initialCardId === card.id)
@@ -555,6 +565,7 @@ async function confirmDevelopment(options: AgentRunOptions): Promise<void> {
 // 卡片右键「使用现有工作树」：选择项目内已开启的工作树并加入当前卡片。
 const attachWorktreeCard = ref<Card | null>(null)
 const gitPanelProject = ref<Project | null>(null)
+const worktreeManagerOpen = ref(false)
 
 function openWorktreePicker(card: Card): void {
   attachWorktreeCard.value = card
@@ -596,6 +607,7 @@ async function onWorktreeAttached(): Promise<void> {
         <button class="tool-button" type="button" title="打开知识库" aria-label="知识库" :disabled="!store.currentProjectId" @click="openKnowledgePanel"><BookOpenText :size="16" /></button>
         <button class="tool-button" type="button" title="文档审阅" aria-label="文档审阅" @click="openDocumentReview()"><FileSearch :size="16" /></button>
         <button class="tool-button" type="button" title="卡片归档" aria-label="卡片归档" @click="archivedCardsOpen = true"><ArchiveRestore :size="16" /></button>
+        <button class="tool-button" type="button" title="工作树管理" aria-label="工作树管理" @click="worktreeManagerOpen = true"><GitBranch :size="16" /></button>
         <button class="tool-button" type="button" title="设置" aria-label="设置" @click="settingsOpen = true"><Settings :size="16" /></button>
       </div>
 
@@ -873,6 +885,12 @@ async function onWorktreeAttached(): Promise<void> {
     <SettingsDialog
       v-if="settingsOpen"
       @close="settingsOpen = false"
+    />
+    <WorktreeManagerDialog
+      v-if="worktreeManagerOpen"
+      @close="worktreeManagerOpen = false"
+      @changed="refreshBoard"
+      @open-card="cardId => { worktreeManagerOpen = false; openCardById(cardId) }"
     />
     <ProjectGitDialog
       v-if="gitPanelProject"

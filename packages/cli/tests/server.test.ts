@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -341,6 +342,39 @@ describe('HTTP server', () => {
     const response = await server.inject({ method: 'GET', url: `/api/v1/projects/${projectId}/git-info` })
     expect(response.statusCode).toBe(200)
     expect(response.json()).toEqual({ isRepo: false, currentBranch: null, defaultBase: null, devBranch: null })
+    await server.close()
+  })
+
+  it('lists worktrees and merges a card branch into the dev branch', async () => {
+    const { projectPath, databaseFile } = fixture()
+    execSync('git init -b main', { cwd: projectPath, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: projectPath, stdio: 'ignore' })
+    const server = await createServer({ databaseFile })
+    const createdProject = await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Repo', path: projectPath } })
+    const projectId = (createdProject.json() as { project: { id: string } }).project.id
+    const card = (await server.inject({ method: 'POST', url: '/api/v1/cards', payload: { projectId, type: 'task', title: 'Mergeable' } })
+      .then(response => response.json()) as { card: { id: string } }).card
+
+    // 造一个带提交的功能分支并关联到卡片
+    execSync('git checkout -q -b feat/ZK-1-mergeable', { cwd: projectPath, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit -q --allow-empty -m "feat: merged work"', { cwd: projectPath, stdio: 'ignore' })
+    execSync('git checkout -q main', { cwd: projectPath, stdio: 'ignore' })
+    await server.inject({ method: 'POST', url: `/api/v1/cards/${card.id}/git-attach`, payload: { branch: 'feat/ZK-1-mergeable' } })
+
+    const list = await server.inject({ method: 'GET', url: '/api/v1/worktrees' })
+    expect(list.statusCode).toBe(200)
+    const entries = (list.json() as { worktrees: { branch: string; cardId: string; target: string | null; exists: boolean }[] }).worktrees
+    expect(entries).toEqual([
+      expect.objectContaining({ branch: 'feat/ZK-1-mergeable', cardId: card.id, target: 'main', exists: false }),
+    ])
+
+    const merged = await server.inject({ method: 'POST', url: `/api/v1/cards/${card.id}/git-merge` })
+    expect(merged.statusCode).toBe(200)
+    expect(merged.json()).toMatchObject({ merged: true, branch: 'feat/ZK-1-mergeable', target: 'main' })
+    expect(execSync('git log --oneline main', { cwd: projectPath, encoding: 'utf8' })).toContain('feat: merged work')
+
+    // 没有工作树的卡片删除返回 400
+    expect((await server.inject({ method: 'DELETE', url: `/api/v1/cards/${card.id}/git-worktree` })).statusCode).toBe(400)
     await server.close()
   })
 

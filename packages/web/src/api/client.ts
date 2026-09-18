@@ -60,6 +60,21 @@ export interface ApprovalNotification {
   readonly kind: 'review' | 'acceptance'
 }
 
+export interface ManagedWorktree {
+  readonly projectId: string
+  readonly projectName: string
+  readonly projectPath: string
+  readonly cardId: string
+  readonly cardTitle: string
+  readonly cardColumn: string
+  readonly branch: string
+  readonly worktreePath: string | null
+  readonly exists: boolean
+  readonly dirty: boolean
+  readonly target: string | null
+  readonly ahead: number
+}
+
 export interface GitBranch {
   readonly name: string
   readonly head: string
@@ -436,6 +451,18 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ devBranch }),
     })).project
+  },
+
+  async worktrees(): Promise<readonly ManagedWorktree[]> {
+    return (await request<{ worktrees: ManagedWorktree[] }>('/api/v1/worktrees')).worktrees
+  },
+
+  async mergeWorktree(cardId: string): Promise<{ branch: string; target: string }> {
+    return await request(`/api/v1/cards/${encodeURIComponent(cardId)}/git-merge`, { method: 'POST' })
+  },
+
+  async removeWorktree(cardId: string): Promise<void> {
+    await request(`/api/v1/cards/${encodeURIComponent(cardId)}/git-worktree`, { method: 'DELETE' })
   },
 
   async projectWorktrees(projectId: string): Promise<readonly ProjectWorktree[]> {

@@ -75,6 +75,13 @@ export class GitService {
     }
   }
 
+  /** 工作树分支相对目标分支的领先提交数（用于面板展示待合并体量）。 */
+  aheadCount(worktreePath: string, branch: string, target: string): number {
+    const result = this.git(['rev-list', '--count', `${target}..${branch}`], worktreePath)
+    const count = Number.parseInt(result.stdout.trim(), 10)
+    return Number.isFinite(count) ? count : 0
+  }
+
   /** 合并冲突干跑：返回是否会冲突（不落地任何改动）。 */
   mergeWouldConflict(repoPath: string, branch: string, target: string): boolean {
     const result = this.git(['merge-tree', '--write-tree', target, branch], repoPath)
@@ -120,6 +127,13 @@ export class GitService {
 
   worktreeExists(worktreePath: string): boolean {
     return existsSync(join(worktreePath, '.git'))
+  }
+
+  /** 工作树状态：目录是否还在、是否有已跟踪文件的未提交改动（未跟踪文件不算脏）。 */
+  worktreeStatus(worktreePath: string): { exists: boolean; dirty: boolean } {
+    if (!this.worktreeExists(worktreePath)) return { exists: false, dirty: false }
+    const dirty = this.git(['status', '--porcelain', '-uno'], worktreePath)
+    return { exists: true, dirty: dirty.status === 0 && dirty.stdout.trim() !== '' }
   }
 
   /** 分支建议名：feat/ZK-<卡号>-<标题 slug>；标题无 ascii 片段时只用卡号。 */
