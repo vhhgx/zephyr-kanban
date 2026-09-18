@@ -13,7 +13,7 @@ afterEach(() => vi.unstubAllGlobals())
 describe('mobile API', () => {
   it('normalizes the configured server and sends a bearer token', async () => {
     expect(baseUrl('https://example.test///')).toBe('https://example.test')
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ notifications: [] }) })
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify({ notifications: [] }) })
     vi.stubGlobal('fetch', fetchMock)
     const api = new MobileApi('https://example.test/', 'secret-token')
 
@@ -25,7 +25,7 @@ describe('mobile API', () => {
   })
 
   it('passes the selected Agent and permission mode when continuing a card', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) })
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, text: async () => '{}' })
     vi.stubGlobal('fetch', fetchMock)
     vi.stubGlobal('crypto', { randomUUID: () => 'request-1' })
     const api = new MobileApi('https://example.test', 'mobile-token')
@@ -40,7 +40,7 @@ describe('mobile API', () => {
   it('loads a complete approval card detail for mobile deep links', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ card: { id: 'card/1', title: 'Review', body: '', acceptanceCriteria: '', type: 'acceptance', columnKey: 'test' }, comments: [], checklist: [], subtasks: [] }),
+      text: async () => JSON.stringify({ card: { id: 'card/1', title: 'Review', body: '', acceptanceCriteria: '', type: 'acceptance', columnKey: 'test' }, comments: [], checklist: [], subtasks: [] }),
     })
     vi.stubGlobal('fetch', fetchMock)
     const api = new MobileApi('https://example.test', 'mobile-token')

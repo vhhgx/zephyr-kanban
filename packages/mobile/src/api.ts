@@ -163,9 +163,14 @@ export class MobileApi {
         ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
       },
     })
-    const body = await response.json() as T & { error?: { message?: string } }
-    if (!response.ok) throw new Error(body.error?.message ?? `Request failed (${response.status})`)
-    return body
+    // 先判状态再解析：非 JSON / 204 响应不应让解析错误掩盖真实 HTTP 错误。
+    const text = await response.text()
+    let body: (T & { error?: { message?: string } }) | null = null
+    if (text !== '') {
+      try { body = JSON.parse(text) as T & { error?: { message?: string } } } catch { body = null }
+    }
+    if (!response.ok) throw new Error(body?.error?.message ?? `Request failed (${response.status})`)
+    return (body ?? ({} as T))
   }
 }
 
