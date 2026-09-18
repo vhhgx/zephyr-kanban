@@ -987,6 +987,8 @@ export class SqliteKanbanRepository implements KanbanRepository {
     `).run(status, updatedAt, lastError, triggerId)
     const trigger = this.getTrigger(triggerId)
     if (trigger === null) throw new Error(`Trigger not found: ${triggerId}`)
+    // 条件更新命中 0 行意味着该触发器已被重复/迟到的 settle 处理过（幂等 no-op），
+    // 此时返回当前行而不是覆盖已有终态（审计 AUD-11 的语义说明）。
     return trigger
   }
 
