@@ -412,17 +412,15 @@ export class WorkflowEngine {
   }
 
   private scheduleFeatureTasks(feature: Card, options: AgentRunOptions = {}): void {
+    // 子任务已随父卡同步到 dev 列（syncDescendantColumns），不能也不应再单独移动；
+    // 直接为其创建执行触发器。Git 意图只落在维度锚点卡上，子任务触发不携带
+    // gitIsolation——执行时沿 parent/source 链解析到锚点卡的工作树，实现批量共享。
+    const { gitIsolation: _isolation, gitBranch: _branch, gitBase: _base, gitGranularity: _granularity, ...taskOptions } = options
     const tasks = this.repository.listSubtasks(feature.id)
-      .filter(task => task.type === 'task' && task.columnKey === 'ready')
+      .filter(task => task.type === 'task' && task.columnKey === 'dev')
     for (const task of tasks) {
-      const transition = this.cards.move(task.id, {
-        toColumnKey: 'dev',
-        requestId: `feature:${feature.id}:task:${task.id}:dev`,
-        triggeredBy: 'automatic',
-      })
-      const trigger = this.ensureTrigger(transition.card, transition.transition.id, 'run_development', undefined, options)
+      const trigger = this.ensureTrigger(task, null, 'run_development', `feature:${feature.id}:task:${task.id}:dev`, taskOptions)
       this.dispatch(trigger)
-      // Project-level queueing ensures only one Agent execution runs at a time.
     }
   }
 
@@ -1291,6 +1289,33 @@ export class WorkflowEngine {
   private async completeDevelopment(cardId: string, executionId: string): Promise<void> {
     const current = this.requireCard(cardId)
     if (current.columnKey !== 'dev') return
+    // 子任务跟随父功能卡：单张子任务不独立流转。当前子任务成功后，若同功能下
+    // 所有子任务的最近一次开发执行都已成功，把父功能卡整体移入待测试（子任务
+    // 随父卡同步），验收卡挂在功能卡上批量验收。
+    if (current.parentCardId !== null) {
+      const parent = this.repository.getCard(current.parentCardId)
+      if (parent === null || parent.columnKey !== 'dev') return
+      const siblings = this.repository.listSubtasks(parent.id).filter(task => task.type === 'task')
+      const allDone = siblings.every(task => {
+        if (task.id === cardId) return true
+        return this.repository.listExecutions(task.id)[0]?.status === 'succeeded'
+      })
+      if (!allDone) return
+      await this.move(parent.id, {
+        toColumnKey: 'test',
+        requestId: `execution:${executionId}:complete`,
+        triggeredBy: 'automatic',
+      })
+      const acceptance = this.repository.findCardsBySource(parent.id, 'acceptance')[0]
+      if (acceptance?.columnKey === 'dev') {
+        this.cards.move(acceptance.id, {
+          toColumnKey: 'test',
+          requestId: `execution:${executionId}:acceptance-retest`,
+          triggeredBy: 'automatic',
+        })
+      }
+      return
+    }
     await this.move(cardId, {
       toColumnKey: 'test',
       requestId: `execution:${executionId}:complete`,

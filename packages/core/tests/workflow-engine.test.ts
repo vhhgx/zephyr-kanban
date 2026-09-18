@@ -686,6 +686,38 @@ describe('WorkflowEngine', () => {
     core.close()
   })
 
+  it('batch-develops all feature tasks inside the feature worktree when the feature card moves to dev', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-feature-batch-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    core.workflow.registerAdapter(adapter)
+    core.settings.update({ gitSplitGranularity: 'feature' })
+    const project = core.projects.create({ name: 'Batch', path: directory })
+    core.knowledge.initialize(project.id)
+    const feature = core.cards.create({ projectId: project.id, type: 'feature', title: 'Batch suite' })
+    core.cards.create({ projectId: project.id, type: 'task', title: '子任务一', parentCardId: feature.id })
+    core.cards.create({ projectId: project.id, type: 'task', title: '子任务二', parentCardId: feature.id })
+
+    await core.workflow.move(feature.id, { toColumnKey: 'dev', requestId: 'feature-batch', gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+
+    // 功能卡持有分支与工作树；两个子任务在同一工作树中执行
+    const featureCard = core.repository.getCard(feature.id)!
+    expect(featureCard.gitBranch).toMatch(/^feat\/ZK-/)
+    expect(featureCard.worktreePath).not.toBeNull()
+    expect(adapter.runs).toBe(2)
+    expect(adapter.cwds[0]).toBe(featureCard.worktreePath)
+    expect(adapter.cwds[1]).toBe(featureCard.worktreePath)
+    // 子任务只共享锚点，不各自建分支
+    for (const sub of core.repository.listSubtasks(feature.id)) {
+      expect(sub.gitBranch).toBeNull()
+    }
+    core.close()
+  })
+
   it('rejects an invalid branch name before it reaches the card', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-badbranch-'))
     directories.push(directory)
