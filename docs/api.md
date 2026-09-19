@@ -62,7 +62,7 @@
 ## WebSocket
 
 - `/ws/terminal?projectId=...&cols=...&rows=...`：xterm 输入、输出和 resize frame；要求 `terminal` scope。
-- `/ws/notifications`：发送 `{ type: "notifications", notifications: [...] }` 快照；移动端可用 `bearer.<token>` 子协议认证。
+- 通知没有 WS 推送：桌面端通知面板打开期间每 5s 轮询 `GET /api/v1/notifications`；移动端按需拉取。
 - `/ws/events?projectId=...`：项目执行、Agent 流式输出和看板变更；要求 `read` scope。
 
 项目审查请求示例：

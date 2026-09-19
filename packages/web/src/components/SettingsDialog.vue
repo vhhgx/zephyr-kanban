@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { LogOut, Settings, X } from '@lucide/vue'
+import { Copy, KeyRound, LogOut, Settings, Trash2, X } from '@lucide/vue'
 import type { DocumentMode, GitSplitGranularity } from '@zephyr-kanban/core'
-import { api, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
+import { api, type AccessTokenInfo, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
 import { adapterName, adapterSelectOptions } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
 
@@ -18,6 +18,12 @@ const gitGuideDismissed = ref(false)
 const worktreeRetention = ref<'keep' | 'merge-and-delete'>('keep')
 const runtime = ref<RuntimeInfo | null>(null)
 const authStatus = ref<AuthStatus | null>(null)
+const tokens = ref<readonly AccessTokenInfo[]>([])
+const tokenLabel = ref('')
+const tokenScopes = ref<string[]>(['read', 'approve', 'write', 'terminal'])
+const issuedToken = ref<{ token: string; label: string } | null>(null)
+const tokenBusy = ref(false)
+const copiedToken = ref(false)
 const busy = ref(false)
 const saved = ref(false)
 const error = ref<string | null>(null)
@@ -50,12 +56,14 @@ const defaultAdapterOptions = computed(() => [
 
 onMounted(async () => {
   try {
-    const [settings, runtimeInfo, auth] = await Promise.all([
+    const [settings, runtimeInfo, auth, tokenList] = await Promise.all([
       api.settings(),
       api.runtime().catch(() => null),
       api.authStatus().catch(() => null),
+      api.tokens().catch(() => [] as AccessTokenInfo[]),
     ])
     authStatus.value = auth
+    tokens.value = tokenList
     documentMode.value = settings.documentMode
     defaultDocumentRoot.value = settings.defaultDocumentRoot ?? ''
     defaultAdapter.value = settings.defaultAdapter ?? ''
@@ -71,6 +79,45 @@ onMounted(async () => {
 
 // 仅在本机回环以外（真的存在登录会话）时提供登出
 const canLogout = computed(() => authStatus.value !== null && authStatus.value.configured && !authStatus.value.loopback)
+
+async function createToken(): Promise<void> {
+  if (tokenBusy.value || tokenLabel.value.trim() === '' || tokenScopes.value.length === 0) return
+  tokenBusy.value = true
+  error.value = null
+  try {
+    const issued = await api.createToken(tokenLabel.value.trim(), tokenScopes.value)
+    issuedToken.value = { token: issued.token, label: issued.label }
+    copiedToken.value = false
+    tokenLabel.value = ''
+    tokens.value = await api.tokens()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '创建令牌失败'
+  } finally {
+    tokenBusy.value = false
+  }
+}
+
+async function revokeToken(id: string): Promise<void> {
+  if (tokenBusy.value) return
+  tokenBusy.value = true
+  error.value = null
+  try {
+    await api.revokeToken(id)
+    tokens.value = await api.tokens()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '吊销令牌失败'
+  } finally {
+    tokenBusy.value = false
+  }
+}
+
+async function copyToken(): Promise<void> {
+  if (issuedToken.value === null) return
+  try {
+    await navigator.clipboard.writeText(issuedToken.value.token)
+    copiedToken.value = true
+  } catch { /* 剪贴板不可用则手动复制 */ }
+}
 
 async function logout(): Promise<void> {
   await api.logout().catch(() => {})
@@ -174,6 +221,32 @@ async function save(): Promise<void> {
               <span>登录会话</span>
               <button class="button button-secondary settings-logout" type="button" @click="logout"><LogOut :size="15" /> 退出登录</button>
               <small class="settings-field-hint">退出后当前浏览器需要重新输入口令才能访问看板。</small>
+            </div>
+            <div class="settings-field">
+              <span>访问令牌</span>
+              <small class="settings-field-hint">移动端 / 局域网访问用的 API 令牌；吊销后立即失效。创建后令牌只完整显示一次。</small>
+              <div v-if="issuedToken" class="token-issued">
+                <code>{{ issuedToken.token }}</code>
+                <button class="button button-secondary" type="button" @click="copyToken"><Copy :size="14" /> {{ copiedToken ? '已复制' : '复制' }}</button>
+              </div>
+              <ol v-if="tokens.length" class="token-list">
+                <li v-for="token in tokens" :key="token.id" :class="{ revoked: token.revokedAt !== null }">
+                  <span class="token-info">
+                    <strong><KeyRound :size="13" /> {{ token.label }}</strong>
+                    <small>{{ token.scopes.join(', ') }} · {{ new Date(token.createdAt).toLocaleDateString() }}{{ token.lastUsedAt ? ' · 最近使用 ' + new Date(token.lastUsedAt).toLocaleDateString() : '' }}{{ token.revokedAt !== null ? ' · 已吊销' : '' }}</small>
+                  </span>
+                  <button v-if="token.revokedAt === null" class="button button-secondary token-revoke" type="button" :disabled="tokenBusy" @click="revokeToken(token.id)"><Trash2 :size="13" /> 吊销</button>
+                </li>
+              </ol>
+              <div class="token-create">
+                <input v-model="tokenLabel" placeholder="令牌备注（如：手机端）" maxlength="80" />
+                <div class="token-scopes">
+                  <label v-for="scope in ['read', 'approve', 'write', 'terminal', 'admin']" :key="scope">
+                    <input v-model="tokenScopes" type="checkbox" :value="scope" /> {{ scope }}
+                  </label>
+                </div>
+                <button class="button button-primary" type="button" :disabled="tokenBusy || tokenLabel.trim() === '' || tokenScopes.length === 0" @click="createToken"><KeyRound :size="14" /> 创建令牌</button>
+              </div>
             </div>
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
             <p v-if="saved" class="settings-saved">已保存</p>

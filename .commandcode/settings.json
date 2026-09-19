@@ -12,7 +12,8 @@
       "Shell(esac:*)",
       "Shell(grep:*)",
       "Shell(done:*)",
-      "Shell(cd /home/vhhg/workspace/www/zephyr-kanban && timeout 300 pnpm --filter @zephyr-kanban/web test > /tmp/webtest.log 2>&1; echo \"--- failure reasons ---\"; grep -E \"Unable to get|Cannot call|AssertionError|expected|❯ tests/\" /tmp/webtest.log | head -25; echo \"--- docs/plan ---\"; ls -la docs/plan/ 2>&1; echo \"--- architecture schema version ---\"; grep -n \"版本为\\|schema\" docs/architecture.md | head)"
+      "Shell(cd /home/vhhg/workspace/www/zephyr-kanban && timeout 300 pnpm --filter @zephyr-kanban/web test > /tmp/webtest.log 2>&1; echo \"--- failure reasons ---\"; grep -E \"Unable to get|Cannot call|AssertionError|expected|❯ tests/\" /tmp/webtest.log | head -25; echo \"--- docs/plan ---\"; ls -la docs/plan/ 2>&1; echo \"--- architecture schema version ---\"; grep -n \"版本为\\|schema\" docs/architecture.md | head)",
+      "Shell(cd /home/vhhg/workspace/www/zephyr-kanban && echo \"=== stray files ===\" && ls packages/cli/*.mjs 2>&1; ls docs/plan 2>&1; echo \"=== mobile json parse ===\" && grep -n \"response.text\" packages/mobile/src/api.ts; echo \"=== cors port ===\" && grep -n \"localPattern\\|options.port\\|port,\" packages/cli/src/server/create-server.ts | head; echo \"=== web.ts passes port ===\" && grep -n \"port\" packages/cli/src/commands/web.ts | head)"
     ],
     "deny": [],
     "defaultMode": "default"

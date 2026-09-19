@@ -4720,3 +4720,20 @@ a:focus-visible {
 .knowledge-positioner,
 .execution-launch-positioner,
 .detail-dismiss-layer { pointer-events: auto; }
+
+/* 访问令牌管理。 */
+.token-issued { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; }
+.token-issued code { overflow: hidden; font: 11px/1.5 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-dark); }
+.token-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.token-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.token-list li.revoked { opacity: 0.55; }
+.token-info { display: grid; gap: 3px; min-width: 0; }
+.token-info strong { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); }
+.token-info strong svg { color: #6f8a79; }
+.token-info small { overflow: hidden; color: var(--ink-muted); font: 9px/1.4 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.token-revoke { min-height: 30px; padding: 0 10px; font-size: 11px; color: var(--danger) !important; }
+.token-create { display: grid; gap: 9px; padding: 11px 12px; border: 1px dashed var(--line-strong); border-radius: 8px; }
+.token-create input { height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 12px; }
+.token-scopes { display: flex; flex-wrap: wrap; gap: 10px; color: #4e5650; font-size: 11px; }
+.token-scopes label { display: flex; align-items: center; gap: 5px; }
+.token-scopes input { width: 15px; height: 15px; accent-color: var(--accent); }

@@ -46,6 +46,22 @@ export interface ContextPreview {
   readonly prompt: string
 }
 
+export interface AccessTokenInfo {
+  readonly id: string
+  readonly label: string
+  readonly scopes: readonly string[]
+  readonly createdAt: number
+  readonly lastUsedAt: number | null
+  readonly revokedAt: number | null
+}
+
+export interface IssuedToken {
+  readonly id: string
+  readonly token: string
+  readonly label: string
+  readonly scopes: readonly string[]
+}
+
 export interface AuthStatus {
   readonly configured: boolean
   readonly loopback: boolean
@@ -414,6 +430,21 @@ export const api = {
 
   async runtime(): Promise<RuntimeInfo> {
     return await request<RuntimeInfo>('/api/v1/runtime')
+  },
+
+  async tokens(): Promise<readonly AccessTokenInfo[]> {
+    return (await request<{ tokens: AccessTokenInfo[] }>('/api/v1/tokens')).tokens
+  },
+
+  async createToken(label: string, scopes: readonly string[]): Promise<IssuedToken> {
+    return (await request<{ token: IssuedToken }>('/api/v1/tokens', {
+      method: 'POST',
+      body: JSON.stringify({ label, scopes }),
+    })).token
+  },
+
+  async revokeToken(tokenId: string): Promise<void> {
+    await request(`/api/v1/tokens/${encodeURIComponent(tokenId)}/revoke`, { method: 'POST' })
   },
 
   async settings(): Promise<GlobalSettings> {
