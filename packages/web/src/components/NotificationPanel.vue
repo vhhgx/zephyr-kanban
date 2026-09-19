@@ -57,7 +57,7 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) clearInterval(refreshTim
               <button class="notification-copy" type="button" @click="emit('open', item.card)">
                 <FileCheck2 :size="16" />
                 <span>
-                  <small>{{ item.projectName }}<i class="kind-pill" :data-kind="item.kind">{{ item.kind === 'acceptance' ? '人工验收' : '文档审阅' }}</i></small>
+                  <small>{{ item.projectName }}<i class="kind-pill" :data-kind="item.kind === 'acceptance' ? 'acceptance' : item.card.reviewKind === 'knowledge_change' ? 'knowledge' : 'review'">{{ item.kind === 'acceptance' ? '人工验收' : item.card.reviewKind === 'knowledge_change' ? '知识修改' : '文档审阅' }}</i></small>
                   <strong>{{ item.card.title }}</strong>
                 </span>
               </button>

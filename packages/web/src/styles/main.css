@@ -4746,3 +4746,12 @@ a:focus-visible {
 }
 .review-document .vp-doc > * { border-radius: 6px; transition: background 140ms ease; }
 .review-document .vp-doc > *:hover { background: #f4f7f3; }
+.kind-pill[data-kind='knowledge'] { background: #eee9f7; color: #5b4a86; }
+
+/* 待审阅列的分组小标题。 */
+.review-group-title { margin: 8px 4px 2px; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; letter-spacing: 0.05em; text-transform: uppercase; }
+
+/* 审阅面板的驳回入口。 */
+.review-reject-btn { color: var(--danger) !important; }
+.review-reject-box { display: grid; gap: 7px; margin-top: 8px; }
+.review-reject-box textarea { min-height: 56px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 7px; font-size: 12px; resize: vertical; }

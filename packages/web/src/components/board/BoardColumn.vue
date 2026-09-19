@@ -37,6 +37,19 @@ const quickAddTitle = ref('')
 const quickAddInput = ref<HTMLInputElement | null>(null)
 let cleanup: (() => void) | undefined
 
+// 待审阅列按审阅种类分组：文档审阅 / 知识修改 / 其它。
+const cardGroups = computed<readonly { label: string | null; cards: readonly Card[] }[]>(() => {
+  if (props.column.key !== 'review') return [{ label: null, cards: props.cards }]
+  const documents = props.cards.filter(card => card.reviewKind === 'document')
+  const knowledge = props.cards.filter(card => card.reviewKind === 'knowledge_change')
+  const others = props.cards.filter(card => card.reviewKind === null)
+  return [
+    ...(documents.length > 0 ? [{ label: '文档审阅', cards: documents } as const] : []),
+    ...(knowledge.length > 0 ? [{ label: '知识修改', cards: knowledge } as const] : []),
+    ...(others.length > 0 ? [{ label: '其它', cards: others } as const] : []),
+  ]
+})
+
 // 需求池与待开发列支持快速建卡；其他列由工作流流转产生卡片。
 const supportsQuickAdd = computed(() => props.column.key === 'backlog' || props.column.key === 'ready')
 
@@ -113,8 +126,10 @@ onBeforeUnmount(() => cleanup?.())
           @blur="closeQuickAdd"
         />
       </form>
+      <template v-for="group in cardGroups" :key="group.label ?? 'all'">
+        <p v-if="group.label !== null" class="review-group-title">{{ group.label }} · {{ group.cards.length }}</p>
       <CardItem
-        v-for="card in cards"
+        v-for="card in group.cards"
         :key="card.id"
         :card="card"
         :pending="movingCards.has(card.id)"
@@ -132,6 +147,7 @@ onBeforeUnmount(() => cleanup?.())
         @project-action="(action, projectId) => emit('projectAction', action, projectId)"
         @attach-worktree="card => emit('attachWorktree', card)"
       />
+      </template>
       <button
         v-if="column.key === 'project'"
         class="add-project-card"

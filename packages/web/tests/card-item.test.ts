@@ -27,6 +27,7 @@ const card: Card = {
   archivedAt: null,
   gitBranch: null,
   worktreePath: null,
+  reviewBatchId: null,
   createdAt: 1,
   updatedAt: 1,
 }

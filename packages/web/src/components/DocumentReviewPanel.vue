@@ -45,6 +45,8 @@ const runtime = ref<RuntimeInfo | null>(null)
 const adapterType = ref('')
 const permissionMode = ref('')
 const viewMode = ref<'floating' | 'modal' | 'drawer'>('floating')
+const rejecting = ref(false)
+const rejectFeedback = ref('')
 
 const activeProject = computed(() => props.projects.find(project => project.id === projectId.value) ?? null)
 const openAnnotations = computed(() => review.value?.annotations.filter(item => item.status === 'open') ?? [])
@@ -306,6 +308,23 @@ async function refreshReview(): Promise<void> {
   decorateAnnotations()
 }
 
+async function rejectReview(): Promise<void> {
+  if (review.value === null || !rejectFeedback.value.trim()) return
+  busy.value = true
+  error.value = null
+  try {
+    await api.reject(review.value.review.cardId, rejectFeedback.value.trim())
+    rejecting.value = false
+    rejectFeedback.value = ''
+    review.value = null
+    emit('changed')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '驳回失败'
+  } finally {
+    busy.value = false
+  }
+}
+
 async function approveReview(): Promise<void> {
   if (review.value === null) return
   busy.value = true
@@ -423,7 +442,12 @@ onBeforeUnmount(() => {
               </div>
               <div class="annotation-actions">
                 <button class="button button-secondary" type="button" :disabled="busy || openAnnotations.length === 0 || !adapter?.available" @click="notifyAgent"><Send :size="15" /> 通知 Agent 修改</button>
+                <button class="button button-secondary review-reject-btn" type="button" :disabled="busy" @click="rejecting = !rejecting"><X :size="15" /> 驳回</button>
                 <button class="button button-success" type="button" :disabled="busy || openAnnotations.length > 0" @click="approveReview"><Check :size="16" /> 审阅通过</button>
+              </div>
+              <div v-if="rejecting" class="review-reject-box">
+                <textarea v-model="rejectFeedback" rows="2" maxlength="2000" placeholder="驳回原因（必填，会作为评论留给卡片）" />
+                <button class="button button-danger" type="button" :disabled="busy || !rejectFeedback.trim()" @click="rejectReview">确认驳回</button>
               </div>
             </aside>
           </div>
