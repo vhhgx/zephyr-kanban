@@ -20,6 +20,9 @@ import { CARD_GIT_MIGRATION } from './migrations/016-card-git.js'
 import { REVIEW_BATCH_MIGRATION } from './migrations/018-review-batch.js'
 import { REVIEW_TRIGGER_ADAPTERS_MIGRATION } from './migrations/019-review-trigger-adapters.js'
 import { PROJECT_DEV_BRANCH_MIGRATION } from './migrations/020-project-dev-branch.js'
+import { CARD_REVIEW_BATCH_MIGRATION } from './migrations/021-card-review-batch.js'
+import { ANNOTATION_CONTEXT_MIGRATION } from './migrations/022-annotation-context.js'
+import { REVIEW_SOURCE_URL_MIGRATION } from './migrations/023-review-source-url.js'
 
 interface Migration {
   readonly version: number
@@ -124,6 +127,17 @@ export function migrateDatabase(database: KanbanDatabase): void {
   if (!projectColumns.some(column => column.name === 'dev_branch')) {
     database.exec(PROJECT_DEV_BRANCH_MIGRATION)
   }
+  if (!cardColumnsAfterRebuild.some(column => column.name === 'review_batch_id')) {
+    database.exec(CARD_REVIEW_BATCH_MIGRATION)
+  }
+  const reviewColumns = database.pragma('table_info(document_reviews)') as readonly { name: string }[]
+  if (!reviewColumns.some(column => column.name === 'source_url')) {
+    database.exec(REVIEW_SOURCE_URL_MIGRATION)
+  }
+  const annotationColumns = database.pragma('table_info(document_annotations)') as readonly { name: string }[]
+  if (!annotationColumns.some(column => column.name === 'context_before')) {
+    database.exec(ANNOTATION_CONTEXT_MIGRATION)
+  }
   // 增量迁移按列存在性执行，版本号未进 MIGRATIONS 数组；这里补记 schema_migrations，
   // 让表里能还原完整迁移历史（审计 AUD-08）。
   const record = database.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
@@ -140,6 +154,9 @@ const ADDITIVE_MIGRATIONS: readonly (readonly [number, string])[] = [
   [18, 'review-batch'],
   [19, 'review-trigger-adapters'],
   [20, 'project-dev-branch'],
+  [21, 'card-review-batch'],
+  [22, 'annotation-context'],
+  [23, 'review-source-url'],
 ]
 
 export function openDatabase(filename: string): KanbanDatabase {

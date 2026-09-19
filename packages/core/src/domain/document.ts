@@ -25,6 +25,8 @@ export interface DocumentReview {
   readonly projectId: string
   readonly cardId: string
   readonly filePath: string
+  /** 远程/导入文档的来源 URL（有值时刷新会重新抓取）；本地文件与 card 型为 null。 */
+  readonly sourceUrl: string | null
   readonly contentHash: string
   readonly status: DocumentReviewStatus
   readonly createdAt: number
@@ -37,6 +39,9 @@ export interface DocumentAnnotation {
   readonly startOffset: number
   readonly endOffset: number
   readonly quote: string
+  /** 选区前后文（各 40 字符）：文档改动后据此重新定位，offset 漂移时仍可锚定。 */
+  readonly contextBefore: string | null
+  readonly contextAfter: string | null
   readonly comment: string
   readonly status: DocumentAnnotationStatus
   readonly createdAt: number

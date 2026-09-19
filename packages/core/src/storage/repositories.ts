@@ -58,6 +58,7 @@ export interface NewProjectRecord {
 }
 
 export interface NewCardRecord {
+  readonly reviewBatchId?: string | null
   readonly id: string
   readonly projectId: string
   readonly type: CardType
@@ -109,6 +110,7 @@ export interface NewDocumentRootRecord {
 }
 
 export interface NewDocumentReviewRecord {
+  readonly sourceUrl?: string | null
   readonly id: string
   readonly projectId: string
   readonly cardId: string
@@ -120,6 +122,8 @@ export interface NewDocumentReviewRecord {
 }
 
 export interface NewDocumentAnnotationRecord {
+  readonly contextBefore?: string | null
+  readonly contextAfter?: string | null
   readonly id: string
   readonly reviewId: string
   readonly startOffset: number
@@ -278,6 +282,7 @@ export interface KanbanRepository {
   insertDocumentAnnotation(annotation: NewDocumentAnnotationRecord): DocumentAnnotation
   listDocumentAnnotations(reviewId: string): readonly DocumentAnnotation[]
   updateDocumentAnnotation(annotationId: string, status: DocumentAnnotationStatus, updatedAt: number): DocumentAnnotation
+  updateDocumentAnnotationOffsets(annotationId: string, startOffset: number, endOffset: number, updatedAt: number): DocumentAnnotation
   insertTrigger(trigger: NewTriggerRecord): WorkflowTrigger
   getTrigger(triggerId: string): WorkflowTrigger | null
   getTriggerByIdempotencyKey(key: string): WorkflowTrigger | null
@@ -292,6 +297,7 @@ export interface KanbanRepository {
   listPendingTriggers(): readonly WorkflowTrigger[]
   listLatestExecutions(): readonly Execution[]
   findCardsBySource(sourceCardId: string, type?: CardType): readonly Card[]
+  listCardsBySourceIncludingArchived(sourceCardId: string, type: CardType): readonly Card[]
   insertToken(token: NewTokenRecord): AccessTokenRecord
   getTokenByHash(tokenHash: string): AccessTokenRecord | null
   listTokens(): readonly AccessTokenRecord[]
@@ -380,16 +386,17 @@ export class SqliteKanbanRepository implements KanbanRepository {
       INSERT INTO cards (
         id, project_id, type, title, body, acceptance_criteria, column_key, position,
         session_id, session_adapter_type, context_snapshot, review_kind, review_type, source_card_id, parent_card_id,
-        priority, tags_json, card_number, due_at, created_at, updated_at
+        priority, tags_json, card_number, due_at, created_at, updated_at, review_batch_id
       ) VALUES (
         @id, @projectId, @type, @title, @body, @acceptanceCriteria, @columnKey, @position,
         @sessionId, @sessionAdapterType, @contextSnapshot, @reviewKindLegacy, @reviewKind, @sourceCardId, @parentCardId,
-        @priority, @tagsJson, @cardNumber, @dueAt, @createdAt, @updatedAt
+        @priority, @tagsJson, @cardNumber, @dueAt, @createdAt, @updatedAt, @reviewBatchId
       )
     `).run({
       ...card,
       cardNumber,
       reviewKindLegacy: card.reviewKind === 'knowledge_change' ? card.reviewKind : null,
+      reviewBatchId: card.reviewBatchId ?? null,
       tagsJson: JSON.stringify(card.tags),
     })
     return this.requireCard(card.id)
@@ -853,9 +860,9 @@ export class SqliteKanbanRepository implements KanbanRepository {
 
   insertDocumentReview(review: NewDocumentReviewRecord): DocumentReview {
     this.database.prepare(`
-      INSERT INTO document_reviews (id, project_id, card_id, file_path, content_hash, status, created_at, updated_at)
-      VALUES (@id, @projectId, @cardId, @filePath, @contentHash, @status, @createdAt, @updatedAt)
-    `).run(review)
+      INSERT INTO document_reviews (id, project_id, card_id, file_path, source_url, content_hash, status, created_at, updated_at)
+      VALUES (@id, @projectId, @cardId, @filePath, @sourceUrl, @contentHash, @status, @createdAt, @updatedAt)
+    `).run({ ...review, sourceUrl: review.sourceUrl ?? null })
     return this.requireDocumentReview(review.id)
   }
 
@@ -888,10 +895,17 @@ export class SqliteKanbanRepository implements KanbanRepository {
   insertDocumentAnnotation(annotation: NewDocumentAnnotationRecord): DocumentAnnotation {
     this.database.prepare(`
       INSERT INTO document_annotations (
-        id, review_id, start_offset, end_offset, quote, comment, status, created_at, updated_at
-      ) VALUES (@id, @reviewId, @startOffset, @endOffset, @quote, @comment, @status, @createdAt, @updatedAt)
-    `).run(annotation)
+        id, review_id, start_offset, end_offset, quote, context_before, context_after, comment, status, created_at, updated_at
+      ) VALUES (@id, @reviewId, @startOffset, @endOffset, @quote, @contextBefore, @contextAfter, @comment, @status, @createdAt, @updatedAt)
+    `).run({ ...annotation, contextBefore: annotation.contextBefore ?? null, contextAfter: annotation.contextAfter ?? null })
     return this.requireDocumentAnnotation(annotation.id)
+  }
+
+  /** 重锚定：文档改动后按新位置更新批注区间（offset 漂移修复）。 */
+  updateDocumentAnnotationOffsets(annotationId: string, startOffset: number, endOffset: number, updatedAt: number): DocumentAnnotation {
+    this.database.prepare('UPDATE document_annotations SET start_offset = ?, end_offset = ?, updated_at = ? WHERE id = ?')
+      .run(startOffset, endOffset, updatedAt, annotationId)
+    return this.requireDocumentAnnotation(annotationId)
   }
 
   listDocumentAnnotations(reviewId: string): readonly DocumentAnnotation[] {
@@ -1077,6 +1091,12 @@ export class SqliteKanbanRepository implements KanbanRepository {
       ? this.database.prepare('SELECT * FROM cards WHERE source_card_id = ? AND archived_at IS NULL ORDER BY created_at ASC').all(sourceCardId)
       : this.database.prepare('SELECT * FROM cards WHERE source_card_id = ? AND type = ? AND archived_at IS NULL ORDER BY created_at ASC').all(sourceCardId, type)
     return (rows as CardRow[]).map(toCard)
+  }
+
+  /** 含归档的完整来源列表：复审去重不能漏掉已归档的缺陷卡（否则必然重报）。 */
+  listCardsBySourceIncludingArchived(sourceCardId: string, type: CardType): readonly Card[] {
+    return (this.database.prepare('SELECT * FROM cards WHERE source_card_id = ? AND type = ? ORDER BY created_at ASC')
+      .all(sourceCardId, type) as CardRow[]).map(toCard)
   }
 
   insertToken(token: NewTokenRecord): AccessTokenRecord {

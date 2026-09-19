@@ -32,6 +32,8 @@ export interface Card {
   /** 卡片关联的 Git 分支与工作树（工作树隔离开发时写入，返工复用）。 */
   readonly gitBranch: string | null
   readonly worktreePath: string | null
+  /** 交叉审查批次：缺陷卡记录自己来自哪次审查（复审/追溯用）。 */
+  readonly reviewBatchId: string | null
   readonly createdAt: number
   readonly updatedAt: number
   readonly taskProgress?: { readonly total: number; readonly completed: number; readonly testing: number; readonly percent: number }
@@ -47,6 +49,7 @@ export interface CreateCardInput {
   readonly reviewKind?: ReviewKind
   readonly sourceCardId?: string
   readonly parentCardId?: string
+  readonly reviewBatchId?: string | null
   readonly priority?: CardPriority
   readonly tags?: readonly string[]
   readonly dueAt?: number | null

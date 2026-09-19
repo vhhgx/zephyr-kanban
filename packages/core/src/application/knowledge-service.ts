@@ -22,6 +22,7 @@ const GLOBAL_CONVENTIONS = `# Zephyr Kanban Agent Contract
 - Prefer small, verifiable changes and report concrete evidence.
 - Finish every execution by recording durable decisions through memory_write.
 - Emit each memory write as <<<MEMORY_WRITE>>>{"type":"decision|convention|finding","title":"...","content":"500 characters maximum","target_file":"DECISIONS.md|OVERVIEW.md|UI-SPEC.md|CONVENTIONS.md"}<<<END_MEMORY_WRITE>>>.
+- DECISIONS.md is appended directly (decisions are high-frequency and low-review); OVERVIEW/UI-SPEC/CONVENTIONS writes produce a human review card instead.
 `
 
 const FILE_TEMPLATES: Readonly<Record<KnowledgeFile, string>> = {
@@ -98,7 +99,9 @@ export class KnowledgeService {
     return { archived, words }
   }
 
-  setInjected(projectId: string, file: KnowledgeFile, injected: boolean): KnowledgeEntry {
+  setInjected(projectId: string, file: KnowledgeFile, injected: boolean) {
+    // INDEX.md 是自动生成的索引，不参与注入（服务端禁用，防止绕过 UI 打开）。
+    invariant(file !== 'INDEX.md', 'validation', 'INDEX.md 是自动生成的索引，不参与注入')
     this.requireProject(projectId)
     this.assertKnowledgeFile(file)
     this.initialize(projectId)
@@ -265,6 +268,8 @@ export class KnowledgeService {
       const value = readFileSync(path, 'utf8')
       const row = { file, summary: summarize(value), words: countWords(value) }
       rows.push(row)
+      // 保留用户手动设置的注入开关；只有新条目才默认注入。
+      const existing = this.repository.listKnowledgeEntries(projectId).find(item => item.filePath === file)
       this.repository.upsertKnowledgeEntry({
         id: this.id(),
         projectId,
@@ -272,7 +277,7 @@ export class KnowledgeService {
         type: basename(file, '.md').toLowerCase(),
         summary: row.summary,
         wordCount: row.words,
-        injected: true,
+        injected: existing?.injected ?? true,
         updatedAt: this.now(),
       })
     }

@@ -38,7 +38,7 @@ describe('SQLite storage', () => {
       'triggers',
     ]))
     // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史（含 016 卡片 Git、018 审查批次等）。
-    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 20 })
+    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 23 })
     core.close()
   })
 

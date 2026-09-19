@@ -10,7 +10,8 @@ const ALLOWED_TRANSITIONS: Readonly<Record<ColumnKey, readonly ColumnKey[]>> = {
   dev: ['ready', 'test'],
   test: ['ready', 'dev', 'release'],
   release: ['test', 'done'],
-  done: ['backlog'],
+  // 已上线卡可退回需求池，或被复审报告缺陷时复活回待开发。
+  done: ['backlog', 'ready'],
   archive: ['project'],
 }
 

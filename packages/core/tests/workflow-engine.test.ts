@@ -575,13 +575,58 @@ describe('WorkflowEngine', () => {
     // 只有仲裁结果裂变缺陷卡，审计模型的独立结论不直接落卡
     const defects = core.repository.findCardsBySource(projectCard.id, 'bug')
     expect(defects.map(card => card.title)).toEqual(['综合缺陷'])
-    expect(defects[0]?.tags).toEqual(expect.arrayContaining(['交叉审查', '共识×2']))
+    expect(defects[0]?.tags).toEqual(expect.arrayContaining(['交叉审查', '共识×2 auditA+auditB']))
     expect(calls).toEqual(['auditA', 'auditB', 'arbiter'])
 
     const executions = core.workflow.executions(projectCard.id)
     expect(executions.filter(execution => execution.reviewRole === 'audit')).toHaveLength(2)
     expect(executions.filter(execution => execution.reviewRole === 'arbiter')).toHaveLength(1)
     expect(new Set(executions.map(execution => execution.reviewBatchId)).size).toBe(1)
+    core.close()
+  })
+
+  it('re-review does not recreate existing defects and revives done cards reported again', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-rereview-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'auditA' })
+    const report = (title: string, sources: string[]) =>
+      `<<<PROJECT_REVIEW>>>${JSON.stringify({ overview: '概览', bugs: [{ title, body: '证据', acceptanceCriteria: '已验证', priority: 'high', sources }] })}<<<END_PROJECT_REVIEW>>>`
+    const makeAdapter = (type: string, summary: string) => ({
+      type,
+      async run(_t: any, _c: any, _ctx: any, onEvent: any) {
+        onEvent({ type: 'session', sessionId: `${type}-s` })
+        return { sessionId: `${type}-s`, completed: Promise.resolve({ summary, exitCode: 0, inputTokens: 1, outputTokens: 1, tokenEstimated: false }) }
+      },
+      async resume(_s: any, t: any, c: any, ctx: any, e: any) { return await this.run(t, c, ctx, e) },
+      async stop() {},
+    }) as AgentAdapter
+    core.workflow.registerAdapter(makeAdapter('auditA', report('认证绕过风险', ['auditA'])))
+    core.workflow.registerAdapter(makeAdapter('auditB', report('认证绕过风险', ['auditB'])))
+    core.workflow.registerAdapter(makeAdapter('arbiter', report('认证绕过风险（措辞微调）', ['auditA', 'auditB'])))
+
+    const project = core.projects.create({ name: 'Re', path: directory })
+    core.knowledge.initialize(project.id)
+    const projectCard = core.repository.getBoard(project.id)!.cards.find(card => card.type === 'project')!
+
+    // 首轮审查产出一张缺陷卡
+    core.workflow.reviewProject(project.id, 'review-1', { adapterTypes: ['auditA', 'auditB'], arbiterAdapter: 'arbiter' })
+    await core.workflow.waitForIdle()
+    const firstBugs = core.repository.findCardsBySource(projectCard.id, 'bug')
+    expect(firstBugs).toHaveLength(1)
+
+    // 复审：措辞微调的同一缺陷 → 不新建、更新旧卡标签
+    core.workflow.reviewProject(project.id, 'review-2', { adapterTypes: ['auditA', 'auditB'], arbiterAdapter: 'arbiter' })
+    await core.workflow.waitForIdle()
+    expect(core.repository.findCardsBySource(projectCard.id, 'bug')).toHaveLength(1)
+    expect(firstBugs[0]?.reviewBatchId).not.toBeNull()
+
+    // 把缺陷卡移到 done 后再被复审报告 → 复活回待开发
+    core.repository.updateCardColumn(firstBugs[0]!.id, 'done', 0, this ? 0 : 0)
+    core.workflow.reviewProject(project.id, 'review-3', { adapterTypes: ['auditA', 'auditB'], arbiterAdapter: 'arbiter' })
+    await core.workflow.waitForIdle()
+    const revived = core.repository.getCard(firstBugs[0]!.id)
+    expect(revived?.columnKey).toBe('ready')
+    expect(core.repository.listComments(firstBugs[0]!.id).some(c => c.body.includes('复现'))).toBe(true)
     core.close()
   })
 

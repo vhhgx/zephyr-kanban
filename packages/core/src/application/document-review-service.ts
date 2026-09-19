@@ -73,6 +73,8 @@ export class DocumentReviewService {
     const files: DocumentFile[] = []
     for (const root of roots) {
       for (const filePath of this.walk(root.path)) {
+        // 知识库（.kanflow）与文档库隔离：即使文档根覆盖到它，其文件也不进入审阅面。
+        if (this.insideKnowledgeDirectory(projectId, filePath)) continue
         const stats = statSync(filePath)
         const review = this.repository.latestDocumentReview(projectId, filePath)
         files.push({
@@ -143,13 +145,43 @@ export class DocumentReviewService {
       : this.readConfiguredFile(review.projectId, review.filePath)
     this.cards.update(review.cardId, { body: markdown }, 'system')
     this.repository.updateDocumentReview(review.id, 'reviewing', this.hash(markdown), this.now())
+    this.reanchorAnnotations(review.id, markdown)
     return this.detail(review.id)
   }
 
-  startReviewFromContent(projectId: string, title: string, content: string): DocumentReviewDetail {
+  /**
+   * 文档改动后按「quote + 前后文」重新定位未解决批注：
+   * 唯一命中 → 更新 offset；多处命中 → 用上下文择优；找不到 → 保持原样（前端会标为失锚）。
+   */
+  private reanchorAnnotations(reviewId: string, markdown: string): void {
+    const now = this.now()
+    for (const annotation of this.repository.listDocumentAnnotations(reviewId)) {
+      if (annotation.status !== 'open') continue
+      const current = markdown.slice(annotation.startOffset, annotation.endOffset)
+      if (current === annotation.quote) continue
+      const occurrences: number[] = []
+      let index = markdown.indexOf(annotation.quote)
+      while (index >= 0) {
+        occurrences.push(index)
+        index = markdown.indexOf(annotation.quote, index + 1)
+      }
+      if (occurrences.length === 0) continue
+      const best = occurrences.length === 1
+        ? occurrences[0]!
+        : occurrences.reduce((left, right) => {
+          const score = (at: number): number =>
+            (annotation.contextBefore !== null && markdown.slice(Math.max(0, at - annotation.contextBefore.length), at).endsWith(annotation.contextBefore) ? 1 : 0)
+            + (annotation.contextAfter !== null && markdown.slice(at + annotation.quote.length, at + annotation.quote.length + annotation.contextAfter.length).startsWith(annotation.contextAfter) ? 1 : 0)
+          return score(right) > score(left) ? right : left
+        })
+      this.repository.updateDocumentAnnotationOffsets(annotation.id, best, best + annotation.quote.length, now)
+    }
+  }
+
+  startReviewFromContent(projectId: string, title: string, content: string, sourceUrl?: string | null): DocumentReviewDetail {
     const project = this.requireProject(projectId)
     const card = this.cards.create({ projectId, type: 'requirement', title: `文档审阅｜${project.name}｜${title}`, body: content, acceptanceCriteria: '文档内容已复核并由人工确认。', columnKey: 'review', reviewKind: 'document', priority: 'medium', tags: ['文档审阅', project.name] }, 'system')
-    const review = this.createCardReview(card.id, projectId, content)
+    const review = this.createCardReview(card.id, projectId, content, sourceUrl ?? null)
     return { review, markdown: content, annotations: [] }
   }
 
@@ -177,6 +209,8 @@ export class DocumentReviewService {
     const now = this.now()
     const annotation = this.repository.insertDocumentAnnotation({
       id: this.id(),
+      contextBefore: markdown.slice(Math.max(0, input.startOffset - 40), input.startOffset),
+      contextAfter: markdown.slice(input.endOffset, input.endOffset + 40),
       reviewId,
       startOffset: input.startOffset,
       endOffset: input.endOffset,
@@ -218,11 +252,20 @@ export class DocumentReviewService {
     return this.repository.updateDocumentReview(review.id, 'approved', this.hash(markdown), this.now())
   }
 
-  createCardReview(cardId: string, projectId: string, content: string): DocumentReview {
+  /** 远程/导入文档刷新：用新抓取的正文替换卡片内容并重算 hash + 重锚批注。 */
+  refreshWithContent(reviewId: string, markdown: string): DocumentReviewDetail {
+    const review = this.requireReview(reviewId)
+    this.cards.update(review.cardId, { body: markdown }, 'system')
+    this.repository.updateDocumentReview(review.id, 'reviewing', this.hash(markdown), this.now())
+    this.reanchorAnnotations(review.id, markdown)
+    return this.detail(review.id)
+  }
+
+  createCardReview(cardId: string, projectId: string, content: string, sourceUrl: string | null = null): DocumentReview {
     const now = this.now()
     return this.repository.insertDocumentReview({
       id: this.id(), projectId, cardId, filePath: `card:${cardId}`,
-      contentHash: this.hash(content), status: 'reviewing', createdAt: now, updatedAt: now,
+      sourceUrl, contentHash: this.hash(content), status: 'reviewing', createdAt: now, updatedAt: now,
     })
   }
 
@@ -232,7 +275,17 @@ export class DocumentReviewService {
     return this.repository.updateDocumentReview(review.id, 'changes_requested', review.contentHash, this.now())
   }
 
+  /** 路径是否落在项目知识目录内（隔离判定）。 */
+  private insideKnowledgeDirectory(projectId: string, filePath: string): boolean {
+    const project = this.repository.getProject(projectId)
+    if (project === null) return false
+    const knowledge = project.knowledgeDirectory
+    const candidate = resolve(filePath)
+    return candidate === knowledge || candidate.startsWith(`${knowledge}${sep}`)
+  }
+
   private readConfiguredFile(projectId: string, filePath: string): string {
+    invariant(!this.insideKnowledgeDirectory(projectId, filePath), 'validation', '知识库文件不参与文档审阅')
     const normalized = resolve(filePath)
     invariant(['.md', '.mdx'].includes(extname(normalized).toLowerCase()), 'validation', 'Only Markdown documents can be reviewed')
     let realCandidate: string

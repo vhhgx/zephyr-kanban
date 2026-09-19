@@ -11,6 +11,40 @@ afterEach(() => {
 })
 
 describe('KnowledgeService', () => {
+  it('keeps a manually disabled injection flag across reindex and refuses INDEX injection', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-knowledge-inject-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Atlas', path: directory })
+    core.knowledge.initialize(project.id)
+
+    core.knowledge.setInjected(project.id, 'DECISIONS.md', false)
+    core.knowledge.reindex(project.id)
+    expect(core.knowledge.entries(project.id).find(item => item.filePath === 'DECISIONS.md')?.injected).toBe(false)
+
+    expect(() => core.knowledge.setInjected(project.id, 'INDEX.md', true)).toThrow('INDEX.md')
+    core.close()
+  })
+
+  it('archives a rejected knowledge proposal instead of leaving it on the board', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-knowledge-reject-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Atlas', path: directory })
+    core.knowledge.initialize(project.id)
+    const result = core.knowledge.memoryWrite(project.id, {
+      type: 'convention', title: '错误处理约定', content: '所有外部调用都要包 try/catch。', targetFile: 'CONVENTIONS.md',
+    })
+    expect(result.status).toBe('proposed')
+    if (result.status !== 'proposed') throw new Error('proposal expected')
+    const cardId = result.reviewCardId
+    core.workflow.reject(cardId, 'reject-1', '这条约定描述不准确')
+    const rejected = core.repository.getCard(cardId)
+    expect(rejected?.archivedAt).not.toBeNull()
+    expect(rejected?.body).toBe('')
+    core.close()
+  })
+
   it('creates, indexes and injects knowledge in a stable order', () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-knowledge-'))
     directories.push(directory)

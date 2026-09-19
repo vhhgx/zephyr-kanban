@@ -193,7 +193,9 @@ export class WorkflowEngine {
     }
     if (card.reviewKind === 'document') {
       this.documents.approveByCard(cardId)
-      this.fanOutFeatures(card)
+      // 只有「需求转文档」的审阅卡（sourceCardId 指向原需求卡）批准后才裂变功能卡；
+      // 本地文件/远程文档的审阅批准仅归档，不拆卡。
+      if (card.sourceCardId !== null) this.fanOutFeatures(card)
       const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' })
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
       return { ...result, trigger: null }
@@ -235,6 +237,13 @@ export class WorkflowEngine {
     if (card.type === 'acceptance') this.assertProjectActive(card.projectId)
     this.comments.add(cardId, feedback)
     if (card.reviewKind === 'document') this.documents.requestChangesByCard(cardId)
+    // 知识修改提案被驳回即作废：清空提案体并归档，不残留在看板。
+    if (card.reviewKind === 'knowledge_change') {
+      this.cards.update(cardId, { body: '', acceptanceCriteria: '' }, 'human')
+      this.cards.archive(cardId)
+      this.emit({ type: 'board', projectId: card.projectId, cardId, payload: this.requireCard(cardId) })
+      return { card: this.requireCard(cardId), transition: { id: `knowledge-reject:${card.id}:${requestId}`, cardId, fromColumnKey: card.columnKey, toColumnKey: card.columnKey, triggeredBy: 'manual', requestId, createdAt: this.now() }, replayed: false, trigger: null }
+    }
     const result = card.type === 'acceptance' && options.resumeDevelopment === false
       ? this.cards.move(cardId, { toColumnKey: 'dev', requestId, triggeredBy: 'manual' })
       : card.type === 'acceptance'
@@ -341,6 +350,12 @@ export class WorkflowEngine {
       triggeredBy: 'manual',
     }).card))
     if (version?.trim()) for (const card of released) this.comments.add(card.id, `[发布版本] ${version.trim()}`)
+    // 审查来源的缺陷卡上线时回写修复完成，便于复审对账"这条已修"。
+    for (const card of released) {
+      if (card.type === 'bug' && card.reviewBatchId !== null) {
+        this.comments.add(card.id, `修复完成并发布（来源审查批次 ${card.reviewBatchId.slice(0, 8)}）。`, 'system')
+      }
+    }
     return released
   }
 
@@ -694,13 +709,42 @@ export class WorkflowEngine {
     const card = this.requireCard(cardId)
     const result = await this.launchOrReplay(card, action === 'run_development'
       ? 'Implement the card completely. Run relevant verification before finishing.'
-      : 'Continue the card using the latest human comments as additional instructions.', options, triggerId, recoveryExecution)
+      : this.conversationInstruction(card), options, triggerId, recoveryExecution)
     if (result.exitCode !== 0) throw new Error(`Agent execution failed: ${result.summary}`)
     this.applyMemoryWrites(card.projectId, result.summary)
     if (action === 'run_development' && result.exitCode === 0) {
       await this.completeDevelopment(cardId, recoveryExecution?.id ?? this.repository.listExecutions(cardId)[0]?.id ?? this.id())
     }
     return result
+  }
+
+  /**
+   * 对话/返工指令：文档审阅卡且有未解决批注时，改成「逐条批注」的结构化指令，
+   * 让 Agent 按编号对应处理并在回复中逐条说明，避免把整段批注当自由文本理解。
+   */
+  private conversationInstruction(card: Card): string {
+    const fallback = 'Continue the card using the latest human comments as additional instructions.'
+    if (card.reviewKind !== 'document') return fallback
+    const review = this.repository.getDocumentReviewByCard(card.id)
+    if (review === null) return fallback
+    const open = this.repository.listDocumentAnnotations(review.id).filter(item => item.status === 'open')
+    if (open.length === 0) return fallback
+    const items = open.map((annotation, index) => [
+      `### 批注 ${index + 1}（偏移 ${annotation.startOffset}-${annotation.endOffset}）`,
+      `原文引用：`,
+      `> ${annotation.quote.replace(/\n/g, ' ')}`,
+      annotation.contextBefore === null && annotation.contextAfter === null
+        ? ''
+        : `上下文：…${annotation.contextBefore ?? ''}【引用】${annotation.contextAfter ?? ''}…`,
+      `修改要求：${annotation.comment}`,
+    ].filter(line => line !== '').join('\n'))
+    return [
+      `请逐条处理文档 ${review.filePath} 的以下 ${open.length} 条人工批注，直接编辑磁盘上的该文件；`,
+      '只改批注指出的内容，不要顺手重写其它段落；',
+      '完成后在回复中按「批注 N：处理结果」逐条说明你做了什么。',
+      '',
+      ...items,
+    ].join('\n')
   }
 
   private async splitTasks(
@@ -752,7 +796,7 @@ export class WorkflowEngine {
     const card = this.requireCard(cardId)
     invariant(card.type === 'project', 'validation', 'Project review requires a project card')
     const reviewScope = this.normalizeReviewScope(options.reviewScope)
-    const instruction = this.reviewInstruction(reviewScope)
+    const instruction = this.reviewInstruction(reviewScope, this.existingBugBrief(card.id))
     // 多模型交叉审查：≥2 个可用 adapter 时走批次编排（并行审计 + 仲裁综合）。
     const auditAdapters = (options.adapterTypes ?? []).filter(type => this.adapters.has(type))
     if (auditAdapters.length >= 2 && recoveryExecution === undefined) {
@@ -764,7 +808,24 @@ export class WorkflowEngine {
     this.applyReviewOutput(card, result.summary, [])
   }
 
-  private reviewInstruction(reviewScope: readonly ProjectReviewScope[]): string {
+  /** 既有缺陷卡清单：复审时注入，模型据此标注与旧卡的关系，避免重复报告。 */
+  private existingBugBrief(projectCardId: string): string {
+    const bugs = this.repository.listCardsBySourceIncludingArchived(projectCardId, 'bug')
+    if (bugs.length === 0) return ''
+    const lines = bugs.slice(0, 50).map(bug => {
+      const state = bug.archivedAt !== null ? '已归档'
+        : bug.columnKey === 'done' ? '已修复'
+        : '待修'
+      return `- [${state}] ${bug.title}`
+    })
+    return [
+      '以下是该项目既有的缺陷卡及其状态，复审时不要重复报告：',
+      ...lines,
+      '若你的发现与某张既有卡是同一条目，在该 bug 对象里加 "existing":"<既有卡标题>"。已修复/已归档的卡再次被报告意味着复现或未修复，请明确说明。',
+    ].join('\n')
+  }
+
+  private reviewInstruction(reviewScope: readonly ProjectReviewScope[], existingBugBrief: string): string {
     const scopeInstructions: Readonly<Record<ProjectReviewScope, string>> = {
       architecture: 'Describe the project purpose, runtime shape, architecture and important module boundaries.',
       bugs: 'Find concrete bugs and risks supported by repository evidence.',
@@ -780,6 +841,7 @@ export class WorkflowEngine {
       '{"overview":"...","bugs":[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none","sources":["codex","kimi"]}]}',
       '<<<END_PROJECT_REVIEW>>>',
       'Set each bug priority from its severity: 高风险/P0 → high, 中风险/P1 → medium, 低风险/P2 → low; omit when unclear.',
+      ...(existingBugBrief === '' ? [] : ['', existingBugBrief]),
     ].join('\n')
   }
 
@@ -815,12 +877,14 @@ export class WorkflowEngine {
     // 全部失败或仅一份成功时没有仲裁价值，直接用唯一一份（或报错），避免浪费一次调用。
     if (succeeded.length === 0) throw new Error(`Project review failed: ${audits.map(item => `${item.type}: ${item.summary}`).join(' | ')}`)
     if (succeeded.length === 1) {
-      this.applyReviewOutput(card, succeeded[0]!.summary, [])
+      this.applyReviewOutput(card, succeeded[0]!.summary, [], batchId)
       return
     }
+    // 仲裁者默认排除审计者（避免自己验证自己）；没有可用候选时才回退。
+    const nonAuditor = [...this.adapters.keys()].find(type => !auditAdapters.includes(type))
     const arbiterType = options.arbiterAdapter !== undefined && this.adapters.has(options.arbiterAdapter)
       ? options.arbiterAdapter
-      : succeeded[0]!.type
+      : nonAuditor ?? succeeded[0]!.type
     const reports = succeeded.map(item => `## ${item.type} 的审计结论\n${Array.from(item.summary).slice(0, 4000).join('')}`).join('\n\n')
     const missing = audits.filter(item => item.exitCode !== 0).map(item => item.type)
     const arbiterInstruction = [
@@ -844,14 +908,19 @@ export class WorkflowEngine {
       { batchId, role: 'arbiter', concurrent: true },
     )
     if (arbiter.exitCode !== 0) throw new Error(`Project review arbiter failed: ${arbiter.summary}`)
-    this.applyReviewOutput(card, arbiter.summary, Array.from(new Set(succeeded.map(item => item.type))))
+    this.applyReviewOutput(card, arbiter.summary, Array.from(new Set(succeeded.map(item => item.type))), batchId)
   }
 
   /** 解析审查输出：更新项目卡概览并裂变缺陷卡（带发现来源标签）。 */
-  private applyReviewOutput(card: Card, summary: string, crossCheckedBy: readonly string[]): void {
+  /** 标题规范化：复审去重对大小写/标点/空白不敏感（措辞微调不重复建卡）。 */
+  private normalizeBugTitle(title: string): string {
+    return title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+  }
+
+  private applyReviewOutput(card: Card, summary: string, crossCheckedBy: readonly string[], batchId: string | null = null): void {
     const match = PROJECT_REVIEW_PATTERN.exec(summary)
     let overview = summary
-    let bugs: (ParsedTask & { sources?: unknown })[] = []
+    let bugs: (ParsedTask & { sources?: unknown; existing?: unknown })[] = []
     if (match !== null) {
       const parsed = JSON.parse(match[1]!) as { overview?: unknown; bugs?: unknown }
       invariant(typeof parsed.overview === 'string' && parsed.overview.trim().length > 0, 'validation', 'Project overview is invalid')
@@ -859,23 +928,44 @@ export class WorkflowEngine {
       overview = parsed.overview
       bugs = parsed.bugs.flatMap(item => {
         if (typeof item !== 'object' || item === null) return []
-        const value = item as Partial<ParsedTask> & { sources?: unknown }
+        const value = item as Partial<ParsedTask> & { sources?: unknown; existing?: unknown }
         return typeof value.title === 'string' && value.title.trim() !== ''
-          ? [{ ...value, title: value.title } as ParsedTask & { sources?: unknown }]
+          ? [{ ...value, title: value.title } as ParsedTask & { sources?: unknown; existing?: unknown }]
           : []
       })
     }
     this.cards.update(card.id, { body: overview }, 'agent')
-    const existingBugs = this.repository.findCardsBySource(card.id, 'bug')
+    // 去重集含已归档/已完成卡：复审不得因为卡被收起来而重报同一缺陷。
+    const existingBugs = this.repository.listCardsBySourceIncludingArchived(card.id, 'bug')
+    const reportedKeys = new Set<string>()
     for (const bug of bugs) {
-      if (existingBugs.some(existing => existing.title === bug.title
-        && existing.body === (bug.body ?? '')
-        && existing.acceptanceCriteria === (bug.acceptanceCriteria ?? ''))) continue
       const bugPriority = normalizeAgentPriority(bug.priority)
       const sources = Array.isArray(bug.sources)
         ? bug.sources.filter((item): item is string => typeof item === 'string')
         : crossCheckedBy
-      const confidence = sources.length >= 2 ? `共识×${sources.length}` : sources[0]
+      const confidence = sources.length >= 2 ? `共识×${sources.length} ${sources.join('+')}` : sources[0]
+      const matchExisting = existingBugs.find(existing =>
+        this.normalizeBugTitle(existing.title) === this.normalizeBugTitle(bug.title)
+        || (typeof bug.existing === 'string' && this.normalizeBugTitle(existing.title) === this.normalizeBugTitle(bug.existing)),
+      )
+      if (matchExisting !== undefined) {
+        reportedKeys.add(matchExisting.id)
+        // 已有卡：刷新正文/验收/标签；已完成的卡被再次报告 = 复现或未修好，复活回待开发
+        this.cards.update(matchExisting.id, {
+          body: bug.body ?? '',
+          acceptanceCriteria: bug.acceptanceCriteria ?? '',
+          ...(bugPriority === undefined ? {} : { priority: bugPriority }),
+          tags: [...new Set([...matchExisting.tags, '交叉审查', ...(confidence === undefined ? [] : [confidence])])],
+        }, 'agent')
+        if (matchExisting.columnKey === 'done' || matchExisting.archivedAt !== null) {
+          this.comments.add(matchExisting.id, '复审再次报告该缺陷：可能未修复或已复现，卡片已复活。', 'system')
+          if (matchExisting.archivedAt !== null) this.cards.restore(matchExisting.id)
+          if (this.requireCard(matchExisting.id).columnKey === 'done') {
+            this.cards.move(matchExisting.id, { toColumnKey: 'ready', requestId: `review-revive:${matchExisting.id}:${this.now()}`, triggeredBy: 'automatic' })
+          }
+        }
+        continue
+      }
       this.cards.create({
         projectId: card.projectId,
         type: 'bug',
@@ -885,12 +975,19 @@ export class WorkflowEngine {
         ...(bugPriority === undefined ? {} : { priority: bugPriority }),
         columnKey: 'ready',
         sourceCardId: card.id,
+        reviewBatchId: batchId,
         ...(confidence === undefined ? {} : { tags: ['交叉审查', confidence] }),
       }, 'agent')
     }
+    // 本轮未被报告的已完成缺陷 → 标记"复审未复现"（修好的证据）。
+    for (const existing of existingBugs) {
+      if (existing.columnKey === 'done' && !reportedKeys.has(existing.id)) {
+        this.comments.add(existing.id, '本轮复审未再报告该缺陷，视为已修复。', 'system')
+      }
+    }
     this.knowledge.memoryWrite(card.projectId, {
       type: 'finding',
-      title: 'Initial project review',
+      title: batchId === null ? 'Initial project review' : `项目交叉审查（批次 ${batchId.slice(0, 8)}）`,
       content: Array.from(overview).slice(0, 500).join(''),
       targetFile: 'OVERVIEW.md',
     })

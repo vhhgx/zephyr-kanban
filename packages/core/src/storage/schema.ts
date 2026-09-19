@@ -55,6 +55,7 @@ export interface CardRow {
   archived_at: number | null
   git_branch: string | null
   worktree_path: string | null
+  review_batch_id: string | null
   created_at: number
   updated_at: number
 }
@@ -94,6 +95,7 @@ export interface DocumentReviewRow {
   project_id: string
   card_id: string
   file_path: string
+  source_url: string | null
   content_hash: string
   status: DocumentReviewStatus
   created_at: number
@@ -106,6 +108,8 @@ export interface DocumentAnnotationRow {
   start_offset: number
   end_offset: number
   quote: string
+  context_before: string | null
+  context_after: string | null
   comment: string
   status: DocumentAnnotationStatus
   created_at: number
@@ -248,6 +252,7 @@ export function toCard(row: CardRow): Card {
     archivedAt: row.archived_at,
     gitBranch: row.git_branch ?? null,
     worktreePath: row.worktree_path ?? null,
+    reviewBatchId: row.review_batch_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -289,6 +294,7 @@ export function toDocumentReview(row: DocumentReviewRow): DocumentReview {
     projectId: row.project_id,
     cardId: row.card_id,
     filePath: row.file_path,
+    sourceUrl: row.source_url ?? null,
     contentHash: row.content_hash,
     status: row.status,
     createdAt: row.created_at,
@@ -303,6 +309,8 @@ export function toDocumentAnnotation(row: DocumentAnnotationRow): DocumentAnnota
     startOffset: row.start_offset,
     endOffset: row.end_offset,
     quote: row.quote,
+    contextBefore: row.context_before ?? null,
+    contextAfter: row.context_after ?? null,
     comment: row.comment,
     status: row.status,
     createdAt: row.created_at,

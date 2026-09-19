@@ -8,6 +8,33 @@ const directories: string[] = []
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }) })
 
 describe('DocumentReviewService', () => {
+  it('re-anchors open annotations after the document changes', () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-reanchor-'))
+    const documentPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-reanchor-root-'))
+    directories.push(projectPath, documentPath)
+    const filePath = join(documentPath, 'spec.md')
+    const original = '# Spec\n\nThe API trusts all callers.\n'
+    writeFileSync(filePath, original)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Docs', path: projectPath })
+    core.documents.addRoot(project.id, 'Docs', documentPath)
+    const detail = core.documents.startReview(project.id, filePath)
+    const start = original.indexOf('trusts all callers')
+    const annotation = core.documents.annotate(detail.review.id, {
+      startOffset: start, endOffset: start + 'trusts all callers'.length,
+      quote: 'trusts all callers', sourceText: 'trusts all callers', comment: '需要鉴权',
+    })
+
+    // 文档前部插入一段，offset 漂移
+    writeFileSync(filePath, `# Spec\n\n前置说明。\n\nThe API trusts all callers.\n`)
+    core.documents.refresh(detail.review.id)
+
+    const refreshed = core.documents.detail(detail.review.id).annotations.find(item => item.id === annotation.id)!
+    expect(refreshed.startOffset).toBeGreaterThan(annotation.startOffset)
+    expect(core.documents.detail(detail.review.id).markdown.slice(refreshed.startOffset, refreshed.endOffset)).toBe('trusts all callers')
+    core.close()
+  })
+
   it('reviews Markdown from a configured external root with anchored comments', () => {
     const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-project-'))
     const documentPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-root-'))

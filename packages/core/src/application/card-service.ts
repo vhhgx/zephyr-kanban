@@ -70,6 +70,7 @@ export class CardService {
         reviewKind: input.reviewKind ?? null,
         sourceCardId: input.sourceCardId ?? null,
         parentCardId: input.parentCardId ?? null,
+        reviewBatchId: input.reviewBatchId ?? null,
         priority: input.priority ?? 'none',
         tags: this.normalizeTags(input.tags ?? []),
         dueAt: input.dueAt ?? null,
