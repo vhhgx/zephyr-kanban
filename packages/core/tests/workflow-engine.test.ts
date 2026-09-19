@@ -585,6 +585,30 @@ describe('WorkflowEngine', () => {
     core.close()
   })
 
+  it('approving a plain document review archives it without fanning out feature cards', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-doc-approve-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Docs', path: directory })
+    core.knowledge.initialize(project.id)
+
+    // 普通文档审阅（远程/导入入口，sourceCardId 为空）：批准只归档，不裂变功能卡
+    const detail = core.documents.startReviewFromContent(project.id, 'readme.md', '# 发布说明\n\n## 安装\n\n## 使用\n')
+    core.workflow.approve(detail.review.cardId, 'approve-plain-doc')
+    expect(core.repository.findCardsBySource(detail.review.cardId, 'feature')).toHaveLength(0)
+    expect(core.repository.getCard(detail.review.cardId)?.columnKey).toBe('done')
+
+    // 需求转文档来源：批准后仍按章节裂变功能卡
+    const requirement = core.cards.create({ projectId: project.id, type: 'requirement', title: '导出审计日志', body: '正文' })
+    const converted = core.workflow.convertRequirementToDocument(requirement.id, 'convert-1')
+    const convertedReview = core.repository.getDocumentReviewByCard(converted.reviewCard.id)!
+    core.documents.refreshWithContent(convertedReview.id, '## F-01 导出接口\n- T-01 实现导出\n\n## F-02 权限校验\n')
+    core.workflow.approve(converted.reviewCard.id, 'approve-requirement-doc')
+    const features = core.repository.findCardsBySource(converted.reviewCard.id, 'feature')
+    expect(features.length).toBeGreaterThan(0)
+    core.close()
+  })
+
   it('re-review does not recreate existing defects and revives done cards reported again', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-rereview-'))
     directories.push(directory)

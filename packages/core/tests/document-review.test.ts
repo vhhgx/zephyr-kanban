@@ -8,6 +8,48 @@ const directories: string[] = []
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }) })
 
 describe('DocumentReviewService', () => {
+  it('never exposes knowledge files even when the document root covers the project', () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-knowledge-'))
+    directories.push(projectPath)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Atlas', path: projectPath })
+    core.knowledge.initialize(project.id)
+    // 把项目根（含 .kanflow）加为文档根
+    core.documents.addRoot(project.id, '项目根', projectPath)
+
+    const files = core.documents.files(project.id).map(file => file.path)
+    expect(files.some(path => path.includes('.kanflow'))).toBe(false)
+
+    // 直接对知识文件发起审阅也要被拒绝
+    expect(() => core.documents.startReview(project.id, join(projectPath, '.kanflow', 'OVERVIEW.md')))
+      .toThrow('知识库文件不参与文档审阅')
+    core.close()
+  })
+
+  it('refreshes a remote review by replacing its content and re-anchoring annotations', () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-remote-refresh-'))
+    directories.push(projectPath)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Remote', path: projectPath })
+    core.knowledge.initialize(project.id)
+    const first = '# 远程文档\n\n旧内容在这里。\n'
+    const detail = core.documents.startReviewFromContent(project.id, 'remote.md', first, 'https://example.com/spec.md')
+    expect(core.repository.getDocumentReview(detail.review.id)?.sourceUrl).toBe('https://example.com/spec.md')
+    const at = first.indexOf('旧内容在这里')
+    core.documents.annotate(detail.review.id, {
+      startOffset: at, endOffset: at + '旧内容在这里'.length,
+      quote: '旧内容在这里', sourceText: '旧内容在这里', comment: '需要更新',
+    })
+
+    const updated = core.documents.refreshWithContent(detail.review.id, '# 远程文档\n\n前缀。\n\n新内容在这里。\n')
+    expect(updated.markdown).toContain('新内容在这里')
+    expect(core.repository.getCard(detail.review.cardId)?.body).toContain('新内容在这里')
+    // 旧批注在新正文里找不到 → 保持原样（前端会标失锚），不会指向错误位置
+    const annotation = updated.annotations[0]!
+    expect(updated.markdown.slice(annotation.startOffset, annotation.endOffset)).not.toBe('旧内容在这里')
+    core.close()
+  })
+
   it('re-anchors open annotations after the document changes', () => {
     const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-reanchor-'))
     const documentPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-reanchor-root-'))
