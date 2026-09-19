@@ -197,6 +197,34 @@ function captureSelection(): void {
   void nextTick(() => document.querySelector<HTMLTextAreaElement>('.selection-comment textarea')?.focus())
 }
 
+/**
+ * 移动端/平板无法稳定划词：点按某个段落块即评论整块。
+ * 渲染时 markdown-it 给每个块级 token 注入了源码锚点（data-zk-source-start/end），
+ * 直接把块源码区间作为批注目标，不做选区猜测。桌面端真实划词不受影响（有选区时不触发）。
+ */
+function handleBlockTap(event: MouseEvent): void {
+  if (review.value === null) return
+  const browserSelection = window.getSelection()
+  if (browserSelection !== null && !browserSelection.isCollapsed && (browserSelection.toString().trim().length >= 2)) return
+  const target = event.target as Node
+  const block = sourceElement(target, '[data-zk-source-start][data-zk-source-end]')
+  if (block === null) return
+  const blockStart = Number(block.dataset.zkSourceStart)
+  const blockEnd = Number(block.dataset.zkSourceEnd)
+  if (!Number.isInteger(blockStart) || !Number.isInteger(blockEnd) || blockEnd <= blockStart) return
+  const sourceText = review.value.markdown.slice(blockStart, blockEnd)
+  const quote = block.textContent?.trim() ?? ''
+  if (quote.length < 2) return
+  selection.value = { startOffset: blockStart, endOffset: blockEnd, quote, sourceText }
+  const range = document.createRange()
+  range.selectNodeContents(block)
+  selectionRange.value = range
+  updateSelectionPosition()
+  annotationComment.value = ''
+  error.value = null
+  void nextTick(() => document.querySelector<HTMLTextAreaElement>('.selection-comment textarea')?.focus())
+}
+
 async function addAnnotation(): Promise<void> {
   if (review.value === null || selection.value === null || !annotationComment.value.trim()) return
   busy.value = true
@@ -374,8 +402,9 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else class="document-review-workspace">
-            <main ref="documentHost" class="review-document" @mouseup="captureSelection">
+            <main ref="documentHost" class="review-document" @mouseup="captureSelection" @click="handleBlockTap">
               <div class="review-file-bar"><code>{{ review.review.filePath }}</code><button type="button" title="重新读取文件" aria-label="重新读取文件" @click="refreshReview"><RefreshCw :size="15" /></button></div>
+              <p class="review-tap-hint">点按段落即可评论；桌面端也可划词选择片段评论</p>
               <article class="vp-doc" v-html="rendered" />
             </main>
             <aside class="annotation-rail">

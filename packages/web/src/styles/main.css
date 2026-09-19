@@ -4737,3 +4737,12 @@ a:focus-visible {
 .token-scopes { display: flex; flex-wrap: wrap; gap: 10px; color: #4e5650; font-size: 11px; }
 .token-scopes label { display: flex; align-items: center; gap: 5px; }
 .token-scopes input { width: 15px; height: 15px; accent-color: var(--accent); }
+
+/* 文档审阅：点按段落评论（移动端优先）。 */
+.review-tap-hint { margin: 8px 0 0; padding: 0 4px; color: var(--ink-muted); font-size: 10px; display: none; }
+@media (pointer: coarse) {
+  .review-tap-hint { display: block; }
+  .review-document .vp-doc > * { cursor: pointer; }
+}
+.review-document .vp-doc > * { border-radius: 6px; transition: background 140ms ease; }
+.review-document .vp-doc > *:hover { background: #f4f7f3; }
