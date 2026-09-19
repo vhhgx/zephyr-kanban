@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "pnpm --filter @zephyr-kanban/core build && pnpm --filter @zephyr-kanban/web build && pnpm --filter zephyr-kanban build && pnpm --filter @zephyr-kanban/harness-plugin build && pnpm --filter @zephyr-kanban/mobile build",
-    "dev": "pnpm --filter zephyr-kanban dev -- web",
+    "dev": "pnpm --filter zephyr-kanban dev web",
     "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
     "check": "pnpm typecheck && pnpm test && pnpm --filter @zephyr-kanban/core test:coverage && pnpm build"
