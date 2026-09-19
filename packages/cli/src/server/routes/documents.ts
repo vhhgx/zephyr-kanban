@@ -96,7 +96,8 @@ export function registerDocumentRoutes(server: FastifyInstance, core: KanbanCore
       if (!response.ok) throw new DomainError('unavailable', `Document fetch failed: HTTP ${response.status}`)
       const content = await readLimited(response)
       if (content.length > MAX_DOCUMENT_BYTES) throw new DomainError('validation', 'Document is too large')
-      return reply.status(201).send(core.documents.startReviewFromContent(request.params.id, typeof request.body?.title === 'string' ? request.body.title : parsed.pathname.split('/').pop() || '远程文档', content))
+      const title = typeof request.body?.title === 'string' ? request.body.title : parsed.pathname.split('/').pop() || '远程文档'
+      return reply.status(201).send(core.documents.startReviewFromContent(request.params.id, title, content, parsed.toString()))
     },
   )
 
@@ -104,9 +105,20 @@ export function registerDocumentRoutes(server: FastifyInstance, core: KanbanCore
     core.documents.detail(request.params.reviewId)
   ))
 
-  server.post<{ Params: { reviewId: string } }>('/api/v1/document-reviews/:reviewId/refresh', async request => (
-    core.documents.refresh(request.params.reviewId)
-  ))
+  server.post<{ Params: { reviewId: string } }>('/api/v1/document-reviews/:reviewId/refresh', async request => {
+    const detail = core.documents.detail(request.params.reviewId)
+    const sourceUrl = detail.review.sourceUrl
+    if (sourceUrl === null) return core.documents.refresh(request.params.reviewId)
+    // 远程文档：重新抓取源内容（本地文件与 card 型仍走 refresh 自身逻辑）。
+    let parsed: URL
+    try { parsed = new URL(sourceUrl) } catch { throw new DomainError('validation', 'Document URL is invalid') }
+    if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new DomainError('validation', 'Only plain HTTP(S) document URLs are allowed')
+    assertPublicHost(parsed)
+    const response = await fetch(parsed, { redirect: 'error' })
+    if (!response.ok) throw new DomainError('unavailable', `Document fetch failed: HTTP ${response.status}`)
+    const content = await readLimited(response)
+    return core.documents.refreshWithContent(request.params.reviewId, content)
+  })
 
   server.post<{
     Params: { reviewId: string }
