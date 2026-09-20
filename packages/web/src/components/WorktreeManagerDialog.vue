@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { GitBranch, GitMerge, Maximize2, RefreshCw, Trash2, X } from '@lucide/vue'
+import { GitBranch, GitMerge, Maximize2, RefreshCw, Trash2 } from '@lucide/vue'
 import { api, type ManagedWorktree } from '../api/client.ts'
+import BaseDialog from './BaseDialog.vue'
 
 const emit = defineEmits<{ close: []; openCard: [cardId: string]; changed: [] }>()
 const worktrees = ref<readonly ManagedWorktree[]>([])
@@ -59,17 +60,17 @@ async function run(item: ManagedWorktree, action: 'merge' | 'remove'): Promise<v
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner" @click.self="emit('close')">
-        <Dialog.Content class="dialog-content worktree-manager-dialog">
-          <header class="dialog-header">
-            <div><span class="eyebrow">WORKTREE MANAGER</span><Dialog.Title>工作树管理</Dialog.Title></div>
-            <button class="icon-button" type="button" aria-label="刷新" title="刷新" :disabled="loading" @click="load"><RefreshCw :size="17" /></button>
-            <Dialog.CloseTrigger class="icon-button" aria-label="关闭" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
-          </header>
-          <section class="dialog-body">
+  <BaseDialog
+    :open="true"
+    eyebrow="WORKTREE MANAGER"
+    title="工作树管理"
+    content-class="worktree-manager-dialog"
+    body-tag="section"
+    @close="emit('close')"
+  >
+    <template #header-extra>
+      <button class="icon-button" type="button" aria-label="刷新" title="刷新" :disabled="loading" @click="load"><RefreshCw :size="17" /></button>
+    </template>
             <p class="git-panel-hint">列出所有项目已开启的工作树。合并会先干跑检查冲突（有冲突则不落地），删除只移除工作树目录、保留分支。</p>
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
             <p v-else-if="notice" class="settings-saved">{{ notice }}</p>
@@ -109,12 +110,10 @@ async function run(item: ManagedWorktree, action: 'merge' | 'remove'): Promise<v
                 </li>
               </ul>
             </div>
-          </section>
-          <footer class="dialog-actions">
-            <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
-          </footer>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+    <template #actions>
+      <footer class="dialog-actions">
+        <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
+      </footer>
+    </template>
+  </BaseDialog>
 </template>

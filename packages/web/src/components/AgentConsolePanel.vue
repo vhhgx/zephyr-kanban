@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BookMarked, Bot, CircleStop, FileText, Play, RefreshCw, Send, StickyNote, Trash2, X } from '@lucide/vue'
 import type { AgentEvent, Card, Execution, Project, DocumentFile } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
-import { adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
+import { preferredPermissionMode } from '../agent-options.ts'
+import { useAgentSelection } from '../agent-selection.ts'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
@@ -33,8 +34,7 @@ const executions = ref<readonly Execution[]>([])
 const selectedCardId = ref('')
 const sessionCard = ref<Card | null>(null)
 const requirementSessionId = ref<string | null>(null)
-const adapterType = ref('')
-const permissionMode = ref('')
+const { adapterType, permissionMode, adapterOptions, permissionOptions } = useAgentSelection(runtime, 'write')
 const instruction = ref('')
 const documentPath = ref('')
 const documentPickerOpen = ref(false)
@@ -97,19 +97,11 @@ const availableCards = computed(() => props.cards.filter(card => card.projectId 
 const selectedCard = computed(() => availableCards.value.find(card => card.id === selectedCardId.value) ?? sessionCard.value)
 const activeExecution = computed(() => executions.value.find(item => item.cardId === selectedCardId.value
   && (item.status === 'pending' || item.status === 'running')) ?? null)
-const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
 const projectOptions = computed(() => props.projects.map(item => ({ value: item.id, label: item.name })))
 const sessionOptions = computed(() => [
   { value: '', label: '新需求会话（未绑定卡片）' },
   ...availableCards.value.map(card => ({ value: card.id, label: card.type === 'project' ? '项目审查' : card.title })),
 ])
-const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
-const permissionOptions = computed(() => permissionSelectOptions(adapter.value))
-
-watch(adapter, value => {
-  if (value === null) return
-  if (!value.permissionModes.includes(permissionMode.value)) permissionMode.value = preferredPermissionMode(value, 'write')
-})
 
 function append(stream: ConsoleLine['stream'], text: string, cardId: string | null = null): void {
   const previous = lines.value.at(-1)

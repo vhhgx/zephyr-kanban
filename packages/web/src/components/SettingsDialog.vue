@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Copy, KeyRound, LogOut, Settings, Trash2, X } from '@lucide/vue'
+import { Copy, KeyRound, LogOut, Settings, Trash2 } from '@lucide/vue'
 import type { GitSplitGranularity } from '@zephyr-kanban/core'
 import { api, type AccessTokenInfo, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
 import { adapterName, adapterSelectOptions } from '../agent-options.ts'
+import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 const emit = defineEmits<{ close: [] }>()
@@ -147,15 +148,14 @@ async function save(): Promise<void> {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner" @click.self="emit('close')">
-        <Dialog.Content class="dialog-content settings-dialog">
-          <header class="dialog-header">
-            <div><span class="eyebrow">GLOBAL SETTINGS</span><Dialog.Title>全局设置</Dialog.Title></div>
-            <Dialog.CloseTrigger class="icon-button" aria-label="关闭设置" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
-          </header>
+  <BaseDialog
+    :open="true"
+    eyebrow="GLOBAL SETTINGS"
+    title="全局设置"
+    content-class="settings-dialog"
+    close-aria-label="关闭设置"
+    @close="emit('close')"
+  >
           <section class="settings-section">
             <label class="settings-field">
               <span>默认 CLI Agent</span>
@@ -230,12 +230,11 @@ async function save(): Promise<void> {
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
             <p v-if="saved" class="settings-saved">已保存</p>
           </section>
-          <footer class="dialog-actions">
-            <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
-            <button class="button button-primary" type="button" :disabled="busy" @click="save"><Settings :size="15" /> {{ busy ? '正在保存' : '保存设置' }}</button>
-          </footer>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+    <template #actions>
+      <footer class="dialog-actions">
+        <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
+        <button class="button button-primary" type="button" :disabled="busy" @click="save"><Settings :size="15" /> {{ busy ? '正在保存' : '保存设置' }}</button>
+      </footer>
+    </template>
+  </BaseDialog>
 </template>

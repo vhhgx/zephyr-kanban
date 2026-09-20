@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { Dialog } from '@ark-ui/vue/dialog'
-import { Bot, Play, TerminalSquare, X } from '@lucide/vue'
+import { computed, onMounted, ref } from 'vue'
+import { Bot, Play, TerminalSquare } from '@lucide/vue'
 import type { Project } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
-import { adapterName, adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
+import { adapterName, permissionSelectOptions } from '../agent-options.ts'
+import { useAgentSelection } from '../agent-selection.ts'
+import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 export interface ToolLaunchInput {
@@ -22,20 +23,12 @@ const emit = defineEmits<{ cancel: []; launch: [input: ToolLaunchInput] }>()
 
 const projectId = ref(props.initialProjectId ?? props.projects[0]?.id ?? '')
 const runtime = ref<RuntimeInfo | null>(null)
-const adapterType = ref('')
-const permissionMode = ref('')
+const { adapterType, permissionMode, adapter } = useAgentSelection(runtime, 'write')
 const loading = ref(props.kind === 'agent')
 const error = ref<string | null>(null)
 
 const project = computed(() => props.projects.find(item => item.id === projectId.value) ?? null)
-const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
 const projectOptions = computed(() => props.projects.map(item => ({ value: item.id, label: item.name, hint: item.path })))
-
-watch(adapter, value => {
-  if (value !== null && !value.permissionModes.includes(permissionMode.value)) {
-    permissionMode.value = preferredPermissionMode(value, 'write')
-  }
-})
 
 onMounted(async () => {
   if (props.kind !== 'agent') return
@@ -65,18 +58,16 @@ function launch(): void {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }" :close-on-interact-outside="false">
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner execution-launch-positioner" @click.self="emit('cancel')">
-        <Dialog.Content class="dialog-content tool-launch-dialog">
-          <header class="dialog-header">
-            <div>
-              <span class="eyebrow">{{ kind === 'terminal' ? 'NEW TERMINAL' : 'NEW AGENT WORKSPACE' }}</span>
-              <Dialog.Title>{{ kind === 'terminal' ? '打开项目终端' : '打开 Agent 工作台' }}</Dialog.Title>
-            </div>
-            <button class="icon-button" type="button" aria-label="取消启动" title="关闭" @click="emit('cancel')"><X :size="18" /></button>
-          </header>
+  <BaseDialog
+    :open="true"
+    :eyebrow="kind === 'terminal' ? 'NEW TERMINAL' : 'NEW AGENT WORKSPACE'"
+    :title="kind === 'terminal' ? '打开项目终端' : '打开 Agent 工作台'"
+    content-class="tool-launch-dialog"
+    positioner-class="execution-launch-positioner"
+    close-mode="button"
+    close-aria-label="取消启动"
+    @close="emit('cancel')"
+  >
 
           <section class="launch-section">
             <label class="launch-project-select">
@@ -109,21 +100,20 @@ function launch(): void {
             </label>
           </section>
 
-          <footer class="dialog-actions">
-            <button class="button button-secondary" type="button" @click="emit('cancel')">取消</button>
-            <button
-              class="button button-primary"
-              type="button"
-              :disabled="project === null || loading || (kind === 'agent' && !adapter?.available)"
-              @click="launch"
-            >
-              <TerminalSquare v-if="kind === 'terminal'" :size="16" />
-              <Play v-else :size="16" />
-              {{ kind === 'terminal' ? '新建终端' : '打开工作台' }}
-            </button>
-          </footer>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+    <template #actions>
+      <footer class="dialog-actions">
+        <button class="button button-secondary" type="button" @click="emit('cancel')">取消</button>
+        <button
+          class="button button-primary"
+          type="button"
+          :disabled="project === null || loading || (kind === 'agent' && !adapter?.available)"
+          @click="launch"
+        >
+          <TerminalSquare v-if="kind === 'terminal'" :size="16" />
+          <Play v-else :size="16" />
+          {{ kind === 'terminal' ? '新建终端' : '打开工作台' }}
+        </button>
+      </footer>
+    </template>
+  </BaseDialog>
 </template>

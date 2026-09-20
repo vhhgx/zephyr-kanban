@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import {
   ArrowLeft,
@@ -17,7 +17,7 @@ import {
 } from '@lucide/vue'
 import type { DocumentAnnotation, DocumentFile, DocumentRoot, Project } from '@zephyr-kanban/core'
 import { api, type DocumentReviewDetail, type RuntimeInfo } from '../api/client.ts'
-import { adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
+import { useAgentSelection } from '../agent-selection.ts'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
@@ -42,24 +42,14 @@ const documentHost = ref<HTMLElement | null>(null)
 const busy = ref(false)
 const error = ref<string | null>(null)
 const runtime = ref<RuntimeInfo | null>(null)
-const adapterType = ref('')
-const permissionMode = ref('')
 const viewMode = ref<'floating' | 'modal' | 'drawer'>('floating')
 const rejecting = ref(false)
 const rejectFeedback = ref('')
 
 const activeProject = computed(() => props.projects.find(project => project.id === projectId.value) ?? null)
+const { adapterType, permissionMode, adapter, adapterOptions, permissionOptions } = useAgentSelection(runtime, 'write')
 const openAnnotations = computed(() => review.value?.annotations.filter(item => item.status === 'open') ?? [])
-const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
 const projectOptions = computed(() => props.projects.map(project => ({ value: project.id, label: project.name })))
-const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
-const permissionOptions = computed(() => permissionSelectOptions(adapter.value))
-
-watch(adapter, value => {
-  if (value !== null && !value.permissionModes.includes(permissionMode.value)) {
-    permissionMode.value = preferredPermissionMode(value, 'write')
-  }
-})
 
 async function loadIndex(): Promise<void> {
   if (!projectId.value) return

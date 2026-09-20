@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Check, GitBranch, Plus, X } from '@lucide/vue'
+import { Check, GitBranch, Plus } from '@lucide/vue'
 import type { Project } from '@zephyr-kanban/core'
 import { api, type GitBranch as BranchInfo } from '../api/client.ts'
+import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{ project: Project }>()
@@ -70,15 +71,13 @@ async function create(): Promise<void> {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner" @click.self="emit('close')">
-        <Dialog.Content class="dialog-content project-git-dialog">
-          <header class="dialog-header">
-            <div><span class="eyebrow">GIT BRANCHES</span><Dialog.Title>{{ project.name }} 的分支</Dialog.Title></div>
-            <Dialog.CloseTrigger class="icon-button" aria-label="关闭" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
-          </header>
+  <BaseDialog
+    :open="true"
+    eyebrow="GIT BRANCHES"
+    :title="`${project.name} 的分支`"
+    content-class="project-git-dialog"
+    @close="emit('close')"
+  >
           <section class="git-panel-body">
             <p class="git-panel-hint">开发主分支决定工作树从哪个分支拉出、验收通过后合回哪里；未设置时自动探测（origin/HEAD → main → master）。</p>
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
@@ -109,11 +108,10 @@ async function create(): Promise<void> {
               <button v-if="devBranch !== null" class="button button-secondary branch-reset" type="button" :disabled="busy" @click="setDev(null)">恢复自动探测</button>
             </template>
           </section>
-          <footer class="dialog-actions">
-            <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
-          </footer>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+    <template #actions>
+      <footer class="dialog-actions">
+        <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
+      </footer>
+    </template>
+  </BaseDialog>
 </template>

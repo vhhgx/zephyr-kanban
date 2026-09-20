@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { Dialog } from '@ark-ui/vue/dialog'
-import { Bot, ScanSearch, X } from '@lucide/vue'
+import { computed, onMounted, ref } from 'vue'
+import { Bot, ScanSearch } from '@lucide/vue'
 import type { AgentRunOptions, Project, ProjectReviewScope } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
-import { adapterName, adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
+import { adapterName, adapterSelectOptions } from '../agent-options.ts'
+import { useAgentSelection } from '../agent-selection.ts'
+import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
@@ -14,17 +15,13 @@ const props = defineProps<{
 const emit = defineEmits<{ cancel: []; confirm: [options: AgentRunOptions] }>()
 const REVIEW_SCOPES: readonly ProjectReviewScope[] = ['architecture', 'bugs', 'dependencies', 'tests']
 const runtime = ref<RuntimeInfo | null>(null)
-const adapterType = ref('')
 // 多模型交叉审查：勾选 2~3 个模型并行审计，再由仲裁模型综合出唯一结论。
 const crossCheckTypes = ref<string[]>([])
 const arbiterAdapter = ref('')
-const permissionMode = ref('')
 const reviewScope = ref<ProjectReviewScope[]>([...REVIEW_SCOPES])
 const error = ref<string | null>(null)
 const busy = ref(false)
-const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
-const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
-const permissionOptions = computed(() => permissionSelectOptions(adapter.value))
+const { adapterType, permissionMode, adapter, adapterOptions, permissionOptions } = useAgentSelection(runtime, 'review')
 const availableAdapters = computed(() => (runtime.value?.adapters ?? []).filter(item => item.available))
 const crossCheckEnabled = computed(() => crossCheckTypes.value.length >= 2)
 const arbiterOptions = computed(() => adapterSelectOptions(runtime.value).filter(option => crossCheckTypes.value.includes(option.value)))
@@ -38,12 +35,6 @@ function toggleCrossCheck(type: string): void {
   crossCheckTypes.value = next
   if (!next.includes(arbiterAdapter.value)) arbiterAdapter.value = next[0] ?? ''
 }
-
-watch(adapter, value => {
-  if (value !== null && !value.permissionModes.includes(permissionMode.value)) {
-    permissionMode.value = preferredPermissionMode(value, 'review')
-  }
-})
 
 onMounted(async () => {
   try {
@@ -87,16 +78,18 @@ async function confirm(): Promise<void> {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }" :close-on-interact-outside="false">
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner execution-launch-positioner" @click.self="!busy && emit('cancel')">
-        <Dialog.Content class="dialog-content project-review-dialog">
-          <header class="dialog-header">
-            <div><span class="eyebrow">PROJECT REVIEW</span><Dialog.Title>审查 {{ project.name }}</Dialog.Title></div>
-            <button class="icon-button" type="button" aria-label="取消审查" title="关闭" :disabled="busy" @click="emit('cancel')"><X :size="18" /></button>
-          </header>
-          <div class="dialog-body">
+  <BaseDialog
+    :open="true"
+    eyebrow="PROJECT REVIEW"
+    :title="`审查 ${project.name}`"
+    content-class="project-review-dialog"
+    positioner-class="execution-launch-positioner"
+    body-tag="div"
+    close-mode="button"
+    close-aria-label="取消审查"
+    :close-disabled="busy"
+    @close="!busy && emit('cancel')"
+  >
           <div class="execution-target"><Bot :size="19" /><span><strong>{{ project.name }}</strong><small>cwd: {{ project.path }}</small></span></div>
           <p v-if="error" class="inline-error">{{ error }}</p>
           <div class="form-grid">
@@ -125,13 +118,11 @@ async function confirm(): Promise<void> {
             <label><input v-model="reviewScope" type="checkbox" value="dependencies" :disabled="busy" /> 依赖与安全</label>
             <label><input v-model="reviewScope" type="checkbox" value="tests" :disabled="busy" /> 测试与交付基线</label>
           </fieldset>
-          </div>
-          <footer class="dialog-actions">
-            <button class="button button-secondary" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
-            <button class="button button-primary" type="button" :disabled="busy || !adapter?.available || reviewScope.length === 0" @click="confirm"><ScanSearch :size="16" /> {{ busy ? '正在启动审查…' : crossCheckEnabled ? `开始交叉审查（${estimatedCalls} 次调用）` : '开始审查' }}</button>
-          </footer>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+    <template #actions>
+      <footer class="dialog-actions">
+        <button class="button button-secondary" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
+        <button class="button button-primary" type="button" :disabled="busy || !adapter?.available || reviewScope.length === 0" @click="confirm"><ScanSearch :size="16" /> {{ busy ? '正在启动审查…' : crossCheckEnabled ? `开始交叉审查（${estimatedCalls} 次调用）` : '开始审查' }}</button>
+      </footer>
+    </template>
+  </BaseDialog>
 </template>

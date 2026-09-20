@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { Dialog } from '@ark-ui/vue/dialog'
-import { Bot, GitBranch, Play, X } from '@lucide/vue'
+import { onMounted, ref } from 'vue'
+import { Bot, GitBranch, Play } from '@lucide/vue'
 import { suggestBranchName, WORKTREES_DISPLAY, type GitSplitGranularity } from '@zephyr-kanban/core/domain/git'
 import type { AgentRunOptions, Card, GitInfo, Project } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
-import { adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
+import { useAgentSelection } from '../agent-selection.ts'
+import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 const GRANULARITY_OPTIONS: readonly { value: GitSplitGranularity; label: string; hint: string }[] = [
@@ -17,8 +17,6 @@ const GRANULARITY_OPTIONS: readonly { value: GitSplitGranularity; label: string;
 const props = defineProps<{ card: Card; project: Project }>()
 const emit = defineEmits<{ cancel: []; confirm: [options: AgentRunOptions] }>()
 const runtime = ref<RuntimeInfo | null>(null)
-const adapterType = ref('')
-const permissionMode = ref('')
 const gitInfo = ref<GitInfo | null>(null)
 // git 仓库项目默认隔离开发
 const gitIsolation = ref<'none' | 'worktree'>('none')
@@ -26,13 +24,7 @@ const gitGranularity = ref<GitSplitGranularity>('task')
 const gitBranch = ref(suggestBranchName(props.card))
 const showGuide = ref(false)
 const error = ref<string | null>(null)
-const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
-const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
-const permissionOptions = computed(() => permissionSelectOptions(adapter.value))
-
-watch(adapter, value => {
-  if (value !== null && !value.permissionModes.includes(permissionMode.value)) permissionMode.value = preferredPermissionMode(value, 'write')
-})
+const { adapterType, permissionMode, adapter, adapterOptions, permissionOptions } = useAgentSelection(runtime, 'write')
 
 onMounted(async () => {
   try {
@@ -70,13 +62,17 @@ function confirm(): void {
 </script>
 
 <template>
-  <Dialog.Root :open="true" @open-change="event => { if (!event.open) emit('cancel') }" :close-on-interact-outside="false">
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner execution-launch-positioner" @click.self="emit('cancel')">
-        <Dialog.Content class="dialog-content execution-launch-dialog">
-          <header class="dialog-header"><div><span class="eyebrow">EXECUTION AUTHORIZATION</span><Dialog.Title>选择 Agent 并开始开发</Dialog.Title></div><button class="icon-button" type="button" aria-label="取消执行" title="关闭" @click="emit('cancel')"><X :size="18" /></button></header>
-          <div class="dialog-body">
+  <BaseDialog
+    :open="true"
+    eyebrow="EXECUTION AUTHORIZATION"
+    title="选择 Agent 并开始开发"
+    content-class="execution-launch-dialog"
+    positioner-class="execution-launch-positioner"
+    body-tag="div"
+    close-mode="button"
+    close-aria-label="取消执行"
+    @close="emit('cancel')"
+  >
           <div class="execution-target"><Bot :size="19" /><span><strong>{{ card.title }}</strong><small>{{ project.name }} · {{ project.path }}</small></span></div>
           <p v-if="error" class="inline-error">{{ error }}</p>
           <div class="form-grid">
@@ -114,10 +110,8 @@ function confirm(): void {
               </label>
             </template>
           </div>
-          </div>
-          <footer class="dialog-actions"><button class="button button-secondary" type="button" @click="emit('cancel')">取消</button><button class="button button-primary" type="button" :disabled="!adapter?.available" @click="confirm"><Play :size="16" /> 确认并启动</button></footer>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+    <template #actions>
+      <footer class="dialog-actions"><button class="button button-secondary" type="button" @click="emit('cancel')">取消</button><button class="button button-primary" type="button" :disabled="!adapter?.available" @click="confirm"><Play :size="16" /> 确认并启动</button></footer>
+    </template>
+  </BaseDialog>
 </template>

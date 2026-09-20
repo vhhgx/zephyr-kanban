@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { ArrowLeft, Bot, ChevronRight, Folder, FolderOpen, FolderPlus, ScanSearch, X } from '@lucide/vue'
+import { ArrowLeft, Bot, ChevronRight, Folder, FolderOpen, FolderPlus, ScanSearch } from '@lucide/vue'
 import { api, type DirectoryListing, type RuntimeInfo } from '../api/client.ts'
 import type { ProjectReviewScope } from '@zephyr-kanban/core'
-import { preferredPermissionMode, adapterSelectOptions, permissionSelectOptions } from '../agent-options.ts'
+import { useAgentSelection } from '../agent-selection.ts'
+import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 export interface ProjectWizardInput {
@@ -31,19 +32,12 @@ const name = ref('')
 // 名称默认跟随所选目录的最后一段；用户手动改过就不再覆盖。
 const nameTouched = ref(false)
 const runtime = ref<RuntimeInfo | null>(null)
-const adapterType = ref('')
-const permissionMode = ref('')
 const reviewScope = ref<ProjectReviewScope[]>(['architecture', 'bugs', 'dependencies', 'tests'])
 const busy = ref(false)
 const error = ref<string | null>(null)
 const stage = ref<ProjectWizardStage | null>(null)
 
-const adapter = computed(() => runtime.value?.adapters.find(item => item.type === adapterType.value) ?? null)
-const adapterOptions = computed(() => adapterSelectOptions(runtime.value))
-const permissionOptions = computed(() => permissionSelectOptions(adapter.value))
-watch(adapter, value => {
-  if (value !== null && !value.permissionModes.includes(permissionMode.value)) permissionMode.value = preferredPermissionMode(value, 'review')
-})
+const { adapterType, permissionMode, adapter, adapterOptions, permissionOptions } = useAgentSelection(runtime, 'review')
 
 const effectivePath = computed(() => selectedPath.value || pathInput.value.trim())
 const canSubmit = computed(() => effectivePath.value !== '' && name.value.trim() !== '')
@@ -138,71 +132,73 @@ const stageLabel: Record<ProjectWizardStage, string> = {
 </script>
 
 <template>
-  <Dialog.Root v-model:open="open" lazy-mount unmount-on-exit :close-on-interact-outside="false">
-    <Dialog.Trigger v-if="!hideTrigger" class="button button-primary"><FolderPlus :size="16" /> 添加项目</Dialog.Trigger>
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner" @click.self="!busy && (open = false)">
-        <Dialog.Content class="dialog-content project-wizard">
-          <header class="dialog-header">
-            <div><span class="eyebrow">PROJECT INTAKE</span><Dialog.Title>接入并审查项目</Dialog.Title></div>
-            <Dialog.CloseTrigger class="icon-button" aria-label="关闭" title="关闭" :disabled="busy"><X :size="18" /></Dialog.CloseTrigger>
-          </header>
-          <p v-if="stage" class="wizard-stage" aria-live="polite">{{ stageLabel[stage] }}</p>
-          <p v-if="error" class="inline-error wizard-error">{{ error }}<span class="wizard-retry-hint">项目已登记的步骤会被复用，可以直接重试。</span></p>
+  <BaseDialog
+    v-model:open="open"
+    :lazy-mount="true"
+    :unmount-on-exit="true"
+    eyebrow="PROJECT INTAKE"
+    title="接入并审查项目"
+    content-class="project-wizard"
+    :close-disabled="busy"
+    :can-close="() => !busy"
+  >
+    <template #trigger>
+      <Dialog.Trigger v-if="!hideTrigger" class="button button-primary"><FolderPlus :size="16" /> 添加项目</Dialog.Trigger>
+    </template>
+    <p v-if="stage" class="wizard-stage" aria-live="polite">{{ stageLabel[stage] }}</p>
+    <p v-if="error" class="inline-error wizard-error">{{ error }}<span class="wizard-retry-hint">项目已登记的步骤会被复用，可以直接重试。</span></p>
 
-          <div class="wizard-single">
-            <section class="wizard-section">
-              <p class="section-kicker">项目目录</p>
-              <div class="directory-address">
-                <button class="icon-button" type="button" title="上级目录" aria-label="上级目录" :disabled="!listing?.parent" @click="listing?.parent && browse(listing.parent)"><ArrowLeft :size="16" /></button>
-                <input v-model="pathInput" autocomplete="off" @keydown.enter.prevent="browse(pathInput)" />
-                <button class="button button-secondary" type="button" @click="browse(pathInput)"><FolderOpen :size="15" /> 打开</button>
-              </div>
-              <div class="directory-shortcuts">
-                <button v-for="shortcut in listing?.shortcuts ?? []" :key="shortcut.path" type="button" @click="browse(shortcut.path)">{{ shortcut.name }}</button>
-              </div>
-              <ol class="directory-list">
-                <li v-for="directory in listing?.directories ?? []" :key="directory.path" :class="{ selected: selectedPath === directory.path }">
-                  <button type="button" class="directory-select" @click="choose(directory.path)"><Folder :size="16" /><span>{{ directory.name }}</span></button>
-                  <button type="button" class="directory-open" :aria-label="`打开 ${directory.name}`" @click="browse(directory.path)"><ChevronRight :size="16" /></button>
-                </li>
-              </ol>
-              <code class="wizard-selected-path">{{ effectivePath || '请选择或输入项目根目录' }}</code>
-            </section>
+    <div class="wizard-single">
+      <section class="wizard-section">
+        <p class="section-kicker">项目目录</p>
+        <div class="directory-address">
+          <button class="icon-button" type="button" title="上级目录" aria-label="上级目录" :disabled="!listing?.parent" @click="listing?.parent && browse(listing.parent)"><ArrowLeft :size="16" /></button>
+          <input v-model="pathInput" autocomplete="off" @keydown.enter.prevent="browse(pathInput)" />
+          <button class="button button-secondary" type="button" @click="browse(pathInput)"><FolderOpen :size="15" /> 打开</button>
+        </div>
+        <div class="directory-shortcuts">
+          <button v-for="shortcut in listing?.shortcuts ?? []" :key="shortcut.path" type="button" @click="browse(shortcut.path)">{{ shortcut.name }}</button>
+        </div>
+        <ol class="directory-list">
+          <li v-for="directory in listing?.directories ?? []" :key="directory.path" :class="{ selected: selectedPath === directory.path }">
+            <button type="button" class="directory-select" @click="choose(directory.path)"><Folder :size="16" /><span>{{ directory.name }}</span></button>
+            <button type="button" class="directory-open" :aria-label="`打开 ${directory.name}`" @click="browse(directory.path)"><ChevronRight :size="16" /></button>
+          </li>
+        </ol>
+        <code class="wizard-selected-path">{{ effectivePath || '请选择或输入项目根目录' }}</code>
+      </section>
 
-            <section class="wizard-section">
-              <p class="section-kicker">项目名称</p>
-              <input v-model="name" class="wizard-name-input" maxlength="120" placeholder="默认取目录名" @input="nameTouched = true" />
-            </section>
+      <section class="wizard-section">
+        <p class="section-kicker">项目名称</p>
+        <input v-model="name" class="wizard-name-input" maxlength="120" placeholder="默认取目录名" @input="nameTouched = true" />
+      </section>
 
-            <section class="wizard-section">
-              <p class="section-kicker">文档位置</p>
-              <p class="rule-hint">项目文档默认放在项目仓库根的 <code>docs/</code> 目录，创建后可在「文档审阅」面板追加或移除位置。</p>
-            </section>
+      <section class="wizard-section">
+        <p class="section-kicker">文档位置</p>
+        <p class="rule-hint">项目文档默认放在项目仓库根的 <code>docs/</code> 目录，创建后可在「文档审阅」面板追加或移除位置。</p>
+      </section>
 
-            <section class="wizard-section review-setup">
-              <p class="section-kicker">CLI Agent 与审查范围</p>
-              <div class="form-grid">
-                <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" aria-label="CLI Agent" /></label>
-                <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" aria-label="权限模式" /></label>
-              </div>
-              <fieldset><legend>审查范围</legend>
-                <label><input v-model="reviewScope" type="checkbox" value="architecture" /> 项目用途与架构</label>
-                <label><input v-model="reviewScope" type="checkbox" value="bugs" /> 缺陷与风险</label>
-                <label><input v-model="reviewScope" type="checkbox" value="dependencies" /> 依赖与安全</label>
-                <label><input v-model="reviewScope" type="checkbox" value="tests" /> 测试与交付基线</label>
-              </fieldset>
-              <div class="review-summary"><Bot :size="18" /><span><strong>{{ adapterType || '未配置 Agent' }}</strong><small>cwd: {{ effectivePath || '未选择目录' }}</small></span></div>
-            </section>
-          </div>
+      <section class="wizard-section review-setup">
+        <p class="section-kicker">CLI Agent 与审查范围</p>
+        <div class="form-grid">
+          <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" aria-label="CLI Agent" /></label>
+          <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" aria-label="权限模式" /></label>
+        </div>
+        <fieldset><legend>审查范围</legend>
+          <label><input v-model="reviewScope" type="checkbox" value="architecture" /> 项目用途与架构</label>
+          <label><input v-model="reviewScope" type="checkbox" value="bugs" /> 缺陷与风险</label>
+          <label><input v-model="reviewScope" type="checkbox" value="dependencies" /> 依赖与安全</label>
+          <label><input v-model="reviewScope" type="checkbox" value="tests" /> 测试与交付基线</label>
+        </fieldset>
+        <div class="review-summary"><Bot :size="18" /><span><strong>{{ adapterType || '未配置 Agent' }}</strong><small>cwd: {{ effectivePath || '未选择目录' }}</small></span></div>
+      </section>
+    </div>
 
-          <footer class="wizard-footer three-actions">
-            <button class="button button-secondary" type="button" :disabled="busy || !canSubmit" @click="submit(false)"><FolderPlus :size="15" /> {{ busy ? '正在登记' : '仅登记' }}</button>
-            <button class="button button-primary" type="button" :disabled="busy || !canSubmit || !adapter?.available || reviewScope.length === 0" @click="submit(true)"><ScanSearch :size="16" /> {{ busy ? '正在启动' : '登记并开始审查' }}</button>
-          </footer>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+    <template #actions>
+      <footer class="wizard-footer three-actions">
+        <button class="button button-secondary" type="button" :disabled="busy || !canSubmit" @click="submit(false)"><FolderPlus :size="15" /> {{ busy ? '正在登记' : '仅登记' }}</button>
+        <button class="button button-primary" type="button" :disabled="busy || !canSubmit || !adapter?.available || reviewScope.length === 0" @click="submit(true)"><ScanSearch :size="16" /> {{ busy ? '正在启动' : '登记并开始审查' }}</button>
+      </footer>
+    </template>
+  </BaseDialog>
 </template>

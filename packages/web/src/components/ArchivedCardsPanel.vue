@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Dialog } from '@ark-ui/vue/dialog'
-import { ArchiveRestore, RotateCcw, X } from '@lucide/vue'
+import { ArchiveRestore, RotateCcw } from '@lucide/vue'
 import type { Card, Project } from '@zephyr-kanban/core'
 import { api } from '../api/client.ts'
+import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{ projects: readonly Project[]; currentProjectId: string | null }>()
@@ -47,27 +47,23 @@ onMounted(() => {
 </script>
 
 <template>
-  <Dialog.Root open @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
-    <Teleport to="body">
-      <Dialog.Backdrop class="dialog-backdrop" />
-      <Dialog.Positioner class="dialog-positioner" @click.self="emit('close')">
-        <Dialog.Content class="dialog-content archive-panel">
-          <header class="dialog-header">
-            <div><span class="eyebrow">CARD ARCHIVE / {{ visibleCards.length }}</span><Dialog.Title>卡片归档</Dialog.Title></div>
-            <Dialog.CloseTrigger class="icon-button" aria-label="关闭卡片归档" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
-          </header>
-          <label class="archive-project-filter">项目<AppSelect v-model="projectId" :options="projectOptions" aria-label="按项目过滤" /></label>
-          <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-          <ol v-if="visibleCards.length" class="archive-card-list">
-            <li v-for="card in visibleCards" :key="card.id">
-              <span class="archive-card-icon"><ArchiveRestore :size="17" /></span>
-              <span><small>{{ projectName(card.projectId) }} · {{ card.type }} · {{ card.columnKey }}</small><strong>{{ card.title }}</strong><time>{{ card.archivedAt ? new Date(card.archivedAt).toLocaleString() : '' }}</time></span>
-              <button class="button button-secondary" type="button" :disabled="busyCardId !== null" @click="restore(card)"><RotateCcw :size="15" /> 恢复</button>
-            </li>
-          </ol>
-          <p v-else class="empty-notifications">当前筛选范围没有归档卡片</p>
-        </Dialog.Content>
-      </Dialog.Positioner>
-    </Teleport>
-  </Dialog.Root>
+  <BaseDialog
+    open
+    title="卡片归档"
+    :eyebrow="`CARD ARCHIVE / ${visibleCards.length}`"
+    content-class="archive-panel"
+    close-aria-label="关闭卡片归档"
+    @close="emit('close')"
+  >
+    <label class="archive-project-filter">项目<AppSelect v-model="projectId" :options="projectOptions" aria-label="按项目过滤" /></label>
+    <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+    <ol v-if="visibleCards.length" class="archive-card-list">
+      <li v-for="card in visibleCards" :key="card.id">
+        <span class="archive-card-icon"><ArchiveRestore :size="17" /></span>
+        <span><small>{{ projectName(card.projectId) }} · {{ card.type }} · {{ card.columnKey }}</small><strong>{{ card.title }}</strong><time>{{ card.archivedAt ? new Date(card.archivedAt).toLocaleString() : '' }}</time></span>
+        <button class="button button-secondary" type="button" :disabled="busyCardId !== null" @click="restore(card)"><RotateCcw :size="15" /> 恢复</button>
+      </li>
+    </ol>
+    <p v-else class="empty-notifications">当前筛选范围没有归档卡片</p>
+  </BaseDialog>
 </template>
