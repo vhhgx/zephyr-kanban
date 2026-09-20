@@ -2,12 +2,12 @@
 
 ## 运行形态
 
-`zephyr-kanban web` 是统一服务入口。CLI 注册 Codex、Claude Code、pi、opencode、Command Code 与 Kimi Code 适配器，创建 core 实例，恢复未完成执行，然后由 Fastify 同时提供 REST API、终端/通知 WebSocket 和打包后的 Vue GUI。卡片可选择以 Git 工作树隔离执行：`GitService` 在 `<项目>/.kanflow/worktrees/` 下创建分支工作树，分支与工作树路径归属「维度锚点卡」（任务 / 功能 / 文档）并在返工时复用，引擎据此解析执行 cwd（`resolveExecutionCwd`）。并发门禁分层：只读审查与工作树隔离执行可并行，非隔离写执行在项目内串行（`projectHasBlockingExecution`）。项目卡右键可管理分支并设定开发主分支（`projects.dev_branch`），验收通过后按留存策略 `worktreeRetention` 决定是否干净合并并删除工作树。多模型交叉审查由 `runReviewBatch` 编排：N 个模型并行只读审计，仲裁模型综合后才是缺陷卡唯一来源。
+`zephyr-kanban web` 是统一服务入口。CLI 注册 Codex、Claude Code、pi、opencode、Command Code 与 Kimi Code 适配器，创建 core 实例，恢复未完成执行，然后由 Fastify 同时提供 REST API、终端/通知 WebSocket 和打包后的 Vue GUI。卡片可选择以 Git 工作树隔离执行：`GitService` 在 `<项目>/.zephyr/worktrees/` 下创建分支工作树，分支与工作树路径归属「维度锚点卡」（任务 / 功能 / 文档）并在返工时复用，引擎据此解析执行 cwd（`resolveExecutionCwd`）。并发门禁分层：只读审查与工作树隔离执行可并行，非隔离写执行在项目内串行（`projectHasBlockingExecution`）。项目卡右键可管理分支并设定开发主分支（`projects.dev_branch`），验收通过后按留存策略 `worktreeRetention` 决定是否干净合并并删除工作树。多模型交叉审查由 `runReviewBatch` 编排：N 个模型并行只读审计，仲裁模型综合后才是缺陷卡唯一来源。
 
 ```text
 浏览器 / PWA ─┐
 Capacitor ─────┼─ HTTP/WS ─ Fastify ─ core ─ SQLite
-DSH overlay ───┘                    ├─ .kanflow/*.md
+DSH overlay ───┘                    ├─ .zephyr/knowledge/*.md
                                    └─ AgentAdapter ─ CLI 子进程或 Harness
 ```
 
@@ -15,12 +15,12 @@ core 不依赖 Vue、Fastify、Capacitor 或任何 `@deepseek-ai/*` 包。各客
 
 ## 权威数据与隔离
 
-SQLite schema 当前版本为 20。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`knowledge_entries`、`document_roots`、`document_reviews` 与 `document_annotations`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
+SQLite schema 当前版本为 23。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`knowledge_entries`、`document_roots`、`document_reviews` 与 `document_annotations`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
 
-每个项目的 `.kanflow/` 固定包含：
+每个项目的 `.zephyr/knowledge/` 固定包含：
 
 ```text
-.kanflow/
+.zephyr/knowledge/
 ├── OVERVIEW.md
 ├── UI-SPEC.md
 ├── CONVENTIONS.md
@@ -55,11 +55,11 @@ Web 看板始终展示所有项目；顶部项目选择只决定新增卡片、�
 
 Harness Host 内的 `HarnessAgentAdapter` 按真实 `turn/end` 结算执行。插件通过回环 bridge 向 standalone 动态注册 `harness` adapter：注册请求包含随机内存密钥，服务端只接受回环 bridge URL，默认 20 秒租约并由心跳续租；失联自动注销，注册成功后调用 `workflow.recover()` 对账恢复。插件卸载会停止会话、注销适配器并回收路由，密钥不落盘。
 
-文档根目录独立于项目根目录配置。Markdown 通过 VitePress markdown-it 管线运行时渲染且禁用原始 HTML；渲染节点携带 Markdown 源偏移，浏览器 Range 会映射为原文起止位置、原文切片、quote 和评论。文件 hash 变化后旧审阅不能直接批准，必须刷新。通知 Agent 修改时显式选择 adapter 与权限，审批状态与文档审阅卡同步。
+文档根是项目级配置：新建项目自动挂载仓库根的 `docs/` 作为第一个文档位置，之后可在文档审阅面板追加或移除任意多个绝对路径目录（没有“全局文档库 / 项目文档”二选一的模式开关）。Markdown 通过 VitePress markdown-it 管线运行时渲染且禁用原始 HTML；渲染节点携带 Markdown 源偏移，浏览器 Range 会映射为原文起止位置、原文切片、quote 和评论。文件 hash 变化后旧审阅不能直接批准，必须刷新。通知 Agent 修改时显式选择 adapter 与权限，审批状态与文档审阅卡同步。
 
-文档审阅默认是小型悬浮工作区，同一页面显示文档正文、选区批注和审阅动作，不再以 Tab 拆分内容、任务和评论；可放大为居中模态，也可主动固定为右侧抽屉。批注会在正文中高亮，点击批注列表可滚动到对应选段。知识库不是第二个工作流，而是项目长期记忆管理器：查看 `.kanflow` 文件、索引和本次卡片的完整注入预览。知识库面板无全屏遮罩，避免阻断看板操作。
+文档审阅默认是小型悬浮工作区，同一页面显示文档正文、选区批注和审阅动作，不再以 Tab 拆分内容、任务和评论；可放大为居中模态，也可主动固定为右侧抽屉。批注会在正文中高亮，点击批注列表可滚动到对应选段。知识库不是第二个工作流，而是项目长期记忆管理器：查看 `.zephyr/knowledge` 文件、索引和本次卡片的完整注入预览。知识库面板无全屏遮罩，避免阻断看板操作。
 
-附件采用本地优先策略：MVP 不接 OSS，普通图片评论先以受限大小的 Markdown 图片内容随评论保存，Agent 上下文只在本轮注入一次；需要长期复用的文件附件后续再落到项目 `.kanflow/attachments/` 并记录哈希、路径和清理策略。外部图片 URL 不自动下载，避免把不可信网络内容写入项目。
+附件采用本地优先策略：MVP 不接 OSS，普通图片评论先以受限大小的 Markdown 图片内容随评论保存，Agent 上下文只在本轮注入一次；需要长期复用的文件附件后续再落到项目 `<项目>/.zephyr/attachments/` 并记录哈希、路径和清理策略。外部图片 URL 不自动下载，避免把不可信网络内容写入项目。
 
 ## 安全边界
 

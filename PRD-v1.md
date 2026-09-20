@@ -64,7 +64,7 @@ kanflow/
 
 ## 6. 知识库与记忆控制
 
-- 每个项目仓库下 `.kanflow/` 目录：`OVERVIEW.md`（项目概述/架构）、`UI-SPEC.md`（UI 规范）、`CONVENTIONS.md`（技术约定）、`DECISIONS.md`（ADR 决策日志，Agent 可 append-only 追加）、`INDEX.md`（索引：文件清单+一句话摘要+字数）
+- 每个项目仓库下 `.zephyr/knowledge/` 目录：`OVERVIEW.md`（项目概述/架构）、`UI-SPEC.md`（UI 规范）、`CONVENTIONS.md`（技术约定）、`DECISIONS.md`（ADR 决策日志，Agent 可 append-only 追加）、`INDEX.md`（索引：文件清单+一句话摘要+字数）
 - Agent 写入走受限工具 `memory_write`（schema：type[decision/convention/finding]、title、content ≤ 500 字、target_file），工具内做校验、查重、超长拒绝
 - DECISIONS.md 可直接追加；OVERVIEW/UI-SPEC/CONVENTIONS 仅允许「提议修改」，生成 diff 进入文档审阅流，人工通过后合入
 - 注入顺序固定：全局约定 → INDEX.md → 相关知识文件 → 卡片上下文包。顺序必须稳定（缓存前缀要求，见第 7 节）
@@ -150,7 +150,7 @@ B. **Capacitor 瘦壳（MVP 内做基础版）**：packages/mobile 为 Capacitor
 1. core：状态机 + 工作流引擎（拆任务、触发开发、验收闭环）+ SQLite 存储 + 幂等
 2. cli：`npm i -g kanflow` → `kanflow setup` → `kanflow web` 一条命令起服务（含 web 托管），参考 dsh 的发行体验
 3. web：桌面看板完整流程 + 移动端响应式 + PWA
-4. 知识库：.kanflow/ 目录 + memory_write 工具 + 注入链路
+4. 知识库：.zephyr/knowledge/ 目录 + memory_write 工具 + 注入链路
 5. AgentAdapter：实现 Claude Code（claude -p）与 Codex（codex exec）两个适配器，含权限模式参数透出
 6. 鉴权：回环豁免 + 口令 + Bearer/Cookie 双形态
 7. harness-plugin：基础挂载（standalone 全功能优先，插件模式允许功能子集）

@@ -1,6 +1,6 @@
 # zephyr-kanban
 
-本地优先的多项目 AI 开发流程控制台。一个 npm 包同时提供 CLI、常驻服务和完整 Web GUI；SQLite 是权威账本，各项目仓库中的 `.kanflow/` 是可进入 Git 的长期知识库。
+本地优先的多项目 AI 开发流程控制台。一个 npm 包同时提供 CLI、常驻服务和完整 Web GUI；SQLite 是权威账本，各项目仓库中的 `.zephyr/knowledge/` 是可进入 Git 的长期知识库。
 
 ## 架构
 
@@ -12,7 +12,7 @@ flowchart LR
   DSH[DeepSeek Harness 插件] --> SVC
   SVC --> CORE[core 工作流引擎]
   CORE --> DB[(SQLite)]
-  CORE --> KB[项目 .kanflow 知识库]
+  CORE --> KB[项目 .zephyr/knowledge 知识库]
   CORE --> ADAPTER[AgentAdapter]
   ADAPTER --> CODEX[codex exec]
   ADAPTER --> CLAUDE[claude -p]
@@ -66,7 +66,7 @@ zephyr-kanban knowledge-compact --project <project-id>
 zephyr-kanban export --output snapshot.json
 ```
 
-“添加项目”是三步接入向导：选择本机项目根目录（该目录也是 terminal/Agent cwd）、填写项目与可选文档位置、选择 Codex/Claude、权限模式和首轮审查范围。可以只登记，也可以登记后立即审查；审查输出写回项目卡，发现项生成缺陷卡，Agent GUI 同时显示实时执行与历史。需求卡先通过评论与 Agent 对话，形成审阅文档；批准后拆分任务。任务或缺陷从“待开发”进入“开发中”会再次确认 Agent，成功后进入“待测试”并生成验收卡。
+“添加项目”是接入向导：选择本机项目根目录（该目录也是 terminal/Agent cwd）、填写项目名称、选择 Codex/Claude、权限模式和首轮审查范围；项目文档默认放在仓库根的 `docs/`，建项目时自动挂为第一个文档位置，之后可在文档审阅面板追加或移除位置。可以只登记，也可以登记后立即审查；审查输出写回项目卡，发现项生成缺陷卡，Agent GUI 同时显示实时执行与历史。需求卡先通过评论与 Agent 对话，形成审阅文档；批准后拆分任务。任务或缺陷从“待开发”进入“开发中”会再次确认 Agent，成功后进入“待测试”并生成验收卡。
 
 桌面端底部执行栏可以按已登记项目路径连续创建多个项目终端或 Agent GUI；每个窗口保留自己的项目、卡片、CLI 与权限选择，项目卡右键也可直接打开对应 cwd。卡片详情按卡片位置显示滴答式锚定悬浮窗，子任务继续级联，放大后才进入居中模态。终端会话由服务端持有并通过 `sessionId` 重连，离开页面不会自动杀死 PTY。手机 Web 与 Capacitor 伴侣端使用半屏工具层保留同样的多工作区能力，Agent GUI 以聊天气泡流式显示输出。未显式重选 Agent 时，后续评论与返工优先沿用卡片当前 session 所属 CLI。
 
