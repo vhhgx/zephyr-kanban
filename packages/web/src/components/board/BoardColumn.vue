@@ -139,6 +139,7 @@ onBeforeUnmount(() => cleanup?.())
         :active-project-id="activeProjectId ?? null"
         :project-status="projectStatusOf(card.projectId)"
         :move-targets="allColumns.filter(target => canMove(card.id, target.key)).map(target => ({ key: target.key, name: target.name }))"
+        :can-move="canMove"
         @open="(card, anchor, forceOverview) => emit('open', card, anchor, forceOverview)"
         @open-session="card => emit('openSession', card)"
         @open-tool="(kind, projectId) => emit('openTool', kind, projectId)"

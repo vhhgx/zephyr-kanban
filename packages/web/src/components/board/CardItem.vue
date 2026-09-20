@@ -23,11 +23,14 @@ import {
 } from '@lucide/vue'
 import type { Card, CardActivity, ColumnKey, ProjectStatus } from '@zephyr-kanban/core'
 import { cardCode } from '../../card-code.ts'
+import { canAcceptCardDrop } from './drop-rules.ts'
 
 const props = defineProps<{
   card: Card
   pending: boolean
   moveTargets: readonly { key: ColumnKey; name: string }[]
+  /** 状态机判据：某张卡能否进入某列。用于判定跨列拖拽落到本卡之前是否合法。 */
+  canMove?: ((cardId: string, target: ColumnKey) => boolean) | undefined
   projectName: string
   projectPath?: string
   activeProjectId?: string | null
@@ -159,11 +162,14 @@ function setupDragAndDrop(): void {
     dropTargetForElements({
       element: root.value,
       getData: () => ({ kind: 'zephyr-card-target', cardId: props.card.id, columnKey: props.card.columnKey }),
-      canDrop: ({ source }) => source.data.kind === 'zephyr-card'
-        && typeof source.data.cardId === 'string'
-        && source.data.cardId !== props.card.id
-        && (source.data.sourceColumnKey === props.card.columnKey
-          || props.moveTargets.some(target => target.key === props.card.columnKey)),
+      canDrop: ({ source }) => canAcceptCardDrop({
+        sourceKind: source.data.kind,
+        sourceCardId: source.data.cardId,
+        sourceColumnKey: source.data.sourceColumnKey,
+        targetCardId: props.card.id,
+        targetColumnKey: props.card.columnKey,
+        isTransitionAllowed: props.canMove ?? (() => false),
+      }),
       onDrop: ({ source }) => {
         if (typeof source.data.cardId === 'string') emit('move', source.data.cardId, props.card.columnKey, props.card.id)
       },
