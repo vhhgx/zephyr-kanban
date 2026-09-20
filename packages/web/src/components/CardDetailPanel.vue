@@ -1,55 +1,53 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { DatePicker, parseDate, type DatePickerValueChangeDetails } from '@ark-ui/vue/date-picker'
+import type { DatePickerValueChangeDetails } from '@ark-ui/vue/date-picker'
 import {
-  Bot,
-  Archive,
   Activity,
   AlignLeft,
-  ArrowRightLeft,
-  Bug,
+  Archive,
   Calendar,
   Check,
-  CheckCheck,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  CircleDot,
-  CircleStop,
-  FileSearch,
-  FileText,
   Flag,
-  FolderKanban,
   GitBranch,
-  History,
-  ImagePlus,
   Link2,
   ListTodo,
   Maximize2,
-  Minimize2,
   MessageSquarePlus,
   MoreHorizontal,
   Paperclip,
   Plus,
-  RotateCcw,
   Save,
   Search,
-  Send,
   Sparkles,
-  StickyNote,
   Tag,
   Tags,
-  UserRound,
-  Trash2,
   X,
 } from '@lucide/vue'
-import type { AgentEvent, Card, CardPriority, ChecklistItem, ColumnKey, Execution, Project } from '@zephyr-kanban/core'
-import { cardCode } from '../card-code.ts'
+import type { Card, CardPriority, ChecklistItem, ColumnKey, Project } from '@zephyr-kanban/core'
 import RetryWithAdapterDialog from './RetryWithAdapterDialog.vue'
 import AppSelect from './AppSelect.vue'
-import { api, type CardDetail } from '../api/client.ts'
+import DetailActivity from './detail/DetailActivity.vue'
+import DetailActivityFeed from './detail/DetailActivityFeed.vue'
+import DetailApproval from './detail/DetailApproval.vue'
+import DetailBody from './detail/DetailBody.vue'
+import DetailComments from './detail/DetailComments.vue'
+import DetailHeader from './detail/DetailHeader.vue'
+import DetailSubtasks from './detail/DetailSubtasks.vue'
+import { api } from '../api/client.ts'
 import { uuid } from '../uuid.ts'
+import { detailDismissZ, detailPanelZ, detailPopoverZ } from '../overlay-layers.ts'
+import { composeBodyCriteria, splitBodyCriteria } from './detail/body-criteria.ts'
+import {
+  activityPreview as sliceActivityPreview,
+  buildActivityItems,
+  EXECUTION_STATUS_LABELS,
+  priorityOptions,
+  type ActivityItem,
+} from './detail/activity.ts'
+import { useCardDetail } from './detail/useCardDetail.ts'
+import { useCardLiveEvents } from './detail/useCardLiveEvents.ts'
 
 const props = defineProps<{
   card: Card
@@ -72,7 +70,6 @@ const emit = defineEmits<{
 const projectPath = computed(() => props.projects?.find(project => project.id === props.card.projectId)?.path ?? null)
 const isOperatingProject = computed(() => props.currentProjectId === props.card.projectId)
 
-const detail = ref<CardDetail | null>(null)
 const title = ref('')
 const body = ref('')
 const priority = ref<CardPriority>('none')
@@ -87,22 +84,14 @@ const subtaskMenu = ref<{ subtask: Card; x: number; y: number } | null>(null)
 const subtaskMenuEl = ref<HTMLElement | null>(null)
 const tagPickerQuery = ref('')
 const tagPickerSelection = ref<string[]>([])
-const tagPool = ref<readonly string[]>([])
-const busy = ref(false)
-const error = ref<string | null>(null)
-const allowedTargets = ref<readonly ColumnKey[]>([])
-const columnNames = ref<Record<string, string>>({})
-const commentImageInput = ref<HTMLInputElement | null>(null)
 const detailScroll = ref<HTMLElement | null>(null)
-const titleEditor = ref<HTMLElement | null>(null)
-const bodyEditor = ref<HTMLElement | null>(null)
-const newChecklistInput = ref<HTMLInputElement | null>(null)
-const newSubtaskInput = ref<HTMLInputElement | null>(null)
+const bodyView = ref<InstanceType<typeof DetailBody> | null>(null)
+const subtasksView = ref<InstanceType<typeof DetailSubtasks> | null>(null)
+const commentsView = ref<InstanceType<typeof DetailComments> | null>(null)
 const tagPickerEl = ref<HTMLElement | null>(null)
 const tagPickerInput = ref<HTMLInputElement | null>(null)
 const moreButton = ref<HTMLButtonElement | null>(null)
 const moreMenu = ref<HTMLElement | null>(null)
-const flagButton = ref<HTMLButtonElement | null>(null)
 const expanded = ref(false)
 const tagPickerOpen = ref(false)
 const moreMenuOpen = ref(false)
@@ -112,42 +101,40 @@ const tagPickerPosition = ref({ top: 0, left: 0 })
 const viewport = ref({ width: window.innerWidth, height: window.innerHeight })
 const positionRevision = ref(0)
 
+// 数据层：详情读取、忙碌/错误状态，以及「执行操作 → 重载详情 → 通知外层」的 action 包装。
+const { detail, busy, error, tagPool, columnNames, allowedTargets, load, action } = useCardDetail({
+  cardId: () => props.card.id,
+  onLoaded: next => {
+    syncForm()
+    // 执行已结束（无 running/pending）时清空实时缓冲；详情浮窗跟随到最新条目。
+    if (!next.executions.some(item => item.status === 'pending' || item.status === 'running')) liveOutput.value = ''
+    if (activityDetail.value !== null) {
+      const fresh = activityItems.value.find(item => item.key === activityDetail.value?.key)
+      if (fresh !== undefined) {
+        activityDetail.value = fresh
+        scheduleDetailRender(fresh.detailText)
+      }
+    }
+  },
+  onChanged: () => emit('changed'),
+})
+
+// 本卡片的执行事件订阅：实时输出进 liveOutput，执行落盘事件触发静默重载。
+const { liveOutput } = useCardLiveEvents({
+  projectId: () => props.card.projectId,
+  cardId: () => props.card.id,
+  reload: load,
+  onStdout: () => {
+    // 详情浮窗正在展示这条执行时同步刷新渲染。
+    if (activityDetail.value?.status === 'running' || activityDetail.value?.status === 'pending') {
+      scheduleDetailRender(liveOutput.value)
+    }
+  },
+})
+
 const canReview = computed(() => detail.value?.card.columnKey === 'review'
   || (detail.value?.card.type === 'acceptance' && detail.value.card.columnKey === 'test'))
 const activeExecution = computed(() => detail.value?.executions.some(item => item.status === 'pending' || item.status === 'running') ?? false)
-
-// 动态 = Agent 执行 + 人工变更 + 状态流转，按时间倒序合并；浮窗内只展示前 3 条。
-interface ActivityItem {
-  readonly key: string
-  readonly kind: 'agent' | 'change' | 'transition'
-  readonly time: number
-  readonly title: string
-  readonly detailText: string
-  readonly status: string | null
-}
-
-const EXECUTION_STATUS_LABELS: Record<string, string> = {
-  pending: '排队中',
-  running: '执行中',
-  succeeded: '成功',
-  failed: '失败',
-  cancelled: '已取消',
-  interrupted: '已中断',
-}
-
-const ACTOR_LABELS: Record<string, string> = { human: '开发者', agent: 'Agent', system: '系统' }
-const TRIGGER_LABELS: Record<string, string> = { manual: '手动', drag: '拖拽', automatic: '自动' }
-const CHANGE_ACTION_LABELS: Record<string, string> = {
-  'card.created': '创建了卡片',
-  'card.updated': '更新了字段',
-  'checklist.added': '添加了 Checklist',
-  'checklist.updated': '更新了 Checklist',
-  'checklist.deleted': '删除了 Checklist',
-  'card.reordered': '调整了排序',
-  'card.archived': '归档了卡片',
-  'card.restored': '恢复了卡片',
-  'subtask.followed_parent': '跟随父卡移动',
-}
 
 function columnName(key: string): string {
   return columnNames.value[key] ?? key
@@ -224,42 +211,13 @@ async function retryExecution(): Promise<void> {
   await action(() => api.continueCard(props.card.id, { conversationOnly: true }).then(() => undefined))
 }
 
-const activityItems = computed<readonly ActivityItem[]>(() => {
-  const current = detail.value
-  if (current === null) return []
-  const items: ActivityItem[] = [
-    ...current.executions.map(execution => ({
-      key: `execution:${execution.id}`,
-      kind: 'agent' as const,
-      time: execution.startedAt,
-      title: `${execution.adapterType} 执行`,
-      // 正在执行的条目展示实时流式输出。
-      detailText: (execution.status === 'pending' || execution.status === 'running') && liveOutput.value !== ''
-        ? liveOutput.value
-        : execution.resultSummary || 'Agent 正在执行，等待结果。',
-      status: execution.status,
-    })),
-    ...current.changes.map(change => ({
-      key: `change:${change.id}`,
-      kind: 'change' as const,
-      time: change.createdAt,
-      title: `${ACTOR_LABELS[change.actor] ?? change.actor} · ${CHANGE_ACTION_LABELS[change.action] ?? change.action}`,
-      detailText: '',
-      status: null,
-    })),
-    ...current.transitions.map(transition => ({
-      key: `transition:${transition.id}`,
-      kind: 'transition' as const,
-      time: transition.createdAt,
-      title: `${TRIGGER_LABELS[transition.triggeredBy] ?? transition.triggeredBy}移动卡片`,
-      detailText: `${columnName(transition.fromColumnKey)} → ${columnName(transition.toColumnKey)}`,
-      status: null,
-    })),
-  ]
-  return items.sort((a, b) => b.time - a.time)
-})
+const activityItems = computed<readonly ActivityItem[]>(() => buildActivityItems({
+  executions: detail.value?.executions ?? [],
+  changes: detail.value?.changes ?? [],
+  transitions: detail.value?.transitions ?? [],
+}, { liveOutput: liveOutput.value, columnName }))
 
-const activityPreview = computed(() => activityItems.value.slice(0, 3))
+const activityPreview = computed(() => sliceActivityPreview(activityItems.value))
 const activityOpen = ref(false)
 // 点击动态条目查看完整输出（成功/失败统一，避免长文撑爆面板）。
 // 与二级任务浮窗同款：贴在面板左侧或右侧，Markdown 渲染，执行中实时流式更新。
@@ -283,45 +241,12 @@ function openActivityDetail(item: ActivityItem): void {
   scheduleDetailRender(item.detailText)
 }
 
-// 卡片浮窗内订阅该项目的执行事件：正在执行的卡片实时追加 Agent 输出。
-const liveOutput = ref('')
-let eventSocket: WebSocket | null = null
-
-function connectLiveEvents(): void {
-  eventSocket = api.eventSocket(props.card.projectId)
-  eventSocket.addEventListener('message', event => {
-    const message = JSON.parse(String(event.data)) as {
-      type?: string
-      cardId?: string
-      payload?: AgentEvent | Execution
-    }
-    if (message.type === 'agent' && message.cardId === props.card.id) {
-      const payload = message.payload as AgentEvent
-      if (payload.type === 'stdout') {
-        liveOutput.value += payload.text
-        // 详情浮窗正在展示这条执行时同步刷新渲染。
-        if (activityDetail.value?.status === 'running' || activityDetail.value?.status === 'pending') {
-          scheduleDetailRender(liveOutput.value)
-        }
-      }
-      return
-    }
-    // 执行状态落盘（开始/成功/失败/取消）时静默刷新详情。
-    if (message.type === 'execution') void load()
-  })
-}
-
-function disconnectLiveEvents(): void {
-  eventSocket?.close()
-  eventSocket = null
-}
-
 // 动态小浮窗：沿用锚定浮窗的左右侧规则，高度自适应内容、上限 70% 视口。
 function computeSidePopoverStyle(width: number): Record<string, string> {
   void positionRevision.value
   const resolvedWidth = Math.min(width, Math.max(0, viewport.value.width - 24))
   const maxHeight = Math.max(1, Math.round(viewport.value.height * 0.7))
-  const zIndex = 31 + (props.layerIndex ?? 0) * 3
+  const zIndex = detailPopoverZ(props.layerIndex ?? 0)
   const rect = detailPanelElement()?.getBoundingClientRect()
   if (rect === undefined) {
     return { top: '40px', right: '12px', width: `${Math.round(resolvedWidth)}px`, maxHeight: `${maxHeight}px`, zIndex: String(zIndex) }
@@ -346,12 +271,6 @@ function toggleActivityPopover(): void {
 }
 const todoMode = computed(() => (detail.value?.checklist.length ?? 0) > 0)
 
-// 滴答式顶栏：旗帜颜色跟随优先级（无=灰 / 低=蓝 / 中=橙 / 高=红）。
-const PRIORITY_COLORS: Record<CardPriority, string> = { none: '#9aa29c', low: '#5b87b8', medium: '#e8a13d', high: '#c14a43' }
-const PRIORITY_LABELS: Record<CardPriority, string> = { none: '无优先级', low: '低优先级', medium: '中优先级', high: '高优先级' }
-const priorityOptions = (['high', 'medium', 'low', 'none'] as const)
-  .map(value => ({ value, label: PRIORITY_LABELS[value], color: PRIORITY_COLORS[value] }))
-const flagColor = computed(() => PRIORITY_COLORS[priority.value])
 // 顶部工具条的优先级下拉（label 沿用原生 option 的短文案，与 priorityOptions 的长文案区分）。
 const PRIORITY_SELECT_OPTIONS: readonly { value: CardPriority; label: string }[] = [
   { value: 'none', label: '无' },
@@ -368,23 +287,6 @@ const columnOptions = computed(() => {
   const current = detail.value?.card.columnKey ?? props.card.columnKey
   return [{ value: current, label: current }, ...allowedTargets.value.map(target => ({ value: target, label: target }))]
 })
-const dueDateLabel = computed(() => {
-  if (dueDate.value === '') return '设置日期'
-  const parts = dueDate.value.split('-')
-  return `${Number(parts[1])}月${Number(parts[2])}日`
-})
-// 顶栏左侧只是类型标识，不可交互；图标与看板卡片（CardItem）保持同一映射。
-const CARD_TYPE_META: Record<Card['type'], { label: string; icon: typeof FolderKanban }> = {
-  project: { label: '项目', icon: FolderKanban },
-  requirement: { label: '需求', icon: FileText },
-  feature: { label: '功能', icon: Sparkles },
-  bug: { label: '缺陷', icon: Bug },
-  task: { label: '任务', icon: CircleDot },
-  acceptance: { label: '验收', icon: CheckCheck },
-  memo: { label: '备忘', icon: StickyNote },
-}
-const cardTypeMeta = computed(() => CARD_TYPE_META[props.card.type])
-const dueDateModel = computed(() => (dueDate.value === '' ? [] : [parseDate(dueDate.value)]))
 const tagList = computed(() => tags.value.split(',').map(item => item.trim()).filter(Boolean))
 // 标签选择器：搜索过滤全部已用标签；勾选状态以 tagPickerSelection 暂存，确定时一次性保存。
 const tagPickerCandidates = computed(() => {
@@ -401,7 +303,7 @@ const panelStyle = computed(() => {
   const availableWidth = Math.max(0, viewport.value.width - 24)
   // TickTick-style task popovers stay compact and sit directly beside the card.
   const desiredWidth = Math.min(level === 0 ? 500 : level === 1 ? 460 : 430, availableWidth)
-  const zIndex = 30 + level * 3
+  const zIndex = detailPanelZ(level)
   const viewportHeight = Math.max(0, viewport.value.height)
   const maxPanelHeight = Math.max(1, Math.round(viewportHeight * 0.7))
   const edgeGap = 12
@@ -454,26 +356,7 @@ function dateValue(timestamp: number | null): string {
   return local.toISOString().slice(0, 10)
 }
 
-// 正文与验收标准共用一个编辑区：以“验收标准：xxx”行声明验收标准。
-// 存储时拆回 body / acceptanceCriteria 两个字段；展示时再拼回正文末尾。
-const CRITERIA_LINE = /^验收标准[：:]\s*/
-
-function splitBodyCriteria(text: string): { body: string; criteria: string } {
-  const lines = text.split('\n')
-  const index = lines.findIndex(line => CRITERIA_LINE.test(line.trimStart()))
-  if (index < 0) return { body: text.replace(/\n+$/, ''), criteria: '' }
-  const line = lines[index]!.trimStart()
-  const criteria = line.replace(CRITERIA_LINE, '').trim()
-  lines.splice(index, 1)
-  return { body: lines.join('\n').replace(/\n+$/, ''), criteria }
-}
-
-function composeBodyCriteria(bodyText: string, criteria: string): string {
-  if (criteria === '') return bodyText
-  const base = bodyText.replace(/\n+$/, '')
-  return base === '' ? `验收标准：${criteria}` : `${base}\n\n验收标准：${criteria}`
-}
-
+// 正文与验收标准共用一个编辑区（拆分/回填见 detail/body-criteria.ts）。
 function syncForm(): void {
   if (detail.value === null) return
   const card = detail.value.card
@@ -487,11 +370,13 @@ function syncForm(): void {
 }
 
 function syncEditableDom(): void {
-  if (titleEditor.value !== null && document.activeElement !== titleEditor.value) {
-    titleEditor.value.innerText = title.value
+  const editors = bodyView.value
+  if (editors === null) return
+  if (editors.titleEditor !== null && document.activeElement !== editors.titleEditor) {
+    editors.titleEditor.innerText = title.value
   }
-  if (bodyEditor.value !== null && document.activeElement !== bodyEditor.value) {
-    bodyEditor.value.innerText = body.value
+  if (editors.bodyEditor !== null && document.activeElement !== editors.bodyEditor) {
+    editors.bodyEditor.innerText = body.value
   }
 }
 
@@ -508,69 +393,6 @@ function updateEditable(field: 'title' | 'body', event: Event): void {
 
 function detailPanelElement(): HTMLElement | null {
   return document.querySelector<HTMLElement>(`.detail-panel[data-card-detail-id="${props.card.id}"]`)
-}
-
-// 评论里的图片以 ![name](data:...) 形式存储；渲染时拆成文本段 + 图片，不走 markdown 渲染。
-interface CommentPart {
-  readonly kind: 'text' | 'image'
-  readonly text: string
-  readonly alt: string
-}
-
-function commentParts(body: string): readonly CommentPart[] {
-  const parts: CommentPart[] = []
-  let cursor = 0
-  for (const match of body.matchAll(/!\[([^\]]*)\]\((data:image\/[^)]+)\)/g)) {
-    if (match.index > cursor) parts.push({ kind: 'text', text: body.slice(cursor, match.index), alt: '' })
-    parts.push({ kind: 'image', text: match[2] ?? '', alt: match[1] ?? '' })
-    cursor = match.index + match[0].length
-  }
-  if (cursor < body.length) parts.push({ kind: 'text', text: body.slice(cursor), alt: '' })
-  return parts
-}
-
-function finishTitleEdit(event: KeyboardEvent): void {
-  if (event.key !== 'Enter') return
-  event.preventDefault()
-  ;(event.currentTarget as HTMLElement).blur()
-}
-
-async function load(): Promise<void> {
-  error.value = null
-  try {
-    const [next, board] = await Promise.all([api.card(props.card.id), api.globalBoard()])
-    detail.value = next
-    tagPool.value = [...new Set(board.cards.flatMap(item => item.tags))]
-    columnNames.value = Object.fromEntries(board.columns.map(column => [column.key, column.name]))
-    allowedTargets.value = board.allowedTransitions[next.card.columnKey]
-    syncForm()
-    // 执行已结束（无 running/pending）时清空实时缓冲；详情浮窗跟随到最新条目。
-    if (!next.executions.some(item => item.status === 'pending' || item.status === 'running')) liveOutput.value = ''
-    if (activityDetail.value !== null) {
-      const fresh = activityItems.value.find(item => item.key === activityDetail.value?.key)
-      if (fresh !== undefined) {
-        activityDetail.value = fresh
-        scheduleDetailRender(fresh.detailText)
-      }
-    }
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '无法读取卡片'
-  }
-}
-
-async function action(operation: () => Promise<void>): Promise<void> {
-  if (busy.value) return
-  busy.value = true
-  error.value = null
-  try {
-    await operation()
-    await load()
-    emit('changed')
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '操作失败'
-  } finally {
-    busy.value = false
-  }
 }
 
 async function saveCard(): Promise<void> {
@@ -701,23 +523,18 @@ async function addComment(): Promise<void> {
   await action(async () => {
     await api.addComment(props.card.id, value)
     comment.value = ''
-    if (commentInput.value !== null) commentInput.value.style.height = ''
+    const input = commentsView.value?.commentInput ?? null
+    if (input !== null) input.style.height = ''
   })
 }
 
 // TickTick 式评论：输入条默认隐藏，点底部「跳到评论」出现并聚焦。
 const commentComposerOpen = ref(false)
-const commentInput = ref<HTMLTextAreaElement | null>(null)
-function autoGrowComment(event: Event): void {
-  const el = event.target as HTMLTextAreaElement
-  el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, 160)}px`
-}
 async function openComments(): Promise<void> {
   commentComposerOpen.value = true
   scrollToSection('comments')
   await nextTick()
-  commentInput.value?.focus()
+  commentsView.value?.commentInput?.focus()
 }
 
 function insertCommentImage(event: Event): void {
@@ -764,7 +581,7 @@ async function addChecklist(): Promise<void> {
     await api.addChecklistItem(props.card.id, value)
     newChecklistTitle.value = ''
   })
-  await nextTick(() => newChecklistInput.value?.focus())
+  await nextTick(() => bodyView.value?.newChecklistInput?.focus())
 }
 
 async function toggleChecklist(item: ChecklistItem): Promise<void> {
@@ -789,7 +606,7 @@ async function addSubtask(): Promise<void> {
     await api.addSubtask(props.card.id, value)
     newSubtaskTitle.value = ''
   })
-  await nextTick(() => newSubtaskInput.value?.focus())
+  await nextTick(() => subtasksView.value?.newSubtaskInput?.focus())
 }
 
 function closeSubtaskCreate(): void {
@@ -868,7 +685,7 @@ async function toggleTodoMode(): Promise<void> {
       await api.updateCard(props.card.id, { body: nextBody })
       await Promise.all(items.map(item => api.deleteChecklistItem(props.card.id, item.id)))
     })
-    if (bodyEditor.value !== null) bodyEditor.value.innerText = body.value
+    syncBodyEditorDom()
     return
   }
 
@@ -885,8 +702,14 @@ async function toggleTodoMode(): Promise<void> {
       if (entry.completed) await api.updateChecklistItem(props.card.id, item.id, { completed: true })
     }
   })
-  if (bodyEditor.value !== null) bodyEditor.value.innerText = body.value
-  await nextTick(() => newChecklistInput.value?.focus())
+  syncBodyEditorDom()
+  await nextTick(() => bodyView.value?.newChecklistInput?.focus())
+}
+
+// 正文编辑区在子组件里：Todo 互转后把新的正文推回 DOM（与 syncEditableDom 同口径）。
+function syncBodyEditorDom(): void {
+  const editor = bodyView.value?.bodyEditor ?? null
+  if (editor !== null) editor.innerText = body.value
 }
 
 function closeMoreMenu(): void {
@@ -938,13 +761,13 @@ async function goToSubtasks(): Promise<void> {
   closeMoreMenu()
   subtaskCreateOpen.value = true
   scrollToSection('tasks')
-  await nextTick(() => newSubtaskInput.value?.focus())
+  await nextTick(() => subtasksView.value?.newSubtaskInput?.focus())
 }
 
 function attachToComment(): void {
   closeMoreMenu()
   scrollToSection('comments')
-  commentImageInput.value?.click()
+  commentsView.value?.commentImageInput?.click()
 }
 
 // 复制卡片链接：BoardView onMounted 会读取 ?card=<id> 并打开对应浮窗。
@@ -1021,13 +844,11 @@ function scrollToSection(section: 'tasks' | 'comments' | 'activity'): void {
 
 onMounted(() => {
   void load()
-  connectLiveEvents()
   window.addEventListener('resize', updatePosition)
   window.addEventListener('scroll', updatePosition, true)
   document.addEventListener('pointerdown', handleOutsidePointerDown)
 })
 onBeforeUnmount(() => {
-  disconnectLiveEvents()
   if (detailRenderTimer !== undefined) clearTimeout(detailRenderTimer)
   window.removeEventListener('resize', updatePosition)
   window.removeEventListener('scroll', updatePosition, true)
@@ -1043,77 +864,25 @@ onBeforeUnmount(() => {
         <div
           v-if="!expanded && (layerIndex ?? 0) === 0"
           class="detail-dismiss-layer"
-          :style="{ zIndex: String(29 + (layerIndex ?? 0) * 3) }"
+          :style="{ zIndex: String(detailDismissZ(layerIndex ?? 0)) }"
           aria-hidden="true"
           @click.stop="emit('close')"
         />
         <Dialog.Content class="detail-panel task-detail-panel" :class="{ expanded }" :style="panelStyle" :data-layer="layerIndex ?? 0" :data-card-detail-id="card.id" @keydown.esc="!expanded && emit('close')">
-          <header class="detail-header">
-            <div class="ticktick-topbar">
-              <span class="ticktick-top-icon" role="img" :aria-label="`卡片类型：${cardTypeMeta.label}`" :title="`卡片类型：${cardTypeMeta.label}`"><component :is="cardTypeMeta.icon" :size="16" /></span>
-              <span class="detail-card-code">{{ cardCode(card) }}</span>
-              <DatePicker.Root :model-value="dueDateModel" locale="zh-CN" @value-change="handleDueDateChange">
-                <DatePicker.Control class="ticktick-date-control">
-                  <DatePicker.Trigger class="ticktick-date-button" type="button" title="设置日期">
-                    <Calendar :size="15" /> {{ dueDateLabel }}
-                  </DatePicker.Trigger>
-                </DatePicker.Control>
-                <Teleport to="body">
-                  <DatePicker.Positioner class="ticktick-date-positioner">
-                    <DatePicker.Content class="ticktick-date-content">
-                      <DatePicker.View view="day">
-                        <DatePicker.Context v-slot="api">
-                          <DatePicker.ViewControl class="date-view-control">
-                            <DatePicker.PrevTrigger class="date-nav" type="button" aria-label="上个月"><ChevronLeft :size="15" /></DatePicker.PrevTrigger>
-                            <DatePicker.RangeText class="date-range-text" />
-                            <DatePicker.NextTrigger class="date-nav" type="button" aria-label="下个月"><ChevronRight :size="15" /></DatePicker.NextTrigger>
-                          </DatePicker.ViewControl>
-                          <DatePicker.Table class="date-table">
-                            <DatePicker.TableHead>
-                              <DatePicker.TableRow>
-                                <DatePicker.TableHeader v-for="day in api.weekDays" :key="day.narrow">{{ day.narrow }}</DatePicker.TableHeader>
-                              </DatePicker.TableRow>
-                            </DatePicker.TableHead>
-                            <DatePicker.TableBody>
-                              <DatePicker.TableRow v-for="(week, weekIndex) in api.weeks" :key="weekIndex">
-                                <DatePicker.TableCell v-for="day in week" :key="day.toString()" :value="day">
-                                  <DatePicker.TableCellTrigger class="date-cell" type="button">{{ day.day }}</DatePicker.TableCellTrigger>
-                                </DatePicker.TableCell>
-                              </DatePicker.TableRow>
-                            </DatePicker.TableBody>
-                          </DatePicker.Table>
-                          <DatePicker.ClearTrigger v-if="dueDate !== ''" class="date-clear" type="button">清除日期</DatePicker.ClearTrigger>
-                        </DatePicker.Context>
-                      </DatePicker.View>
-                    </DatePicker.Content>
-                  </DatePicker.Positioner>
-                </Teleport>
-              </DatePicker.Root>
-            </div>
-            <p v-if="projectPath" class="detail-project-path" :title="`项目路径：${projectPath}`">
-              <FolderKanban :size="12" /> {{ projectPath }}
-            </p>
-            <div class="detail-header-actions">
-              <div class="ticktick-flag-wrap">
-                <button ref="flagButton" class="ticktick-flag-button" type="button" title="优先级" aria-label="优先级" :style="{ color: flagColor }" @click="toggleFlagMenu"><Flag :size="18" /></button>
-                <menu v-if="flagMenuOpen" class="ticktick-flag-menu" @pointerdown.stop>
-                  <button
-                    v-for="option in priorityOptions"
-                    :key="option.value"
-                    type="button"
-                    :class="{ active: priority === option.value }"
-                    @click="setPriority(option.value)"
-                  ><Flag :size="14" :style="{ color: option.color }" /> {{ option.label }}</button>
-                </menu>
-              </div>
-              <button class="icon-button" type="button" :aria-label="expanded ? '还原悬浮卡片' : '放大卡片详情'" :title="expanded ? '还原' : '放大'" @click="expanded = !expanded">
-                <Minimize2 v-if="expanded" :size="17" />
-                <Maximize2 v-else :size="17" />
-              </button>
-              <button v-if="card.type !== 'project'" class="icon-button" type="button" :disabled="busy" aria-label="归档卡片" title="归档卡片" @click="archiveCard"><Archive :size="17" /></button>
-              <Dialog.CloseTrigger class="icon-button" aria-label="关闭卡片详情" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
-            </div>
-          </header>
+          <DetailHeader
+            :card="card"
+            :project-path="projectPath"
+            :due-date="dueDate"
+            :priority="priority"
+            :flag-menu-open="flagMenuOpen"
+            :expanded="expanded"
+            :busy="busy"
+            @due-date-change="handleDueDateChange"
+            @toggle-flag-menu="toggleFlagMenu"
+            @set-priority="setPriority"
+            @toggle-expand="expanded = !expanded"
+            @archive="archiveCard"
+          />
 
           <div v-if="expanded" class="task-meta-toolbar">
             <label title="优先级">
@@ -1139,75 +908,26 @@ onBeforeUnmount(() => {
           <p v-if="error" class="inline-error detail-error" role="alert">{{ error }}</p>
 
           <div v-if="detail" ref="detailScroll" class="detail-scroll task-detail-scroll">
-            <section class="task-content-tab ticktick-content">
-              <div class="ticktick-title-row">
-                <Dialog.Title>
-                  <div
-                    ref="titleEditor"
-                    class="editable-title"
-                    :contenteditable="card.type === 'project' ? false : 'plaintext-only'"
-                    role="textbox"
-                    :aria-label="card.type === 'project' ? '项目卡标题跟随项目名，不可编辑' : '卡片标题'"
-                    data-placeholder="卡片标题"
-                    @input="updateEditable('title', $event)"
-                    @keydown="finishTitleEdit"
-                    @blur="saveEditableContent"
-                  />
-                </Dialog.Title>
-                <button v-if="!isReviewCard" class="todo-toggle" type="button" :aria-label="todoMode ? '转换为正文' : '转换为 Todo'" :title="todoMode ? '转换为正文' : '转换为 Todo'" @pointerdown.prevent @click="toggleTodoMode">
-                  <ListTodo :size="17" />
-                </button>
-              </div>
-              <div class="ticktick-body">
-                <div class="ticktick-body-toolbar">
-                  <span>{{ todoMode ? '详情' : '主题正文' }}</span>
-                </div>
-                <article
-                  v-if="isReviewCard"
-                  class="vp-doc review-body-doc"
-                  @mouseup="captureBodySelection"
-                  v-html="renderedBody"
-                />
-                <div
-                  v-else
-                  ref="bodyEditor"
-                  class="inline-body-editor"
-                  contenteditable="plaintext-only"
-                  role="textbox"
-                  aria-label="卡片正文"
-                  aria-multiline="true"
-                  :data-placeholder="todoMode ? '添加详情；以「验收标准：」开头的行会作为验收标准' : '添加描述；以「验收标准：」开头的行会作为验收标准'"
-                  @input="updateEditable('body', $event)"
-                  @blur="saveEditableContent"
-                />
-              </div>
-              <ol v-if="todoMode" class="ticktick-checklist">
-                <li v-for="item in detail.checklist" :key="item.id" :class="{ completed: item.completed }">
-                  <button type="button" :aria-label="item.completed ? '恢复 Checklist' : '完成 Checklist'" @click="toggleChecklist(item)"><Check v-if="item.completed" :size="13" /><span v-else /></button>
-                  <div
-                    class="checklist-title"
-                    contenteditable="plaintext-only"
-                    role="textbox"
-                    aria-label="Todo 内容"
-                    @keydown.enter.prevent="($event.target as HTMLElement).blur()"
-                    @blur="renameChecklist(item, $event)"
-                  >{{ item.title }}</div>
-                  <button class="todo-delete" type="button" title="删除 Todo" aria-label="删除 Todo" @click="action(() => api.deleteChecklistItem(card.id, item.id))"><Trash2 :size="14" /></button>
-                </li>
-              </ol>
-              <form v-if="todoMode" class="checklist-create todo-create" @submit.prevent="addChecklist()">
-                <input ref="newChecklistInput" v-model="newChecklistTitle" maxlength="500" placeholder="添加 Todo，按回车继续" aria-label="添加 Todo" />
-              </form>
-              <div v-if="tagList.length" class="ticktick-tags">
-                <span v-for="tag in tagList" :key="tag">{{ tag }}</span>
-              </div>
-              <button
-                v-if="detail.documentReview"
-                class="document-review-launch button button-secondary"
-                type="button"
-                @click="emit('openDocument', detail.documentReview.id)"
-              ><FileSearch :size="16" /> 打开选区批注文档审阅</button>
-            </section>
+            <DetailBody
+              ref="bodyView"
+              v-model:checklist-draft="newChecklistTitle"
+              :card-type="card.type"
+              :is-review-card="isReviewCard"
+              :todo-mode="todoMode"
+              :rendered-body="renderedBody"
+              :checklist="detail.checklist"
+              :tag-list="tagList"
+              :document-review-id="detail.documentReview?.id ?? null"
+              @update-editable="updateEditable"
+              @save-editable="saveEditableContent"
+              @toggle-todo="toggleTodoMode"
+              @capture-selection="captureBodySelection"
+              @toggle-checklist="toggleChecklist"
+              @rename-checklist="renameChecklist"
+              @delete-checklist="item => action(() => api.deleteChecklistItem(card.id, item.id))"
+              @submit-checklist="addChecklist()"
+              @open-document="emit('openDocument', $event)"
+            />
 
             <section v-if="card.type === 'memo'" class="memo-analysis-section">
               <h3><Sparkles :size="14" /> AI 分析</h3>
@@ -1217,121 +937,55 @@ onBeforeUnmount(() => {
                 <Sparkles :size="14" /> {{ detail?.card.memoAnalysis ? '重新分析' : '立即分析' }}
               </button>
             </section>
-            <section class="task-structure-tab" data-detail-section="tasks">
-              <ol v-if="detail.subtasks.length" class="subtask-list">
-                <li v-for="subtask in detail.subtasks" :key="subtask.id">
-                  <button type="button" class="subtask-open" :title="`打开子任务「${subtask.title}」`" @click="openSubtask(subtask, $event)">
-                    <span class="subtask-name">{{ subtask.title }}</span>
-                    <Flag v-if="subtask.priority !== 'none'" class="subtask-priority-flag" :size="13" :style="{ color: PRIORITY_COLORS[subtask.priority] }" />
-                  </button>
-                  <button type="button" class="subtask-more" title="子任务操作" aria-label="子任务操作" @click="openSubtaskMenu(subtask, $event)"><MoreHorizontal :size="15" /></button>
-                </li>
-              </ol>
-              <form v-if="subtaskCreateOpen" class="checklist-create subtask-create" @submit.prevent="addSubtask">
-                <input
-                  ref="newSubtaskInput"
-                  v-model="newSubtaskTitle"
-                  maxlength="240"
-                  placeholder="添加子任务，按回车继续"
-                  aria-label="添加子任务"
-                  @blur="closeSubtaskCreate"
-                />
-              </form>
-            </section>
+            <DetailSubtasks
+              ref="subtasksView"
+              v-model:draft="newSubtaskTitle"
+              :subtasks="detail.subtasks"
+              :create-open="subtaskCreateOpen"
+              @open="openSubtask"
+              @menu="openSubtaskMenu"
+              @submit="addSubtask"
+              @close-create="closeSubtaskCreate"
+            />
 
-            <section class="comments-section" data-detail-section="comments">
-              <ol v-if="detail.comments.length" class="comment-list">
-                <li v-for="item in detail.comments" :key="item.id" :data-author="item.body.startsWith('[Agent') || item.body.startsWith('[文档选区批注]') ? 'agent' : 'human'">
-                  <header><span><Bot v-if="item.body.startsWith('[Agent')" :size="13" /> <UserRound v-else :size="13" /> {{ item.body.startsWith('[Agent') ? 'Agent 回执' : (ACTOR_LABELS[item.author] ?? item.author) }}</span><time>{{ new Date(item.createdAt).toLocaleString() }}</time></header>
-                  <p><template v-for="(part, partIndex) in commentParts(item.body)" :key="partIndex"><img v-if="part.kind === 'image'" class="comment-image" :src="part.text" :alt="part.alt" /><span v-else>{{ part.text }}</span></template></p>
-                </li>
-              </ol>
-              <p v-else class="muted-copy">尚无评论或备注</p>
-              <form v-if="commentComposerOpen" class="comment-composer" @submit.prevent="addComment">
-                <textarea
-                  ref="commentInput"
-                  v-model="comment"
-                  rows="1"
-                  maxlength="262144"
-                  placeholder="添加评论，⌘/Ctrl + Enter 发送"
-                  @input="autoGrowComment"
-                  @keydown.meta.enter.prevent="addComment"
-                  @keydown.ctrl.enter.prevent="addComment"
-                />
-                <div class="composer-tools">
-                  <input ref="commentImageInput" type="file" accept="image/*" hidden @change="insertCommentImage" />
-                  <button class="composer-tool" type="button" aria-label="插入图片" title="插入图片" @click="commentImageInput?.click()"><ImagePlus :size="15" /></button>
-                  <button class="composer-tool is-send" type="submit" :disabled="busy || !comment.trim()" aria-label="保存评论" title="保存评论（⌘/Ctrl + Enter）"><Send :size="14" /></button>
-                </div>
-              </form>
-            </section>
+            <DetailComments
+              ref="commentsView"
+              v-model:draft="comment"
+              :comments="detail.comments"
+              :composer-open="commentComposerOpen"
+              :busy="busy"
+              @submit="addComment"
+              @insert-image="insertCommentImage"
+            />
 
-            <section class="activity-tab" data-detail-section="activity">
-              <div class="activity-head">
-                <h3><History :size="14" /> 动态</h3>
-                <button v-if="activityItems.length > 3" class="activity-all" type="button" @click="toggleActivityPopover">
-                  全部 {{ activityItems.length }} 条
-                  <ChevronRight :size="13" />
-                </button>
-              </div>
-              <div v-if="failedExecution" class="execution-failure" role="alert">
-                <div class="execution-failure-text">
-                  <strong>最近一次执行失败</strong>
-                  <p>{{ failedExecution.resultSummary || 'Agent 进程异常退出，未产出结果。' }}</p>
-                </div>
-                <div class="execution-failure-actions">
-                  <button class="button button-secondary" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 原样重试</button>
-                  <button class="button button-primary" type="button" :disabled="busy" @click="retryAdapterOpen = true"><ArrowRightLeft :size="14" /> 换 CLI 重试</button>
-                </div>
-              </div>
-              <div v-if="sandboxIssue" class="execution-hint" role="note">
-                检测到沙箱（bwrap）故障：当前环境不支持 codex 的 workspace-write 沙箱，所有写入都会被拒绝。解决：在「设置 → Codex 执行沙箱」改为 danger-full-access 后重启服务；或在支持用户命名空间的环境中运行。
-              </div>
-              <div v-if="canRetry && !failedExecution" class="retry-actions">
-                <button class="button button-secondary retry-action" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 重新执行</button>
-                <button class="button button-secondary" type="button" :disabled="busy" @click="retryAdapterOpen = true"><ArrowRightLeft :size="14" /> 换 CLI 重试</button>
-              </div>
-              <button v-if="activeExecution" class="button button-danger stop-action" type="button" :disabled="busy" @click="action(() => api.stopCard(card.id))"><CircleStop :size="16" /> 停止当前执行</button>
-              <ol v-if="activityPreview.length" class="activity-feed">
-                <li v-for="item in activityPreview" :key="item.key" :data-kind="item.kind" :class="{ clickable: item.detailText !== '' }" @click="openActivityDetail(item)">
-                  <span class="activity-icon">
-                    <Bot v-if="item.kind === 'agent'" :size="13" />
-                    <ArrowRightLeft v-else-if="item.kind === 'transition'" :size="13" />
-                    <UserRound v-else :size="13" />
-                  </span>
-                  <div class="activity-text">
-                    <p>
-                      <strong>{{ item.title }}</strong>
-                      <span v-if="item.detailText">{{ item.detailText }}</span>
-                    </p>
-                    <time>{{ new Date(item.time).toLocaleString() }}</time>
-                  </div>
-                  <span v-if="item.status" class="activity-status" :data-status="item.status">{{ EXECUTION_STATUS_LABELS[item.status] ?? item.status }}</span>
-                </li>
-              </ol>
-              <p v-else class="muted-copy">尚无人工或 Agent 操作记录</p>
-            </section>
+            <DetailActivity
+              :items="activityItems"
+              :preview="activityPreview"
+              :failed-execution="failedExecution"
+              :sandbox-issue="sandboxIssue"
+              :can-retry="canRetry"
+              :active-execution="activeExecution"
+              :busy="busy"
+              @toggle-all="toggleActivityPopover"
+              @retry="retryExecution"
+              @retry-adapter="retryAdapterOpen = true"
+              @stop="action(() => api.stopCard(card.id))"
+              @open-detail="openActivityDetail"
+            />
 
-            <section v-if="card.type === 'project' && props.projects !== undefined" class="approval-section project-active-section">
-              <h3><CircleDot :size="14" /> 操作项目</h3>
-              <p class="muted-copy">终端、Agent 与新建卡片都作用于操作项目;项目概览即本浮窗。</p>
-              <button class="button button-primary" type="button" :disabled="isOperatingProject" @click="emit('setActive', card.projectId)">
-                <CircleDot :size="16" /> {{ isOperatingProject ? '当前操作项目' : '设为操作项目' }}
-              </button>
-            </section>
-            <section v-if="canReview" class="approval-section">
-              <h3>{{ detail.card.type === 'acceptance' ? '人工验收' : '文档审阅' }}</h3>
-              <textarea v-model="rejection" rows="3" placeholder="驳回时填写返工意见" />
-              <div class="approval-actions">
-                <button class="button button-danger" type="button" :disabled="busy" @click="reject"><RotateCcw :size="17" /> 驳回返工</button>
-                <button class="button button-success" type="button" :disabled="busy" @click="action(() => api.approve(card.id))"><Check :size="18" /> {{ detail.card.type === 'acceptance' ? '验收通过' : '审阅通过' }}</button>
-              </div>
-            </section>
-            <section v-if="canConvertRequirement" class="approval-section requirement-convert-section">
-              <h3>需求文档</h3>
-              <p class="muted-copy">确认整理内容后，将需求卡固化并创建文档审阅卡。</p>
-              <button class="button button-primary" type="button" :disabled="busy" @click="action(() => api.convertRequirementToDocument(card.id))"><FileText :size="16" /> 转换为需求文档</button>
-            </section>
+            <DetailApproval
+              v-model:rejection="rejection"
+              :show-project-active="card.type === 'project' && props.projects !== undefined"
+              :is-operating-project="isOperatingProject"
+              :can-review="canReview"
+              :is-acceptance="detail.card.type === 'acceptance'"
+              :can-convert-requirement="canConvertRequirement"
+              :busy="busy"
+              @set-active="emit('setActive', card.projectId)"
+              @reject="reject"
+              @approve="action(() => api.approve(card.id))"
+              @convert-document="action(() => api.convertRequirementToDocument(card.id))"
+            />
           </div>
           <footer v-if="detail" class="ticktick-footer">
             <span class="ticktick-project">✦ {{ projectName ?? 'workspace' }}</span>
@@ -1390,23 +1044,7 @@ onBeforeUnmount(() => {
             <strong>全部动态 · {{ activityItems.length }}</strong>
             <button type="button" aria-label="关闭动态" title="关闭" @click="activityOpen = false"><X :size="15" /></button>
           </header>
-          <ol class="activity-feed">
-            <li v-for="item in activityItems" :key="item.key" :data-kind="item.kind" :class="{ clickable: item.detailText !== '' }" @click="openActivityDetail(item)">
-              <span class="activity-icon">
-                <Bot v-if="item.kind === 'agent'" :size="13" />
-                <ArrowRightLeft v-else-if="item.kind === 'transition'" :size="13" />
-                <UserRound v-else :size="13" />
-              </span>
-              <div class="activity-text">
-                <p>
-                  <strong>{{ item.title }}</strong>
-                  <span v-if="item.detailText">{{ item.detailText }}</span>
-                </p>
-                <time>{{ new Date(item.time).toLocaleString() }}</time>
-              </div>
-              <span v-if="item.status" class="activity-status" :data-status="item.status">{{ EXECUTION_STATUS_LABELS[item.status] ?? item.status }}</span>
-            </li>
-          </ol>
+          <DetailActivityFeed :items="activityItems" @open="openActivityDetail" />
         </aside>
         <div
           v-if="tagPickerOpen"
