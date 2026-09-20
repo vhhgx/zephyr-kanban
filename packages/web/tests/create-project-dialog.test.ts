@@ -14,7 +14,7 @@ vi.mock('../src/api/client.ts', () => ({
       defaultAdapter: 'codex',
       adapters: [{ type: 'codex', available: true, version: '0.1', permissionModes: ['workspace-write'], defaultPermissionMode: 'workspace-write' }],
     }),
-    settings: vi.fn().mockResolvedValue({ documentMode: 'central', defaultDocumentRoot: '/workspace/shared-docs' }),
+    settings: vi.fn().mockResolvedValue({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {} }),
   },
 }))
 
@@ -35,11 +35,8 @@ describe('CreateProjectDialog', () => {
     await flushPromises()
 
     expect(createProject).toHaveBeenCalledOnce()
-    // 多项目模式：全局文档库下按项目目录名建子目录
-    expect(createProject.mock.calls[0]?.[0]).toMatchObject({
-      path: '/workspace/atlas',
-      documentRoot: { label: '全局文档库', path: '/workspace/shared-docs/atlas' },
-    })
+    // 文档位置由后端在建项目时自动挂 <项目>/docs，向导不再传 documentRoot
+    expect(createProject.mock.calls[0]?.[0]).toMatchObject({ path: '/workspace/atlas' })
     expect(wrapper.text()).toContain('项目目录已被占用')
     expect(wrapper.find('.project-wizard').exists()).toBe(true)
     expect(wrapper.text()).toContain('cwd: /workspace/atlas')

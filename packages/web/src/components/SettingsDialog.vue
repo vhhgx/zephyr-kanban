@@ -2,14 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { Copy, KeyRound, LogOut, Settings, Trash2, X } from '@lucide/vue'
-import type { DocumentMode, GitSplitGranularity } from '@zephyr-kanban/core'
+import type { GitSplitGranularity } from '@zephyr-kanban/core'
 import { api, type AccessTokenInfo, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
 import { adapterName, adapterSelectOptions } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
 
 const emit = defineEmits<{ close: [] }>()
-const documentMode = ref<DocumentMode>('project')
-const defaultDocumentRoot = ref('')
 const defaultAdapter = ref('')
 const defaultPermissionModes = ref<Record<string, string>>({})
 const defaultPermissionMode = ref('')
@@ -64,8 +62,6 @@ onMounted(async () => {
     ])
     authStatus.value = auth
     tokens.value = tokenList
-    documentMode.value = settings.documentMode
-    defaultDocumentRoot.value = settings.defaultDocumentRoot ?? ''
     defaultAdapter.value = settings.defaultAdapter ?? ''
     gitSplitGranularity.value = settings.gitSplitGranularity
     gitGuideDismissed.value = settings.gitGuideDismissed
@@ -130,14 +126,11 @@ async function save(): Promise<void> {
   error.value = null
   saved.value = false
   try {
-    const trimmed = defaultDocumentRoot.value.trim()
     // 当前档位写回所选 CLI；选「跟随默认」时清除该 CLI 的覆盖。
     const modes = { ...defaultPermissionModes.value }
     if (defaultPermissionMode.value === '') delete modes[effectiveDefaultAdapter.value]
     else modes[effectiveDefaultAdapter.value] = defaultPermissionMode.value
     await api.updateSettings({
-      documentMode: documentMode.value,
-      defaultDocumentRoot: trimmed === '' ? null : trimmed,
       defaultAdapter: defaultAdapter.value === '' ? null : defaultAdapter.value,
       gitSplitGranularity: gitSplitGranularity.value,
       gitGuideDismissed: gitGuideDismissed.value,
@@ -164,18 +157,6 @@ async function save(): Promise<void> {
             <Dialog.CloseTrigger class="icon-button" aria-label="关闭设置" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
           </header>
           <section class="settings-section">
-            <div class="settings-field">
-              <span>文档管理模式</span>
-              <div class="segmented" role="radiogroup" aria-label="文档管理模式">
-                <button type="button" role="radio" :aria-checked="documentMode === 'central'" :class="{ active: documentMode === 'central' }" @click="documentMode = 'central'">多项目统一管理</button>
-                <button type="button" role="radio" :aria-checked="documentMode === 'project'" :class="{ active: documentMode === 'project' }" @click="documentMode = 'project'">单项目独立管理</button>
-              </div>
-              <small class="settings-field-hint">{{ documentMode === 'central' ? '所有项目文档集中存放在全局文档库，按项目目录名分子目录' : '文档放在各项目自身的 docs/ 目录' }}</small>
-            </div>
-            <label v-if="documentMode === 'central'" class="settings-field">
-              <span>全局文档库路径</span>
-              <input v-model="defaultDocumentRoot" placeholder="绝对路径，如 /home/me/docs" @keydown.enter.prevent="save" />
-            </label>
             <label class="settings-field">
               <span>默认 CLI Agent</span>
               <AppSelect v-model="defaultAdapter" :options="defaultAdapterOptions" aria-label="默认 CLI Agent" />
@@ -211,9 +192,7 @@ async function save(): Promise<void> {
             <div class="settings-rule">
               <p><strong>文档路径配置规则</strong></p>
               <ol>
-                <li>单项目独立管理：文档放在项目自身的 <code>docs/</code> 目录。</li>
-                <li>多项目统一管理：文档存放在 <code>全局文档库/&lt;项目目录名&gt;/</code>，子目录不存在时自动创建。</li>
-                <li>添加项目时仍可覆盖全局默认，为该次接入单独选择存储方式。</li>
+                <li>项目文档默认放在项目仓库根的 <code>docs/</code> 目录，新建项目时自动挂载。</li>
                 <li>项目接入后，可在「文档审阅」面板中追加或移除该项目的文档位置。</li>
               </ol>
             </div>
@@ -253,7 +232,7 @@ async function save(): Promise<void> {
           </section>
           <footer class="dialog-actions">
             <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
-            <button class="button button-primary" type="button" :disabled="busy || (documentMode === 'central' && defaultDocumentRoot.trim() === '')" @click="save"><Settings :size="15" /> {{ busy ? '正在保存' : '保存设置' }}</button>
+            <button class="button button-primary" type="button" :disabled="busy" @click="save"><Settings :size="15" /> {{ busy ? '正在保存' : '保存设置' }}</button>
           </footer>
         </Dialog.Content>
       </Dialog.Positioner>

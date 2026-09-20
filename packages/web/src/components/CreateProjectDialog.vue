@@ -3,23 +3,20 @@ import { computed, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { ArrowLeft, Bot, ChevronRight, Folder, FolderOpen, FolderPlus, ScanSearch, X } from '@lucide/vue'
 import { api, type DirectoryListing, type RuntimeInfo } from '../api/client.ts'
-import type { DocumentMode, ProjectReviewScope } from '@zephyr-kanban/core'
+import type { ProjectReviewScope } from '@zephyr-kanban/core'
 import { preferredPermissionMode, adapterSelectOptions, permissionSelectOptions } from '../agent-options.ts'
 import AppSelect from './AppSelect.vue'
 
 export interface ProjectWizardInput {
   readonly name: string
   readonly path: string
-  readonly documentRoot: { readonly label: string; readonly path: string } | null
   readonly startReview: boolean
   readonly adapterType?: string
   readonly permissionMode?: string
   readonly reviewScope: readonly ProjectReviewScope[]
 }
 
-export type ProjectWizardStage = 'registering' | 'registered' | 'configuring-documents' | 'starting-review'
-
-type DocumentRootMode = 'global' | 'custom' | 'none'
+export type ProjectWizardStage = 'registering' | 'registered' | 'starting-review'
 
 const props = defineProps<{
   createProject: (input: ProjectWizardInput, onStage?: (stage: ProjectWizardStage) => void) => Promise<void>
@@ -33,12 +30,6 @@ const pathInput = ref('')
 const name = ref('')
 // 名称默认跟随所选目录的最后一段；用户手动改过就不再覆盖。
 const nameTouched = ref(false)
-const documentRootMode = ref<DocumentRootMode>('none')
-const documentRootLabel = ref('项目文档')
-const documentRootPath = ref('')
-const documentPathTouched = ref(false)
-const globalDocumentRoot = ref<string | null>(null)
-const globalDocumentMode = ref<DocumentMode>('project')
 const runtime = ref<RuntimeInfo | null>(null)
 const adapterType = ref('')
 const permissionMode = ref('')
@@ -55,9 +46,7 @@ watch(adapter, value => {
 })
 
 const effectivePath = computed(() => selectedPath.value || pathInput.value.trim())
-const canSubmit = computed(() => effectivePath.value !== ''
-  && name.value.trim() !== ''
-  && (documentRootMode.value !== 'custom' || documentRootPath.value.trim() !== ''))
+const canSubmit = computed(() => effectivePath.value !== '' && name.value.trim() !== '')
 
 function basename(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? 'project'
@@ -65,7 +54,6 @@ function basename(path: string): string {
 
 function applyPathDefaults(path: string): void {
   if (!nameTouched.value) name.value = basename(path)
-  if (!documentPathTouched.value) documentRootPath.value = `${path.replace(/\/+$/, '')}/docs`
 }
 
 watch(selectedPath, path => { if (path !== '') applyPathDefaults(path) })
@@ -76,16 +64,10 @@ async function initialize(): Promise<void> {
   error.value = null
   stage.value = null
   try {
-    const [directories, runtimeInfo, settings] = await Promise.all([api.directories(), api.runtime(), api.settings()])
+    const [directories, runtimeInfo] = await Promise.all([api.directories(), api.runtime()])
     listing.value = directories
     pathInput.value = directories.path
     runtime.value = runtimeInfo
-    globalDocumentRoot.value = settings.defaultDocumentRoot
-    globalDocumentMode.value = settings.documentMode
-    // 全局模式驱动默认值：多项目统一 → 全局文档库；单项目 → 项目自身 docs/。用户仍可为本次接入单独覆盖。
-    documentRootMode.value = settings.documentMode === 'central' && settings.defaultDocumentRoot !== null
-      ? 'global'
-      : 'custom'
     adapterType.value = runtimeInfo.adapters.find(item => item.available && item.type === runtimeInfo.defaultAdapter)?.type
       ?? runtimeInfo.adapters.find(item => item.available)?.type
       ?? runtimeInfo.adapters[0]?.type
@@ -120,11 +102,6 @@ function reset(): void {
   pathInput.value = ''
   name.value = ''
   nameTouched.value = false
-  documentRootMode.value = 'none'
-  documentRootLabel.value = '项目文档'
-  documentRootPath.value = ''
-  documentPathTouched.value = false
-  globalDocumentRoot.value = null
   reviewScope.value = ['architecture', 'bugs', 'dependencies', 'tests']
   error.value = null
 }
@@ -135,17 +112,10 @@ async function submit(startReview: boolean): Promise<void> {
   error.value = null
   const path = effectivePath.value
   if (!nameTouched.value) name.value = basename(path)
-  // 多项目模式：全局文档库下按项目源码目录名建子目录（v1 治理规则）。
-  const documentRoot = documentRootMode.value === 'global' && globalDocumentRoot.value !== null
-    ? { label: '全局文档库', path: `${globalDocumentRoot.value.replace(/\/+$/, '')}/${basename(path)}` }
-    : documentRootMode.value === 'custom'
-      ? { label: documentRootLabel.value.trim() || '项目文档', path: documentRootPath.value.trim() }
-      : null
   try {
     await props.createProject({
       name: name.value.trim(),
       path,
-      documentRoot,
       startReview,
       ...(adapterType.value ? { adapterType: adapterType.value } : {}),
       ...(permissionMode.value && permissionMode.value !== 'default' ? { permissionMode: permissionMode.value } : {}),
@@ -163,7 +133,6 @@ async function submit(startReview: boolean): Promise<void> {
 const stageLabel: Record<ProjectWizardStage, string> = {
   registering: '正在登记项目…',
   registered: '项目已登记，继续配置…',
-  'configuring-documents': '正在配置文档目录…',
   'starting-review': '正在启动 AI 审查…',
 }
 </script>
@@ -208,26 +177,8 @@ const stageLabel: Record<ProjectWizardStage, string> = {
             </section>
 
             <section class="wizard-section">
-              <p class="section-kicker">文档位置 <span class="wizard-mode-hint">全局模式：{{ globalDocumentMode === 'central' ? '多项目统一管理' : '单项目独立管理' }}</span></p>
-              <label class="switch-row">
-                <input v-model="documentRootMode" type="radio" value="global" :disabled="globalDocumentRoot === null" />
-                使用全局文档库
-                <code v-if="globalDocumentRoot !== null" class="wizard-global-path">{{ globalDocumentRoot }}/{{ effectivePath ? basename(effectivePath) : '<项目目录名>' }}/</code>
-                <span v-else class="muted-copy">（未设置，可在左侧「设置」中配置）</span>
-              </label>
-              <label class="switch-row">
-                <input v-model="documentRootMode" type="radio" value="custom" />
-                单独配置
-              </label>
-              <div v-if="documentRootMode === 'custom'" class="form-grid">
-                <label>文档位置名称<input v-model="documentRootLabel" maxlength="80" /></label>
-                <label>文档绝对路径<input v-model="documentRootPath" @input="documentPathTouched = true" /></label>
-              </div>
-              <label class="switch-row">
-                <input v-model="documentRootMode" type="radio" value="none" />
-                不配置
-              </label>
-              <p class="rule-hint">规则：多项目统一存放在 全局文档库/&lt;项目目录名&gt;/ 下，子目录不存在时自动创建；单项目模式默认指向项目根目录下的 docs/；接入后可在「文档审阅」面板追加或移除位置。</p>
+              <p class="section-kicker">文档位置</p>
+              <p class="rule-hint">项目文档默认放在项目仓库根的 <code>docs/</code> 目录，创建后可在「文档审阅」面板追加或移除位置。</p>
             </section>
 
             <section class="wizard-section review-setup">

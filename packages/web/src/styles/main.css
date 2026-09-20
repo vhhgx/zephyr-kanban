@@ -3356,7 +3356,6 @@ a:focus-visible {
 .wizard-section { display: grid; align-content: start; gap: 9px; }
 .wizard-section + .wizard-section { padding-top: 18px; border-top: 1px solid #f2f4f0; }
 .wizard-selected-path { display: block; overflow: hidden; padding: 9px 12px; border: 1px solid #eef0ec; border-radius: 9px; background: #f8faf7; color: #667068; font: 11px/16px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
-.wizard-global-path { overflow: hidden; color: var(--ink-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .rule-hint { margin: 2px 0 0; padding: 10px 12px; border: 1px solid #f0f2ee; border-radius: 9px; background: #fafbf9; color: var(--ink-muted); font-size: 10px; line-height: 17px; }
 .wizard-error { padding: 8px 22px; border-bottom: 1px solid #f0f2ef; }
 .wizard-stage { margin: 0; padding: 9px 22px; border-bottom: 1px solid #f0f2ef; background: #f2f8f4; color: var(--accent-dark); font-size: 11px; font-weight: 750; }
@@ -3391,19 +3390,13 @@ a:focus-visible {
 /* 所有表单对话框的标签统一为“标签在上、控件在下”的堆叠布局。 */
 .form-grid > label,
 .wizard-section > label { display: grid; gap: 5px; min-width: 0; color: var(--ink-muted); font-size: 10px; font-weight: 600; }
-.wizard-form .switch-row,
-.wizard-section .switch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; color: var(--ink); font-size: 11px; }
-.wizard-form .switch-row input,
-.wizard-section .switch-row input { width: 16px; height: 16px; flex: 0 0 auto; }
 .wizard-form fieldset,
 .wizard-section fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 0; padding: 12px 14px; border: 1px solid #eef0ec; border-radius: 10px; background: #fdfdfc; }
 .wizard-form legend { padding: 0 5px; color: var(--ink-muted); font-size: 10px; }
 .wizard-form fieldset label,
 .wizard-section fieldset label { display: flex; align-items: center; gap: 7px; font-size: 11px; }
 .wizard-form fieldset input,
-.wizard-section fieldset input,
-.wizard-section .switch-row input,
-.wizard-form .switch-row input { accent-color: var(--accent); width: 15px; height: 15px; }
+.wizard-section fieldset input { accent-color: var(--accent); width: 15px; height: 15px; }
 
 /* 全局设置对话框 */
 .settings-section { display: grid; gap: 12px; min-height: 0; padding: 16px 22px; overflow-y: auto; }
@@ -3449,7 +3442,6 @@ a:focus-visible {
 .launch-project-select .app-select-trigger,
 .launch-permission-select .app-select-trigger { width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; color: var(--ink); font-size: 12px; }
 .section-kicker { display: flex; align-items: center; gap: 8px; margin: 0; color: #7c867e; font: 700 10px/1.4 'IBM Plex Mono', monospace; letter-spacing: 0.05em; text-transform: uppercase; }
-.wizard-mode-hint { margin-left: 6px; color: var(--accent-dark); text-transform: none; }
 .launch-loading { padding: 18px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--ink-muted); font-size: 12px; text-align: center; }
 .adapter-choice-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .adapter-choice-list button { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 62px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); text-align: left; cursor: pointer; transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease; }

@@ -68,7 +68,6 @@ export const useBoardStore = defineStore('board', () => {
   async function createProject(input: {
     name: string
     path: string
-    documentRoot: { label: string; path: string } | null
     startReview: boolean
     adapterType?: string
     permissionMode?: string
@@ -92,14 +91,7 @@ export const useBoardStore = defineStore('board', () => {
       onStage?.('registered')
       await refresh()
       currentProjectId.value = project.id
-      if (input.documentRoot !== null) {
-        onStage?.('configuring-documents')
-        const configured = await api.documentIndex(project.id)
-        const normalizedPath = input.documentRoot.path.replace(/\\+$/, '')
-        if (!configured.roots.some(root => root.path.replace(/\\+$/, '') === normalizedPath)) {
-          await api.addDocumentRoot(project.id, input.documentRoot.label, input.documentRoot.path, true)
-        }
-      }
+      // 文档位置由后端在建项目时自动挂 `<项目>/docs`，前端不再补挂文档根。
       if (input.startReview) {
         onStage?.('starting-review')
         const reviewOptions: AgentRunOptions = {

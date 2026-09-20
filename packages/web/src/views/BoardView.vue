@@ -454,7 +454,6 @@ function openRequirementAgent(): void {
 async function createProject(input: {
   name: string
   path: string
-  documentRoot: { label: string; path: string } | null
   startReview: boolean
   adapterType?: string
   permissionMode?: string

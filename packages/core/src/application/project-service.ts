@@ -1,4 +1,5 @@
-import { isAbsolute, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
+import { mkdirSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type { BoardSnapshot, CardActivity, GlobalBoardSnapshot } from '../contracts/board.js'
 import { DEFAULT_COLUMNS } from '../domain/column.js'
@@ -42,6 +43,21 @@ export class ProjectService {
     }
     const createdAt = this.now()
     const projectId = this.id()
+    // 项目文档默认位置就是仓库根的 docs/：不再有"全局文档库/项目文档"二选一。
+    // FS 操作刻意留在事务之外：mkdirSync 失败（路径不能写、父路径是普通文件等）只意味着"这次不挂文档根"，
+    // 绝不能因此回滚掉已经建好的项目 —— 事务里做 FS 还会让 SQLite 写锁的持有时间被磁盘 IO 拉长。
+    // 只有项目目录已存在时才挂载：对不存在的路径 recursive mkdir 会把整条路径凭空造出来
+    // （误输入的 /workspace/nope 会在根下建出目录树），那不是在"登记项目文档"，是在污染宿主文件系统。
+    const docsRoot = join(input.path, 'docs')
+    let docsRootReady = false
+    try {
+      if (statSync(input.path).isDirectory()) {
+        mkdirSync(docsRoot, { recursive: true })
+        docsRootReady = true
+      }
+    } catch {
+      // 路径不存在、不是目录或建不出来：这次不挂文档根，绝不能因此让建项目失败。
+    }
     try {
       return this.repository.transaction(() => {
         const project = this.repository.insertProject({
@@ -53,6 +69,15 @@ export class ProjectService {
           createdAt,
           updatedAt: createdAt,
         })
+        if (docsRootReady) {
+          this.repository.insertDocumentRoot({
+            id: this.id(),
+            projectId,
+            label: '项目文档',
+            path: docsRoot,
+            createdAt,
+          })
+        }
         for (const column of DEFAULT_COLUMNS) {
           this.repository.insertColumn(projectId, this.id(), column)
         }

@@ -1,17 +1,12 @@
-import { isAbsolute } from 'node:path'
 import { invariant } from '../domain/errors.js'
 import type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 
 export type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 
-export type DocumentMode = 'central' | 'project'
-
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 
 export interface GlobalSettings {
-  readonly documentMode: DocumentMode
-  readonly defaultDocumentRoot: string | null
   readonly codexSandbox: CodexSandboxMode | null
   readonly defaultAdapter: string | null
   readonly gitSplitGranularity: GitSplitGranularity
@@ -22,8 +17,6 @@ export interface GlobalSettings {
 }
 
 export interface UpdateSettingsInput {
-  readonly documentMode?: DocumentMode
-  readonly defaultDocumentRoot?: string | null
   readonly codexSandbox?: CodexSandboxMode | null
   readonly defaultAdapter?: string | null
   readonly gitSplitGranularity?: GitSplitGranularity
@@ -32,34 +25,32 @@ export interface UpdateSettingsInput {
   readonly defaultPermissionModes?: Readonly<Record<string, string>>
 }
 
-const DOCUMENT_MODE_KEY = 'documentMode'
-const DEFAULT_DOCUMENT_ROOT_KEY = 'defaultDocumentRoot'
 const CODEX_SANDBOX_KEY = 'codexSandbox'
 export const DEFAULT_ADAPTER_KEY = 'defaultAdapter'
 export const GIT_SPLIT_GRANULARITY_KEY = 'gitSplitGranularity'
 export const GIT_GUIDE_DISMISSED_KEY = 'gitGuideDismissed'
 export const WORKTREE_RETENTION_KEY = 'worktreeRetention'
 export const DEFAULT_PERMISSION_MODES_KEY = 'defaultPermissionModes'
-const DOCUMENT_MODES: readonly DocumentMode[] = ['central', 'project']
 const CODEX_SANDBOX_MODES: readonly CodexSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
 const GIT_SPLIT_GRANULARITIES: readonly GitSplitGranularity[] = ['task', 'feature', 'document']
 const WORKTREE_RETENTIONS: readonly WorktreeRetention[] = ['keep', 'merge-and-delete']
 const ADAPTER_TYPE_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/i
 
+/**
+ * 文档位置不再走设置：每个项目固定挂 `<项目>/docs`，另有需要时在文档审阅面板单独追加文档根。
+ * 因此历史上写入 settings 表的 documentMode / defaultDocumentRoot 两个 key 读取侧不再引用，
+ * 也不再清理 —— 值留在库里无害，且清理语句会平白多一次破坏性写入。
+ */
 export class SettingsService {
   constructor(private readonly repository: KanbanRepository) {}
 
   get(): GlobalSettings {
-    const mode = this.repository.getSetting(DOCUMENT_MODE_KEY)
-    const root = this.repository.getSetting(DEFAULT_DOCUMENT_ROOT_KEY)
     const sandbox = this.repository.getSetting(CODEX_SANDBOX_KEY)
     const adapter = this.repository.getSetting(DEFAULT_ADAPTER_KEY)
     const granularity = this.repository.getSetting(GIT_SPLIT_GRANULARITY_KEY)
     const guideDismissed = this.repository.getSetting(GIT_GUIDE_DISMISSED_KEY)
     const retention = this.repository.getSetting(WORKTREE_RETENTION_KEY)
     return {
-      documentMode: DOCUMENT_MODES.find(item => item === mode) ?? 'project',
-      defaultDocumentRoot: root === null || root === '' ? null : root,
       codexSandbox: CODEX_SANDBOX_MODES.find(item => item === sandbox) ?? null,
       defaultAdapter: adapter === null || adapter === '' ? null : adapter,
       gitSplitGranularity: GIT_SPLIT_GRANULARITIES.find(item => item === granularity) ?? 'task',
@@ -84,15 +75,6 @@ export class SettingsService {
   }
 
   update(input: UpdateSettingsInput): GlobalSettings {
-    if ('documentMode' in input) {
-      invariant(DOCUMENT_MODES.includes(input.documentMode as DocumentMode), 'validation', '文档管理模式必须是 central 或 project')
-      this.repository.setSetting(DOCUMENT_MODE_KEY, input.documentMode as DocumentMode)
-    }
-    if ('defaultDocumentRoot' in input) {
-      const value = input.defaultDocumentRoot?.trim() ?? ''
-      invariant(value === '' || isAbsolute(value), 'validation', '文档库路径必须是绝对路径')
-      this.repository.setSetting(DEFAULT_DOCUMENT_ROOT_KEY, value)
-    }
     if ('codexSandbox' in input) {
       const value = input.codexSandbox ?? null
       invariant(value === null || CODEX_SANDBOX_MODES.includes(value), 'validation', 'Codex 沙箱模式必须是 read-only、workspace-write 或 danger-full-access')
