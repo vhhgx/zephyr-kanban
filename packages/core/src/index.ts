@@ -6,6 +6,8 @@ export * from './application/comment-service.js'
 export * from './application/document-review-service.js'
 export * from './application/git-service.js'
 export * from './application/knowledge-service.js'
+export * from './application/project-layout.js'
+export * from './application/project-migration.js'
 export * from './application/project-service.js'
 export * from './application/settings-service.js'
 export * from './application/workflow-engine.js'
@@ -32,7 +34,9 @@ import { AuthService, type AuthDependencies } from './application/auth-service.j
 import { AuthMiddleware } from './application/auth-middleware.js'
 import { CommentService } from './application/comment-service.js'
 import { DocumentReviewService } from './application/document-review-service.js'
+import { GitService } from './application/git-service.js'
 import { KnowledgeService } from './application/knowledge-service.js'
+import { migrateProjectLayout } from './application/project-migration.js'
 import { ProjectService, type ServiceDependencies } from './application/project-service.js'
 import { SettingsService } from './application/settings-service.js'
 import { RequirementSessionService } from './application/requirement-session-service.js'
@@ -67,6 +71,9 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
   const documents = new DocumentReviewService(repository, cards, comments, dependencies)
   const auth = new AuthService(repository, dependencies)
   const requirementSessions = new RequirementSessionService(repository, dependencies.now ?? Date.now, (dependencies.id ?? randomUUID) as () => string)
+  // 老项目的一次性目录迁移：幂等、失败只记录不阻断启动。
+  const report = migrateProjectLayout(repository, new GitService(), dependencies.now ?? Date.now)
+  for (const entry of report.skipped) console.warn(`[zephyr-kanban] 目录迁移跳过 ${entry}`)
   return {
     database,
     repository,

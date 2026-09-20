@@ -369,7 +369,7 @@ describe('CLI Agent adapters', () => {
     adapter.prepare(plain)
     expect(existsSync(join(plain, '.commandcode', 'settings.json'))).toBe(false)
 
-    const worktree = join(directory, '.kanflow', 'worktrees', 'feat-x')
+    const worktree = join(directory, '.zephyr', 'worktrees', 'feat-x')
     mkdirSync(worktree, { recursive: true })
     adapter.prepare(worktree)
     const settings = JSON.parse(readFileSync(join(worktree, '.commandcode', 'settings.json'), 'utf8')) as {

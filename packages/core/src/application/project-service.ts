@@ -1,4 +1,4 @@
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { isAbsolute, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { BoardSnapshot, CardActivity, GlobalBoardSnapshot } from '../contracts/board.js'
 import { DEFAULT_COLUMNS } from '../domain/column.js'
@@ -6,6 +6,7 @@ import type { Card } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
 import { PROJECT_STATUSES, validateProjectInput, type CreateProjectInput, type Project, type ProjectStatus } from '../domain/project.js'
 import { transitionMatrix } from '../domain/state-machine.js'
+import { knowledgeDirectoryFor } from './project-layout.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 
 export interface ServiceDependencies {
@@ -28,14 +29,14 @@ export class ProjectService {
   create(input: CreateProjectInput): Project {
     validateProjectInput(input)
     invariant(isAbsolute(input.path), 'validation', 'Project path must be absolute')
-    // 知识目录必须在项目目录内：initialize/memoryWrite 会对其 mkdirSync（审计 AUD-13）。
+    // 知识目录必须严格位于项目目录内：等于项目根会把整个仓库当知识目录，initialize/memoryWrite 会对其 mkdirSync（审计 AUD-13）。
     if (input.knowledgeDirectory !== undefined) {
       const root = resolve(input.path)
       const knowledge = resolve(input.knowledgeDirectory)
       invariant(
-        knowledge === root || knowledge.startsWith(`${root}${sep}`),
+        knowledge !== root && knowledge.startsWith(`${root}${sep}`),
         'validation',
-        '知识库目录必须位于项目目录内',
+        '知识库目录必须位于项目目录内，且不能等于项目根',
         { knowledgeDirectory: input.knowledgeDirectory },
       )
     }
@@ -47,7 +48,7 @@ export class ProjectService {
           id: projectId,
           name: input.name.trim(),
           path: input.path,
-          knowledgeDirectory: input.knowledgeDirectory ?? join(input.path, '.kanflow'),
+          knowledgeDirectory: input.knowledgeDirectory ?? knowledgeDirectoryFor(input.path),
           status: 'active',
           createdAt,
           updatedAt: createdAt,

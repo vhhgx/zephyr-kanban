@@ -43,16 +43,30 @@ describe('GitService', () => {
     const repo = gitRepo()
 
     const worktree = git.createWorktree(repo, 'feat/ZK-1-demo')
-    expect(worktree).toBe(join(repo, '.kanflow', 'worktrees', 'feat-ZK-1-demo'))
+    expect(worktree).toBe(join(repo, '.zephyr', 'worktrees', 'feat-ZK-1-demo'))
     expect(existsSync(join(worktree, '.git'))).toBe(true)
     expect(git.branchExists(repo, 'feat/ZK-1-demo')).toBe(true)
     // 工作树检出的是新分支且内容与基线一致
     expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('# fixture\n')
     // 嵌套工作树目录已加入 .gitignore，且重复创建不会重复追加
-    expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toContain('.kanflow/worktrees/')
+    expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toContain('.zephyr/worktrees/')
     expect(git.createWorktree(repo, 'feat/ZK-1-demo')).toBe(worktree)
     const gitignore = readFileSync(join(repo, '.gitignore'), 'utf8')
-    expect(gitignore.match(/\.kanflow\/worktrees\//g)).toHaveLength(1)
+    expect(gitignore.match(/\.zephyr\/worktrees\//g)).toHaveLength(1)
+  })
+
+  it('normalizes a legacy .kanflow worktree ignore line in place', () => {
+    const git = new GitService()
+    const repo = gitRepo()
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n/.kanflow/worktrees/\n')
+
+    git.createWorktree(repo, 'feat/ZK-2-legacy')
+
+    const gitignore = readFileSync(join(repo, '.gitignore'), 'utf8')
+    expect(gitignore).toContain('node_modules/')
+    expect(gitignore).toContain('.zephyr/worktrees/')
+    expect(gitignore).not.toContain('.kanflow')
+    expect(gitignore.match(/\.zephyr\/worktrees\//g)).toHaveLength(1)
   })
 
   it('attaches a worktree to an existing branch', () => {

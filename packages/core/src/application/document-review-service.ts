@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'no
 import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { CardService } from './card-service.js'
 import type { CommentService } from './comment-service.js'
+import { worktreesDirectoryFor } from './project-layout.js'
 import type { ServiceDependencies } from './project-service.js'
 import type { DocumentAnnotation, DocumentFile, DocumentReview, DocumentRoot } from '../domain/document.js'
 import { DomainError, invariant } from '../domain/errors.js'
@@ -38,7 +39,10 @@ export class DocumentReviewService {
     invariant(label.trim().length > 0 && label.trim().length <= 80, 'validation', 'Document root label is invalid')
     invariant(isAbsolute(path), 'validation', 'Document root path must be absolute')
     const normalized = resolve(path)
-    // 向导/全局文档库等显式入口允许自动创建目录；手动添加仍要求目录已存在，防止路径笔误。
+    // 工具私有区不参与文档审阅：整体挂载与子目录挂载都要拒绝（否则隔离可被绕过）。
+    invariant(!this.insideKnowledgeDirectory(projectId, normalized), 'validation', '知识库目录不能作为文档根', { path: normalized })
+    invariant(!this.insideWorktreesDirectory(projectId, normalized), 'validation', '工作树目录不能作为文档根', { path: normalized })
+    // 显式带 create: true 的调用方允许自动创建目录（目前只有测试和项目创建流程之外的直接 API 调用会用到）；手动添加仍要求目录已存在，防止路径笔误。
     if (options.create === true) mkdirSync(normalized, { recursive: true })
     try {
       invariant(statSync(normalized).isDirectory(), 'validation', 'Document root must be a directory')
@@ -72,9 +76,10 @@ export class DocumentReviewService {
     const roots = this.roots(projectId)
     const files: DocumentFile[] = []
     for (const root of roots) {
-      for (const filePath of this.walk(root.path)) {
-        // 知识库（.kanflow）与文档库隔离：即使文档根覆盖到它，其文件也不进入审阅面。
-        if (this.insideKnowledgeDirectory(projectId, filePath)) continue
+      // 知识库（project.knowledgeDirectory，默认 .zephyr/knowledge）与工作树（<项目>/.zephyr/worktrees，内含项目检出副本）
+      // 同属工具私有区：即使文档根覆盖到它们，其文件也不进入审阅面；walk 直接跳过整棵子树。
+      for (const filePath of this.walk(root.path, candidate => this.isToolPrivatePath(projectId, candidate))) {
+        if (this.isToolPrivatePath(projectId, filePath)) continue
         const stats = statSync(filePath)
         const review = this.repository.latestDocumentReview(projectId, filePath)
         files.push({
@@ -275,17 +280,36 @@ export class DocumentReviewService {
     return this.repository.updateDocumentReview(review.id, 'changes_requested', review.contentHash, this.now())
   }
 
+  /** 路径是否落在指定目录内（含目录自身）。 */
+  private under(directory: string, filePath: string): boolean {
+    const root = resolve(directory)
+    const candidate = resolve(filePath)
+    return candidate === root || candidate.startsWith(`${root}${sep}`)
+  }
+
   /** 路径是否落在项目知识目录内（隔离判定）。 */
   private insideKnowledgeDirectory(projectId: string, filePath: string): boolean {
     const project = this.repository.getProject(projectId)
-    if (project === null) return false
-    const knowledge = project.knowledgeDirectory
-    const candidate = resolve(filePath)
-    return candidate === knowledge || candidate.startsWith(`${knowledge}${sep}`)
+    return project === null ? false : this.under(project.knowledgeDirectory, filePath)
+  }
+
+  /**
+   * 工作树目录是工具私有区：卡片工作树里带有项目（含知识库与 docs）的检出副本，
+   * 不能进入文档审阅面（否则文档根为项目根时会重复列出工作树内的 Markdown）。
+   */
+  private insideWorktreesDirectory(projectId: string, filePath: string): boolean {
+    const project = this.repository.getProject(projectId)
+    return project === null ? false : this.under(worktreesDirectoryFor(project.path), filePath)
+  }
+
+  /** 工具私有路径（知识库或工作树）。 */
+  private isToolPrivatePath(projectId: string, filePath: string): boolean {
+    return this.insideKnowledgeDirectory(projectId, filePath) || this.insideWorktreesDirectory(projectId, filePath)
   }
 
   private readConfiguredFile(projectId: string, filePath: string): string {
     invariant(!this.insideKnowledgeDirectory(projectId, filePath), 'validation', '知识库文件不参与文档审阅')
+    invariant(!this.insideWorktreesDirectory(projectId, filePath), 'validation', '工作树文件不参与文档审阅')
     const normalized = resolve(filePath)
     invariant(['.md', '.mdx'].includes(extname(normalized).toLowerCase()), 'validation', 'Only Markdown documents can be reviewed')
     let realCandidate: string
@@ -303,15 +327,18 @@ export class DocumentReviewService {
     catch { throw new DomainError('not_found', 'Document file not found', { filePath: normalized }) }
   }
 
-  private walk(root: string): readonly string[] {
+  /** 遍历目录收集 Markdown；`skip` 命中的目录整棵不进入（工具私有区）。 */
+  private walk(root: string, skip: (path: string) => boolean = () => false): readonly string[] {
     const found: string[] = []
     const visit = (directory: string): void => {
       if (found.length >= 2_000) return
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (entry.name === '.git' || entry.name === 'node_modules') continue
         const path = resolve(directory, entry.name)
-        if (entry.isDirectory()) visit(path)
-        else if (entry.isFile() && ['.md', '.mdx'].includes(extname(entry.name).toLowerCase())) found.push(path)
+        if (entry.isDirectory()) {
+          if (skip(path)) continue
+          visit(path)
+        } else if (entry.isFile() && ['.md', '.mdx'].includes(extname(entry.name).toLowerCase())) found.push(path)
         if (found.length >= 2_000) break
       }
     }

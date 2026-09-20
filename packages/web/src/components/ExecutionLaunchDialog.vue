@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { Bot, GitBranch, Play, X } from '@lucide/vue'
-import { suggestBranchName, type GitSplitGranularity } from '@zephyr-kanban/core/domain/git'
+import { suggestBranchName, WORKTREES_DISPLAY, type GitSplitGranularity } from '@zephyr-kanban/core/domain/git'
 import type { AgentRunOptions, Card, GitInfo, Project } from '@zephyr-kanban/core'
 import { api, type RuntimeInfo } from '../api/client.ts'
 import { adapterSelectOptions, permissionSelectOptions, preferredPermissionMode } from '../agent-options.ts'
@@ -87,7 +87,7 @@ function confirm(): void {
             <p class="section-kicker">Git 隔离</p>
             <p v-if="showGuide" class="git-guide-note">
               <GitBranch :size="14" />
-              <span>开发会在项目下创建新的 Git 工作树（.kanflow/worktrees/）并在独立分支上执行，Agent 的改动不影响你当前的工作区。<button type="button" class="git-guide-dismiss" @click="dismissGuide">不再显示</button></span>
+              <span>开发会在项目下创建新的 Git 工作树（{{ WORKTREES_DISPLAY }}）并在独立分支上执行，Agent 的改动不影响你当前的工作区。<button type="button" class="git-guide-dismiss" @click="dismissGuide">不再显示</button></span>
             </p>
             <p v-if="card.gitBranch" class="git-reuse-note"><GitBranch :size="14" /> 沿用卡片现有工作树：<code>{{ card.gitBranch }}</code></p>
             <template v-else>
@@ -110,7 +110,7 @@ function confirm(): void {
               <label v-if="gitIsolation === 'worktree'" class="git-branch-field">
                 分支名
                 <input v-model="gitBranch" spellcheck="false" />
-                <small>基于 {{ gitInfo.defaultBase ?? gitInfo.currentBranch ?? '当前分支' }} 创建；工作树位于项目 .kanflow/worktrees/ 下</small>
+                <small>基于 {{ gitInfo.defaultBase ?? gitInfo.currentBranch ?? '当前分支' }} 创建；工作树位于项目 {{ WORKTREES_DISPLAY }} 下</small>
               </label>
             </template>
           </div>

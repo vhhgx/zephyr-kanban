@@ -458,7 +458,7 @@ describe('WorkflowEngine', () => {
 
     const updated = core.repository.getCard(card.id)
     expect(updated?.gitBranch).toMatch(/^feat\/ZK-\d+/)
-    expect(updated?.worktreePath).toContain(join('.kanflow', 'worktrees'))
+    expect(updated?.worktreePath).toContain(join('.zephyr', 'worktrees'))
     expect(adapter.cwds[0]).toBe(updated?.worktreePath)
     expect(existsSync(join(updated!.worktreePath!, '.git'))).toBe(true)
 

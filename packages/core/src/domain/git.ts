@@ -14,6 +14,15 @@ export function worktreeSlug(branch: string): string {
   return branch.replace(/[^A-Za-z0-9._-]+/g, '-')
 }
 
+/** 工具私有目录：项目内承载知识库与 Git 工作树的统一隐藏目录。 */
+export const ZEPHYR_DIR = '.zephyr'
+/** 知识库/记忆子目录（内容为 OVERVIEW.md 等固定文件）。 */
+export const KNOWLEDGE_SUBDIR = 'knowledge'
+/** Git 工作树子目录。 */
+export const WORKTREES_SUBDIR = 'worktrees'
+/** 工作树的仓库内相对路径，仅供 UI 文案展示（带结尾斜杠）。 */
+export const WORKTREES_DISPLAY = `${ZEPHYR_DIR}/${WORKTREES_SUBDIR}/`
+
 /** 工作树拆分维度：任务卡各自一树 / 功能卡共享一树 / 文档卡共享一树。 */
 export type GitSplitGranularity = 'task' | 'feature' | 'document'
 

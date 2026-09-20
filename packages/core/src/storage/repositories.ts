@@ -228,6 +228,7 @@ export interface KanbanRepository {
   getProject(projectId: string): Project | null
   updateProjectStatus(projectId: string, status: ProjectStatus, updatedAt: number): Project
   updateProjectDevBranch(projectId: string, devBranch: string | null, updatedAt: number): Project
+  updateProjectKnowledgeDirectory(projectId: string, knowledgeDirectory: string, updatedAt: number): Project
   getCard(cardId: string): Card | null
   listGlobalCards(): readonly Card[]
   listArchivedCards(projectId?: string): readonly Card[]
@@ -273,6 +274,7 @@ export interface KanbanRepository {
   listCardChanges(cardId: string): readonly CardChange[]
   insertDocumentRoot(root: NewDocumentRootRecord): DocumentRoot
   listDocumentRoots(projectId: string): readonly DocumentRoot[]
+  updateDocumentRootPath(rootId: string, path: string, updatedAt: number): void
   deleteDocumentRoot(rootId: string): void
   insertDocumentReview(review: NewDocumentReviewRecord): DocumentReview
   getDocumentReview(reviewId: string): DocumentReview | null
@@ -417,6 +419,14 @@ export class SqliteKanbanRepository implements KanbanRepository {
   updateProjectDevBranch(projectId: string, devBranch: string | null, updatedAt: number): Project {
     this.database.prepare('UPDATE projects SET dev_branch = ?, updated_at = ? WHERE id = ?')
       .run(devBranch, updatedAt, projectId)
+    const project = this.getProject(projectId)
+    if (project === null) throw new Error('Updated project could not be read')
+    return project
+  }
+
+  updateProjectKnowledgeDirectory(projectId: string, knowledgeDirectory: string, updatedAt: number): Project {
+    this.database.prepare('UPDATE projects SET knowledge_directory = ?, updated_at = ? WHERE id = ?')
+      .run(knowledgeDirectory, updatedAt, projectId)
     const project = this.getProject(projectId)
     if (project === null) throw new Error('Updated project could not be read')
     return project
@@ -856,6 +866,26 @@ export class SqliteKanbanRepository implements KanbanRepository {
 
   deleteDocumentRoot(rootId: string): void {
     this.database.prepare('DELETE FROM document_roots WHERE id = ?').run(rootId)
+  }
+
+  /**
+   * 改写文档根路径（目录改名后的跟随映射）。
+   * document_roots 有 UNIQUE(project_id, path)：目标路径若已被同项目下的另一条记录占用，
+   * 就删除当前这条、保留已在新路径上的那条 —— 否则唯一约束会让整次迁移失败，
+   * 而两条记录指向同一目录本就是重复配置（addRoot 也会拒绝重复）。
+   * 表里没有 updated_at 列，updatedAt 仅用于保持调用方正序时间戳语义。
+   */
+  updateDocumentRootPath(rootId: string, path: string, updatedAt: number): void {
+    const row = this.database.prepare('SELECT project_id FROM document_roots WHERE id = ?')
+      .get(rootId) as { project_id: string } | undefined
+    if (row === undefined) return
+    const occupied = this.database.prepare('SELECT id FROM document_roots WHERE project_id = ? AND path = ? AND id != ?')
+      .get(row.project_id, path, rootId) as { id: string } | undefined
+    if (occupied !== undefined) {
+      this.deleteDocumentRoot(rootId)
+      return
+    }
+    this.database.prepare('UPDATE document_roots SET path = ? WHERE id = ?').run(path, rootId)
   }
 
   insertDocumentReview(review: NewDocumentReviewRecord): DocumentReview {

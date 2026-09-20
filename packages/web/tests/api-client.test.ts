@@ -11,7 +11,7 @@ describe('API client', () => {
       id: 'project-1',
       name: 'Atlas',
       path: '/workspace/atlas',
-      knowledgeDirectory: '/workspace/atlas/.kanflow',
+      knowledgeDirectory: '/workspace/atlas/.zephyr/knowledge',
       status: 'active',
       revision: 0,
       createdAt: 1,

@@ -26,6 +26,26 @@ describe('KnowledgeService', () => {
     core.close()
   })
 
+  it('defaults the project knowledge directory to <path>/.zephyr/knowledge', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-knowledge-default-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Atlas', path: directory })
+
+    expect(project.knowledgeDirectory).toBe(join(directory, '.zephyr', 'knowledge'))
+    core.close()
+  })
+
+  it('rejects a knowledge directory equal to the project root', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-knowledge-root-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:')
+
+    expect(() => core.projects.create({ name: 'Atlas', path: directory, knowledgeDirectory: directory }))
+      .toThrow('知识库目录必须位于项目目录内，且不能等于项目根')
+    core.close()
+  })
+
   it('archives a rejected knowledge proposal instead of leaving it on the board', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-knowledge-reject-'))
     directories.push(directory)
@@ -92,15 +112,15 @@ describe('KnowledgeService', () => {
     })
 
     expect(decision.status).toBe('appended')
-    expect(readFileSync(join(directory, '.kanflow', 'DECISIONS.md'), 'utf8')).toContain('Use SQLite WAL')
+    expect(readFileSync(join(directory, '.zephyr', 'knowledge', 'DECISIONS.md'), 'utf8')).toContain('Use SQLite WAL')
     expect(proposal).toMatchObject({ status: 'proposed' })
     expect(replayedProposal).toEqual(proposal)
     expect(core.projects.board(project.id).cards).toContainEqual(expect.objectContaining({ reviewKind: 'knowledge_change', columnKey: 'review' }))
     const review = core.projects.board(project.id).cards.find(card => card.reviewKind === 'knowledge_change')!
     expect(review.body).toContain('```diff')
-    expect(review.body).toContain('+++ b/.kanflow/CONVENTIONS.md')
+    expect(review.body).toContain('+++ b/knowledge/CONVENTIONS.md')
     core.workflow.approve(review.id, 'approve-knowledge')
-    expect(readFileSync(join(directory, '.kanflow', 'CONVENTIONS.md'), 'utf8')).toContain('API naming')
+    expect(readFileSync(join(directory, '.zephyr', 'knowledge', 'CONVENTIONS.md'), 'utf8')).toContain('API naming')
     expect(core.repository.getCard(review.id)?.columnKey).toBe('done')
     core.close()
   })
@@ -128,8 +148,8 @@ describe('KnowledgeService', () => {
     core.knowledge.compact(project.id)
 
     expect(duplicate.status).toBe('duplicate')
-    expect(existsSync(join(directory, '.kanflow', 'archive', 'DECISIONS.archive.md'))).toBe(true)
-    expect(readFileSync(join(directory, '.kanflow', 'DECISIONS.md'), 'utf8')).toContain('Older sections')
+    expect(existsSync(join(directory, '.zephyr', 'knowledge', 'archive', 'DECISIONS.archive.md'))).toBe(true)
+    expect(readFileSync(join(directory, '.zephyr', 'knowledge', 'DECISIONS.md'), 'utf8')).toContain('Older sections')
     core.close()
   })
 })

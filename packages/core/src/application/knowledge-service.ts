@@ -141,22 +141,23 @@ export class KnowledgeService {
     const addition = section(request.title, request.content)
     if (current.includes(addition.trim())) return { status: 'duplicate', file: request.targetFile }
 
+    const project = this.requireProject(projectId)
     if (request.targetFile === 'DECISIONS.md') {
-      const project = this.requireProject(projectId)
       appendFileSync(join(project.knowledgeDirectory, request.targetFile), addition, 'utf8')
       this.archiveIfNeeded(projectId, request.targetFile)
       this.reindex(projectId)
       return { status: 'appended', file: request.targetFile }
     }
 
+    const knowledgeDirName = basename(project.knowledgeDirectory)
     const proposal = [
       `Target: ${request.targetFile}`,
       `Memory type: ${request.type}`,
       '',
       'Review diff:',
       '```diff',
-      `--- a/.kanflow/${request.targetFile}`,
-      `+++ b/.kanflow/${request.targetFile}`,
+      `--- a/${knowledgeDirName}/${request.targetFile}`,
+      `+++ b/${knowledgeDirName}/${request.targetFile}`,
       `@@ -${current.split(/\r?\n/).length},0 +${current.split(/\r?\n/).length + 1},${addition.trim().split(/\r?\n/).length} @@`,
       ...addition.trim().split(/\r?\n/).map(line => `+${line}`),
       '```',

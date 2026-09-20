@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Card } from '../domain/card.js'
 import { DomainError } from '../domain/errors.js'
-import { suggestBranchName, worktreeSlug } from '../domain/git.js'
+import { suggestBranchName, worktreeSlug, ZEPHYR_DIR, WORKTREES_SUBDIR } from '../domain/git.js'
+import { worktreesDirectoryFor } from './project-layout.js'
 
 export interface GitInfo {
   readonly isRepo: boolean
@@ -18,11 +19,24 @@ interface GitResult {
   readonly stderr: string
 }
 
-const GITIGNORE_ENTRY = '.kanflow/worktrees/'
+const GITIGNORE_ENTRY = `${ZEPHYR_DIR}/${WORKTREES_SUBDIR}/`
+/** 旧版目录名遗留的 .gitignore 行 → 现名，用于原地归一化。 */
+const GITIGNORE_RENAMES: Readonly<Record<string, string>> = {
+  '.kanflow/worktrees/': GITIGNORE_ENTRY,
+  '.kanflow/': `${ZEPHYR_DIR}/`,
+  '.kanflow': ZEPHYR_DIR,
+}
+/** 命中任一条即视为工作树目录已被忽略。 */
+const GITIGNORE_COVERING = new Set([
+  GITIGNORE_ENTRY,
+  `${ZEPHYR_DIR}/${WORKTREES_SUBDIR}`,
+  ZEPHYR_DIR,
+  `${ZEPHYR_DIR}/`,
+])
 
 /**
  * 项目仓库的 Git 操作集。全部通过 git CLI 完成，不引入原生依赖。
- * 工作树统一放在 <repo>/.kanflow/worktrees/<branch-slug>/，并把该目录
+ * 工作树统一放在 <repo>/.zephyr/worktrees/<branch-slug>/，并把该目录
  * 追加进项目 .gitignore，避免嵌套仓库污染主工作区的 git status。
  */
 export class GitService {
@@ -91,7 +105,7 @@ export class GitService {
 
   /** 把分支以 --no-ff 合并进目标分支（要求已跟踪文件无未提交改动）。 */
   mergeBranch(repoPath: string, branch: string, target: string): void {
-    // -uno：未跟踪文件（如 .kanflow/ 知识文档）不影响合并，不应阻塞自动合并。
+    // -uno：未跟踪文件（如 .zephyr/knowledge/ 知识文档）不影响合并，不应阻塞自动合并。
     const dirty = this.git(['status', '--porcelain', '-uno'], repoPath)
     if (dirty.stdout.trim() !== '') {
       throw new DomainError('conflict', '项目工作区有未提交改动，无法自动合并', { path: repoPath })
@@ -150,7 +164,7 @@ export class GitService {
   }
 
   worktreePathFor(repoPath: string, branch: string): string {
-    return join(repoPath, '.kanflow', 'worktrees', worktreeSlug(branch))
+    return join(worktreesDirectoryFor(repoPath), worktreeSlug(branch))
   }
 
   /** 分支名格式校验：在写库/建树前统一调用，非法名称不得进入卡片。 */
@@ -170,7 +184,7 @@ export class GitService {
     this.assertValidBranch(trimmed)
     const worktreePath = this.worktreePathFor(repoPath, trimmed)
     if (this.worktreeExists(worktreePath)) return worktreePath
-    mkdirSync(join(repoPath, '.kanflow', 'worktrees'), { recursive: true })
+    mkdirSync(worktreesDirectoryFor(repoPath), { recursive: true })
     const baseRef = base?.trim() || this.defaultBase(repoPath) || 'HEAD'
     const args = this.branchExists(repoPath, trimmed)
       ? ['worktree', 'add', worktreePath, trimmed]
@@ -179,20 +193,42 @@ export class GitService {
     if (result.status !== 0) {
       throw new DomainError('conflict', `创建工作树失败：${result.stderr.trim() || result.stdout.trim()}`, { branch: trimmed, baseRef })
     }
-    this.ensureGitignore(repoPath)
+    this.normalizeGitignore(repoPath)
     return worktreePath
   }
 
-  private ensureGitignore(repoPath: string): void {
+  /**
+   * 把工作树目录写进 .gitignore，并把旧 `.kanflow` 行原地归一化为 `.zephyr`。
+   * 迁移流程需要主动调用它（历史项目可能从未建过工作树，但 .gitignore 仍是旧行），
+   * 此时传 `append: false`：只归一化既有旧行，不给从未配过工作树的项目凭空造 .gitignore。
+   */
+  normalizeGitignore(repoPath: string, options: { append?: boolean } = {}): void {
     const gitignore = join(repoPath, '.gitignore')
     const existing = existsSync(gitignore) ? readFileSync(gitignore, 'utf8') : ''
-    const covered = existing.split(/\r?\n/).some(line => {
-      const normalized = line.trim().replace(/^\/+/, '')
-      return normalized === GITIGNORE_ENTRY || normalized === '.kanflow' || normalized === '.kanflow/'
-    })
-    if (covered) return
-    const prefix = existing === '' || existing.endsWith('\n') ? '' : '\n'
-    writeFileSync(gitignore, `${existing}${prefix}\n# zephyr-kanban 工作树目录\n${GITIGNORE_ENTRY}\n`)
+    // 旧行原地归一化，避免迁移后出现 .kanflow/worktrees/ 与 .zephyr/worktrees/ 双条目。
+    let changed = false
+    const content = existing.split('\n').map(line => {
+      const eol = line.endsWith('\r') ? '\r' : ''
+      const body = eol === '' ? line : line.slice(0, -1)
+      const renamed = GITIGNORE_RENAMES[body.trim().replace(/^\/+/, '')]
+      if (renamed === undefined) return line
+      changed = true
+      return `${renamed}${eol}`
+    }).join('\n')
+    const covered = content.split('\n').some(line => GITIGNORE_COVERING.has(line.trim().replace(/^\/+/, '')))
+    if (covered) {
+      if (changed) writeFileSync(gitignore, content)
+      return
+    }
+    // 归一化后仍未被覆盖，且调用方要求只做归一化：不动用户的 .gitignore。
+    if (options.append === false) return
+    const prefix = content === '' || content.endsWith('\n') ? '' : '\n'
+    writeFileSync(gitignore, `${content}${prefix}\n# zephyr-kanban 工作树目录\n${GITIGNORE_ENTRY}\n`)
+  }
+
+  /** 工作树目录被移动后修复 git 注册（best-effort，失败不影响调用方）。 */
+  repairWorktree(repoPath: string, worktreePath: string): boolean {
+    return this.git(['worktree', 'repair', worktreePath], repoPath).status === 0
   }
 
   private git(args: readonly string[], cwd: string): GitResult {

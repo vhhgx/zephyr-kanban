@@ -14,14 +14,18 @@ describe('DocumentReviewService', () => {
     const core = createKanbanCore(':memory:')
     const project = core.projects.create({ name: 'Atlas', path: projectPath })
     core.knowledge.initialize(project.id)
-    // 把项目根（含 .kanflow）加为文档根
+    // 把项目根（含 .zephyr/knowledge）加为文档根
     core.documents.addRoot(project.id, '项目根', projectPath)
+    // 排除工具私有区（.zephyr/worktrees）不得连带吞掉项目内的普通文档
+    mkdirSync(join(projectPath, 'docs'), { recursive: true })
+    writeFileSync(join(projectPath, 'docs', 'guide.md'), '# Guide\n')
 
     const files = core.documents.files(project.id).map(file => file.path)
-    expect(files.some(path => path.includes('.kanflow'))).toBe(false)
+    expect(files).toContain(join(projectPath, 'docs', 'guide.md'))
+    expect(files.some(path => path.includes('.zephyr'))).toBe(false)
 
     // 直接对知识文件发起审阅也要被拒绝
-    expect(() => core.documents.startReview(project.id, join(projectPath, '.kanflow', 'OVERVIEW.md')))
+    expect(() => core.documents.startReview(project.id, join(projectPath, '.zephyr', 'knowledge', 'OVERVIEW.md')))
       .toThrow('知识库文件不参与文档审阅')
     core.close()
   })
@@ -182,6 +186,59 @@ describe('DocumentReviewService', () => {
     const root = core.documents.addRoot(project.id, 'Docs', documentPath, { create: true })
     expect(statSync(documentPath).isDirectory()).toBe(true)
     expect(root.path).toBe(documentPath)
+    core.close()
+  })
+
+  it('rejects the knowledge directory and its subdirectories as document roots', () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-root-knowledge-'))
+    directories.push(projectPath)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Atlas', path: projectPath })
+    core.knowledge.initialize(project.id)
+    mkdirSync(join(projectPath, '.zephyr', 'knowledge', 'archive'), { recursive: true })
+
+    expect(() => core.documents.addRoot(project.id, 'K', join(projectPath, '.zephyr', 'knowledge')))
+      .toThrow('知识库目录不能作为文档根')
+    expect(() => core.documents.addRoot(project.id, 'K', join(projectPath, '.zephyr', 'knowledge', 'archive')))
+      .toThrow('知识库目录不能作为文档根')
+    // 新建项目会自动挂 <项目>/docs 一条，这里只关心没有落在 .zephyr 下的文档根
+    expect(core.documents.roots(project.id).some(root => root.path.startsWith(join(projectPath, '.zephyr')))).toBe(false)
+    core.close()
+  })
+
+  it('rejects the worktrees directory as a document root', () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-root-worktrees-'))
+    directories.push(projectPath)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Atlas', path: projectPath })
+    mkdirSync(join(projectPath, '.zephyr', 'worktrees'), { recursive: true })
+
+    expect(() => core.documents.addRoot(project.id, 'W', join(projectPath, '.zephyr', 'worktrees')))
+      .toThrow('工作树目录不能作为文档根')
+    expect(core.documents.roots(project.id).some(root => root.path.startsWith(join(projectPath, '.zephyr')))).toBe(false)
+    core.close()
+  })
+
+  it('keeps worktree Markdown out of the review surface', () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-worktree-'))
+    directories.push(projectPath)
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Atlas', path: projectPath })
+    core.knowledge.initialize(project.id)
+    // 手工造出工作树目录结构（不真的建 git worktree）：工作树里带有项目检出副本
+    const worktreeDir = join(projectPath, '.zephyr', 'worktrees', 'feat-x')
+    mkdirSync(join(worktreeDir, 'docs'), { recursive: true })
+    writeFileSync(join(worktreeDir, 'docs', 'spec.md'), '# Spec\n')
+    mkdirSync(join(projectPath, 'docs'), { recursive: true })
+    writeFileSync(join(projectPath, 'docs', 'guide.md'), '# Guide\n')
+
+    core.documents.addRoot(project.id, '项目根', projectPath)
+    const files = core.documents.files(project.id).map(file => file.path)
+    expect(files.some(path => path.includes('worktrees'))).toBe(false)
+    expect(files).toContain(join(projectPath, 'docs', 'guide.md'))
+    // 直接对工作树内的文档发起审阅也要被拒绝
+    expect(() => core.documents.startReview(project.id, join(worktreeDir, 'docs', 'spec.md')))
+      .toThrow('工作树文件不参与文档审阅')
     core.close()
   })
 

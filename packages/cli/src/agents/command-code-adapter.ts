@@ -1,4 +1,5 @@
 import type { AgentContext, AgentTask } from '@zephyr-kanban/core'
+import { WORKTREES_SUBDIR, ZEPHYR_DIR } from '@zephyr-kanban/core/domain/git'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { jsonSessionId, ProcessAgentAdapter } from './process-adapter.js'
@@ -75,7 +76,7 @@ export class CommandCodeAdapter extends ProcessAgentAdapter {
    * 不污染项目主仓库；文件已存在时不动。dont-ask 档位靠它获得测试类能力。
    */
   override prepare(cwd: string): void {
-    if (!cwd.includes(`${join('.kanflow', 'worktrees')}`)) return
+    if (!cwd.includes(join(ZEPHYR_DIR, WORKTREES_SUBDIR))) return
     const file = join(cwd, '.commandcode', 'settings.json')
     if (existsSync(file)) return
     mkdirSync(join(cwd, '.commandcode'), { recursive: true })
