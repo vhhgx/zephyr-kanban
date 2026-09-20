@@ -43,13 +43,19 @@
 | 编号 | 事项 | 来源 | 现状 / 卡在哪 |
 | --- | --- | --- | --- |
 | BL-05 | `docs/architecture.md` 的 ASCII 架构图缩进未随标签变长而重新对齐 | 0920-01 迁移 | 纯排版，当时刻意没动 |
-| BL-06 | `.wizard-form` 整组 CSS 疑似死码（模板里已无使用者，但与 `.wizard-section` 大量共用选择器） | 0920-01 §8.1 D-06 | 需要单独一轮拆分清理，合并删会波及其它对话框样式 |
 | BL-07 | `PUT /api/v1/settings` 对已删除字段（`documentMode` / `defaultDocumentRoot`）静默忽略 | 0920-01 §10 | 旧客户端不会收到 400；若要显式拒绝需加字段白名单 |
 | BL-08 | AUD-17 剩余：web 端仍无 token 管理 UI；通知面板是 5 秒轮询而非 `/ws/notifications` 推送 | 0919 审计 | 当时只补了「退出登录」与轮询实时性 |
 | BL-09 | AUD-15 剩余：`stores/board.ts` 的 `reorderCard` 失败仍整表回滚快照，可能回退并发成功的其它卡移动 | 0919 审计 | `moveCard` 已改为先 refresh 再兜底，`reorderCard` 未改 |
 | BL-10 | AUD-20 剩余：`/api/v1/runtime` 首次调用对每个 adapter `spawnSync(..., timeout: 2000)` 阻塞事件循环；`routes/projects.ts` 的 `gitInfoCache` 从不淘汰条目（Map 无界增长） | 0919 审计 | 已加 60s TTL 缓存，异步化与淘汰未做 |
 | BL-11 | 迁移边界：目标工作树目录已存在（同名 slug）时跳过该条并记 `skipped` | 0920-01 §5.3 | 有意不覆盖，但需要人工裁决才有出路 |
 | BL-12 | 迁移冲突态（新旧知识目录并存）只写 `console.warn` 与 `skipped`，看板里无感知 | 0920-01 §5.3 | 启动日志可见；要不要在 UI 上提示未定 |
+| BL-18 | `api/client.ts` 的 `moveCard` 把 `triggeredBy` 恒定为 `'drag'` | 0920-04 结构扫描 | 右键菜单「移动到」与详情面板改状态也记为拖拽；`transitions.triggered_by` 因此不可信 |
+| BL-19 | 通知角标双源：角标由看板快照推算，面板列表来自 `GET /notifications` | 0920-04 结构扫描 | 两处口径可能不一致（快照含 `review` 列全部卡，接口另有 `test` 列验收卡口径） |
+| BL-20 | `stores/board.ts` 乐观合并用本地旧卡对象覆盖新快照中的同一张卡 | 0920-04 结构扫描 | 移动期间该卡被 Agent 改动的字段会在下一次 refresh 前短暂回退 |
+| BL-21 | `BaseDialog` 的 `bodyTag` / `closeMode` 是为「迁移期零差异」保留的保真开关 | 0920-04 执行记录 | 非设计意图；Phase 4 视觉重构时把 10 个调用点归一后删除这两个 prop |
+| BL-22 | `DetailActivity.vue` 的「全部 N 条」阈值仍是字面量 `3`，而预览切片取自 `ACTIVITY_PREVIEW_LIMIT` | 0920-04 执行记录 | 迁就原实现保留；统一成常量是一行改动 |
+| BL-23 | `useOverlayStack` 目前只有 `BoardView` 消费 | 0920-04 执行记录 | `CardDetailPanel` / `KnowledgePanel` / `DocumentReviewPanel` 本无历史手势逻辑，接入会**改变**行为，故未接；`panels` 句柄数组是预留接缝 |
+| BL-24 | 整体验收对比有 2 个状态未覆盖：`board-queue@mobile`、`document-review@tablet` 在旧源码侧驱动不到 | 0920-04 验收记录 | 当前源码侧可稳定采集；要补需先让状态驱动器对旧源码也健壮 |
 
 ## C. 已确认保留不改（不是遗漏）
 
