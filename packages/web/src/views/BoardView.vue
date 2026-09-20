@@ -20,6 +20,9 @@ import {
 } from '@lucide/vue'
 import type { AgentRunOptions, Card, ColumnKey, Project, ProjectReviewScope } from '@zephyr-kanban/core'
 import { useBoardStore } from '../stores/board.ts'
+import { MOBILE_COLUMN_KEY, useUiStore } from '../stores/ui.ts'
+import { useWindowsStore } from '../stores/windows.ts'
+import { useOverlayStack } from '../use-overlay-stack.ts'
 import BoardColumn from '../components/board/BoardColumn.vue'
 import CreateProjectDialog, { type ProjectWizardStage } from '../components/CreateProjectDialog.vue'
 import CardDetailPanel from '../components/CardDetailPanel.vue'
@@ -37,55 +40,22 @@ import ArchivedCardsPanel from '../components/ArchivedCardsPanel.vue'
 import SettingsDialog from '../components/SettingsDialog.vue'
 import ToolLaunchDialog, { type ToolLaunchInput } from '../components/ToolLaunchDialog.vue'
 import { api } from '../api/client.ts'
-import { uuid } from '../uuid.ts'
 
 const store = useBoardStore()
+const ui = useUiStore()
+const windowsStore = useWindowsStore()
 const route = useRoute()
 const router = useRouter()
-interface CardLayer {
-  readonly card: Card
-  readonly anchor: HTMLElement | null
-  readonly side?: 'left' | 'right'
-}
-const cardLayers = ref<readonly CardLayer[]>([])
-const knowledgeOpen = ref(false)
-const documentReviewOpen = ref(false)
-const initialDocumentReviewId = ref<string | null>(null)
-const notificationsOpen = ref(false)
-const archivedCardsOpen = ref(false)
-const settingsOpen = ref(false)
-const createProjectOpen = ref(false)
-const projectActionBusy = ref(false)
-const pendingDevelopmentMove = ref<{ card: Card; beforeCardId?: string } | null>(null)
-const pendingProjectReview = ref<Project | null>(null)
-const pendingToolLaunch = ref<'terminal' | 'agent' | null>(null)
-const mobileColumn = ref<ColumnKey>('project')
-const mobileDockOpen = ref(false)
-const MOBILE_COLUMN_KEY = 'zephyr-kanban.mobile-column'
-const toolProjectId = ref('')
+// 浮层栈：详情层 + 知识库 / 文档审阅的「系统返回 = 关浮层」手势。
+const overlays = useOverlayStack({
+  panels: [
+    { isOpen: () => ui.knowledgeOpen, close: () => { ui.knowledgeOpen = false } },
+    { isOpen: () => ui.documentReviewOpen, close: () => { ui.documentReviewOpen = false } },
+  ],
+})
+// 模板里的 v-for 需要顶层 ref 绑定才会自动解包（overlays.layers 是嵌套在对象里的 ref）。
+const cardLayers = overlays.layers
 let refreshTimer: ReturnType<typeof setInterval> | undefined
-// 安卓侧滑 / 浏览器返回:卡片浮层打开时优先关浮层而不是离开页面。
-let suppressPopCloseCount = 0
-function isZephyrState(): boolean {
-  const state = window.history.state as { zephyrCardLayer?: boolean; zephyrPanel?: string } | null
-  return state?.zephyrCardLayer === true || typeof state?.zephyrPanel === 'string'
-}
-function handlePopState(): void {
-  if (suppressPopCloseCount > 0) { suppressPopCloseCount -= 1; return }
-  if (cardLayers.value.length > 0) { cardLayers.value = cardLayers.value.slice(0, -1); return }
-  if (knowledgeOpen.value) { knowledgeOpen.value = false; return }
-  if (documentReviewOpen.value) { documentReviewOpen.value = false; return }
-}
-interface ToolWindow { readonly id: string; readonly projectId: string; readonly minimized: boolean; readonly layer: number; readonly sessionId?: string | null }
-interface AgentWindow extends ToolWindow {
-  readonly initialCardId?: string
-  readonly initialAdapterType?: string
-  readonly initialPermissionMode?: string
-}
-const terminalWindows = ref<readonly ToolWindow[]>([])
-const agentWindows = ref<readonly AgentWindow[]>([])
-let nextToolLayer = 300
-const TERMINAL_WINDOWS_KEY = 'zephyr-kanban.terminal-windows'
 
 const cardsByColumn = computed(() => {
   const groups = new Map<ColumnKey, Card[]>()
@@ -116,7 +86,7 @@ const memoNotifications = computed(() => (store.board?.cards ?? [])
   .sort((a, b) => b.createdAt - a.createdAt))
 const approvalBadgeCount = computed(() => approvalCount.value + memoNotifications.value.length)
 const releaseCount = computed(() => store.board?.cards.filter(card => card.columnKey === 'release').length ?? 0)
-const pendingDevelopmentProject = computed(() => store.projects.find(project => project.id === pendingDevelopmentMove.value?.card.projectId) ?? null)
+const pendingDevelopmentProject = computed(() => store.projects.find(project => project.id === ui.pendingDevelopmentMove?.card.projectId) ?? null)
 
 // 执行队列浮窗：挂在 board-metrics 的“执行中”指标上。
 interface QueueItem {
@@ -185,11 +155,7 @@ async function cancelQueued(cardId: string): Promise<void> {
 }
 
 watch(() => store.currentProjectId, projectId => {
-  if (projectId !== null) toolProjectId.value = projectId
-})
-
-watch(mobileColumn, value => {
-  localStorage.setItem(MOBILE_COLUMN_KEY, value)
+  if (projectId !== null) ui.toolProjectId = projectId
 })
 
 // 移动端在卡片区域左右滑动切换列；竖向滑动与点按不受影响。
@@ -208,56 +174,35 @@ function handleSwipeEnd(event: TouchEvent): void {
   swipeStart = null
   if (Math.abs(deltaX) < 64 || Math.abs(deltaX) < Math.abs(deltaY) * 1.2) return
   const columns = store.board?.columns ?? []
-  const index = columns.findIndex(column => column.key === mobileColumn.value)
+  const index = columns.findIndex(column => column.key === ui.mobileColumn)
   const next = columns[deltaX < 0 ? index + 1 : index - 1]
-  if (next !== undefined) mobileColumn.value = next.key
+  if (next !== undefined) ui.mobileColumn = next.key
 }
-
-watch(terminalWindows, windows => {
-  const resumable = windows
-    .filter(window => typeof window.sessionId === 'string')
-    .map(window => ({ id: window.id, projectId: window.projectId, sessionId: window.sessionId }))
-  localStorage.setItem(TERMINAL_WINDOWS_KEY, JSON.stringify(resumable))
-}, { deep: true })
 
 onMounted(async () => {
   await store.initialize()
   // 移动端列 tab 选中状态跨刷新保留。
   const savedColumn = localStorage.getItem(MOBILE_COLUMN_KEY)
   if (savedColumn !== null && store.board?.columns.some(column => column.key === savedColumn)) {
-    mobileColumn.value = savedColumn as ColumnKey
+    ui.mobileColumn = savedColumn as ColumnKey
   }
   // 复制链接打开：?card=<id> 直接弹出对应卡片浮窗，随后清掉 query。
   const requestedCardId = route.query.card
   if (typeof requestedCardId === 'string' && requestedCardId !== '') {
     const target = store.board?.cards.find(card => card.id === requestedCardId)
-    if (target !== undefined) { cardLayers.value = [{ card: target, anchor: null }]; history.pushState({ zephyrCardLayer: true }, '') }
+    if (target !== undefined) overlays.openLayer({ card: target, anchor: null })
     void router.replace({ query: {} })
   }
-  try {
-    const saved = JSON.parse(localStorage.getItem(TERMINAL_WINDOWS_KEY) ?? '[]') as Array<{ id?: unknown; projectId?: unknown; sessionId?: unknown }>
-    terminalWindows.value = saved.flatMap(item => (
-      typeof item.id === 'string'
-      && typeof item.projectId === 'string'
-      && typeof item.sessionId === 'string'
-      && store.projects.some(project => project.id === item.projectId)
-        ? [{ id: item.id, projectId: item.projectId, sessionId: item.sessionId, minimized: true, layer: ++nextToolLayer }]
-        : []
-    ))
-  } catch {
-    localStorage.removeItem(TERMINAL_WINDOWS_KEY)
-  }
+  windowsStore.restoreSavedTerminalWindows(store.projects.map(project => project.id))
   refreshTimer = setInterval(() => {
     if (document.visibilityState === 'visible') void store.refresh()
   }, 2_000)
   document.addEventListener('pointerdown', handleQueueOutside)
-  window.addEventListener('popstate', handlePopState)
 })
 
 onBeforeUnmount(() => {
   if (refreshTimer !== undefined) clearInterval(refreshTimer)
   document.removeEventListener('pointerdown', handleQueueOutside)
-  window.removeEventListener('popstate', handlePopState)
 })
 
 // 轻量 toast:替代 alert 类确认反馈,2.2s 自动消失。
@@ -280,9 +225,8 @@ async function refreshBoard(): Promise<void> {
 async function openNotification(card: Card): Promise<void> {
   if (card.projectId !== store.currentProjectId) await store.selectProject(card.projectId)
   if (card.type === 'memo') markMemoSeen(card.id)
-  cardLayers.value = [{ card, anchor: null }]
-  history.pushState({ zephyrCardLayer: true }, '')
-  notificationsOpen.value = false
+  overlays.openLayer({ card, anchor: null })
+  ui.notificationsOpen = false
 }
 
 function openCard(card: Card, anchor: HTMLElement | null = null, forceOverview = false): void {
@@ -292,8 +236,7 @@ function openCard(card: Card, anchor: HTMLElement | null = null, forceOverview =
     void selectProject(card.projectId).then(() => showToast(`操作项目:${projectNameOf(card)}`))
     return
   }
-  cardLayers.value = [{ card, anchor }]
-  history.pushState({ zephyrCardLayer: true }, '')
+  overlays.openLayer({ card, anchor })
 }
 
 function projectNameOf(card: Card): string {
@@ -314,11 +257,9 @@ async function openCardById(cardId: string): Promise<void> {
 
 function openCardSession(card: Card): void {
   // 已有绑定该卡的 Agent 窗口时聚焦复用，避免重复开窗。
-  const existing = agentWindows.value.find(item => item.initialCardId === card.id)
+  const existing = windowsStore.agentWindows.find(item => item.initialCardId === card.id)
   if (existing !== undefined) {
-    agentWindows.value = agentWindows.value.map(item => item.id === existing.id
-      ? { ...item, minimized: false, layer: ++nextToolLayer }
-      : item)
+    windowsStore.focus('agent', existing.id)
     return
   }
   // 需求池卡片点击直达该卡会话的 Agent GUI；会话与卡片绑定由 AgentConsolePanel 依卡标签恢复。
@@ -326,28 +267,22 @@ function openCardSession(card: Card): void {
 }
 
 function openSubtask(card: Card, anchor: HTMLElement | null, side: 'left' | 'right', parentIndex: number): void {
-  cardLayers.value = [...cardLayers.value.slice(0, parentIndex + 1), { card, anchor, side }]
-  history.pushState({ zephyrCardLayer: true }, '')
+  overlays.openSubtaskLayer({ card, anchor, side }, parentIndex)
 }
 
 function closeCardLayer(index: number): void {
-  cardLayers.value = cardLayers.value.slice(0, index)
-  if (isZephyrState()) { suppressPopCloseCount += 1; history.back() }
+  overlays.closeLayer(index)
 }
 
 function closeAllCardLayers(): void {
-  const closed = cardLayers.value.length
-  cardLayers.value = []
-  for (let i = 0; i < closed; i += 1) {
-    if (isZephyrState()) { suppressPopCloseCount += 1; history.back() }
-  }
+  overlays.closeAllLayers()
 }
 
 async function projectAction(action: () => Promise<void>): Promise<void> {
-  if (projectActionBusy.value) return
-  projectActionBusy.value = true
+  if (ui.projectActionBusy) return
+  ui.projectActionBusy = true
   try { await action() }
-  finally { projectActionBusy.value = false }
+  finally { ui.projectActionBusy = false }
 }
 
 async function archiveProject(projectId: string): Promise<void> {
@@ -369,7 +304,7 @@ function handleProjectAction(action: 'review' | 'toggle-status' | 'archive' | 's
     return
   }
   if (action === 'review') {
-    pendingProjectReview.value = project
+    ui.pendingProjectReview = project
     return
   }
   if (action === 'archive') {
@@ -404,15 +339,13 @@ async function archiveCard(cardId: string): Promise<void> {
 function openTerminal(projectId?: string | null): void {
   const target = typeof projectId === 'string' ? projectId : store.currentProjectId
   if (target === null) return
-  mobileDockOpen.value = false
-  terminalWindows.value = [...terminalWindows.value, {
-    id: uuid(), projectId: target, minimized: false, layer: ++nextToolLayer,
-  }]
+  ui.mobileDockOpen = false
+  windowsStore.openTerminal(target)
 }
 
 function requestToolLaunch(kind: 'terminal' | 'agent', projectId?: string | null): void {
-  if (typeof projectId === 'string' && projectId !== '') toolProjectId.value = projectId
-  pendingToolLaunch.value = kind
+  if (typeof projectId === 'string' && projectId !== '') ui.toolProjectId = projectId
+  ui.pendingToolLaunch = kind
 }
 
 function openProjectTool(kind: 'terminal' | 'agent', projectId: string): void {
@@ -421,9 +354,9 @@ function openProjectTool(kind: 'terminal' | 'agent', projectId: string): void {
 }
 
 function confirmToolLaunch(input: ToolLaunchInput): void {
-  const kind = pendingToolLaunch.value
-  pendingToolLaunch.value = null
-  toolProjectId.value = input.projectId
+  const kind = ui.pendingToolLaunch
+  ui.pendingToolLaunch = null
+  ui.toolProjectId = input.projectId
   if (kind === 'terminal') openTerminal(input.projectId)
   if (kind === 'agent') openAgent(input.projectId, undefined, {
     ...(input.adapterType === undefined ? {} : { adapterType: input.adapterType }),
@@ -434,16 +367,8 @@ function confirmToolLaunch(input: ToolLaunchInput): void {
 function openAgent(projectId?: string | null, initialCardId?: string, options: AgentRunOptions = {}): void {
   const target = typeof projectId === 'string' ? projectId : store.currentProjectId
   if (target === null) return
-  mobileDockOpen.value = false
-  agentWindows.value = [...agentWindows.value, {
-    id: uuid(),
-    projectId: target,
-    ...(initialCardId === undefined ? {} : { initialCardId }),
-    ...(options.adapterType === undefined ? {} : { initialAdapterType: options.adapterType }),
-    ...(options.permissionMode === undefined ? {} : { initialPermissionMode: options.permissionMode }),
-    minimized: false,
-    layer: ++nextToolLayer,
-  }]
+  ui.mobileDockOpen = false
+  windowsStore.openAgent(target, initialCardId, options)
 }
 
 function openRequirementAgent(): void {
@@ -469,72 +394,34 @@ async function createProject(input: {
   }
 }
 
-function focusWindow(kind: 'terminal' | 'agent', id: string): void {
-  const windows = kind === 'terminal' ? terminalWindows : agentWindows
-  windows.value = windows.value.map(item => item.id === id
-    ? { ...item, minimized: false, layer: ++nextToolLayer }
-    : item)
-}
-
 async function confirmProjectReview(options: AgentRunOptions): Promise<void> {
-  const project = pendingProjectReview.value
+  const project = ui.pendingProjectReview
   if (project === null) return
   await store.reviewProject(project.id, options)
-  pendingProjectReview.value = null
+  ui.pendingProjectReview = null
   const projectCard = store.board?.cards.find(card => card.projectId === project.id && card.type === 'project')
   openAgent(project.id, projectCard?.id, options)
 }
 
-function toggleWindow(kind: 'terminal' | 'agent', id: string): void {
-  if (kind === 'terminal') {
-    const target = terminalWindows.value.find(item => item.id === id)
-    if (target === undefined) return
-    terminalWindows.value = target.minimized
-      ? [...terminalWindows.value.filter(item => item.id !== id), { ...target, minimized: false }]
-      : terminalWindows.value.map(item => item.id === id ? { ...item, minimized: true } : item)
-  } else {
-    const target = agentWindows.value.find(item => item.id === id)
-    if (target === undefined) return
-    agentWindows.value = target.minimized
-      ? [...agentWindows.value.filter(item => item.id !== id), { ...target, minimized: false }]
-      : agentWindows.value.map(item => item.id === id ? { ...item, minimized: true } : item)
-  }
-}
-
-function updateAgentWindowProject(id: string, projectId: string): void {
-  agentWindows.value = agentWindows.value.map(item => item.id === id
-    ? { ...item, projectId }
-    : item)
-}
-
-function updateTerminalWindowProject(id: string, projectId: string): void {
-  terminalWindows.value = terminalWindows.value.map(item => item.id === id ? { ...item, projectId } : item)
-}
-
-function updateTerminalWindowSession(id: string, sessionId: string): void {
-  terminalWindows.value = terminalWindows.value.map(item => item.id === id ? { ...item, sessionId } : item)
-}
-
 function openDocumentReview(reviewId?: string): void {
-  initialDocumentReviewId.value = reviewId ?? null
-  documentReviewOpen.value = true
-  history.pushState({ zephyrPanel: 'review' }, '')
+  ui.openDocumentReview(reviewId)
+  overlays.openPanel('review')
 }
 
 function closeDocumentReviewPanel(): void {
-  documentReviewOpen.value = false
-  if (isZephyrState()) { suppressPopCloseCount += 1; history.back() }
+  ui.closeDocumentReview()
+  overlays.closePanel()
 }
 
 function openKnowledgePanel(): void {
   if (!store.currentProjectId) return
-  knowledgeOpen.value = true
-  history.pushState({ zephyrPanel: 'knowledge' }, '')
+  ui.knowledgeOpen = true
+  overlays.openPanel('knowledge')
 }
 
 function closeKnowledgePanel(): void {
-  knowledgeOpen.value = false
-  if (isZephyrState()) { suppressPopCloseCount += 1; history.back() }
+  ui.knowledgeOpen = false
+  overlays.closePanel()
 }
 
 async function requestMove(cardId: string, target: ColumnKey, beforeCardId?: string): Promise<void> {
@@ -545,15 +432,15 @@ async function requestMove(cardId: string, target: ColumnKey, beforeCardId?: str
     return
   }
   if (target === 'dev') {
-    pendingDevelopmentMove.value = { card, ...(beforeCardId === undefined ? {} : { beforeCardId }) }
+    ui.pendingDevelopmentMove = { card, ...(beforeCardId === undefined ? {} : { beforeCardId }) }
     return
   }
   await store.moveCard(cardId, target, { ...(beforeCardId === undefined ? {} : { beforeCardId }) })
 }
 
 async function confirmDevelopment(options: AgentRunOptions): Promise<void> {
-  const pending = pendingDevelopmentMove.value
-  pendingDevelopmentMove.value = null
+  const pending = ui.pendingDevelopmentMove
+  ui.pendingDevelopmentMove = null
   if (pending !== null) await store.moveCard(pending.card.id, 'dev', {
     ...options,
     ...(pending.beforeCardId === undefined ? {} : { beforeCardId: pending.beforeCardId }),
@@ -605,9 +492,9 @@ async function onWorktreeAttached(): Promise<void> {
       <div class="topbar-tools">
         <button class="tool-button" type="button" title="打开知识库" aria-label="知识库" :disabled="!store.currentProjectId" @click="openKnowledgePanel"><BookOpenText :size="16" /></button>
         <button class="tool-button" type="button" title="文档审阅" aria-label="文档审阅" @click="openDocumentReview()"><FileSearch :size="16" /></button>
-        <button class="tool-button" type="button" title="卡片归档" aria-label="卡片归档" @click="archivedCardsOpen = true"><ArchiveRestore :size="16" /></button>
+        <button class="tool-button" type="button" title="卡片归档" aria-label="卡片归档" @click="ui.archivedCardsOpen = true"><ArchiveRestore :size="16" /></button>
         <button class="tool-button" type="button" title="工作树管理" aria-label="工作树管理" @click="worktreeManagerOpen = true"><GitBranch :size="16" /></button>
-        <button class="tool-button" type="button" title="设置" aria-label="设置" @click="settingsOpen = true"><Settings :size="16" /></button>
+        <button class="tool-button" type="button" title="设置" aria-label="设置" @click="ui.settingsOpen = true"><Settings :size="16" /></button>
       </div>
 
       <div class="topbar-actions">
@@ -617,7 +504,7 @@ async function onWorktreeAttached(): Promise<void> {
           type="button"
           :aria-label="`发布本批 ${releaseCount} 张卡片`"
           :title="`发布本批 ${releaseCount} 张卡片`"
-          :disabled="projectActionBusy"
+          :disabled="ui.projectActionBusy"
           @click="releaseWithVersion"
         >
           <Rocket :size="16" />
@@ -628,7 +515,7 @@ async function onWorktreeAttached(): Promise<void> {
           type="button"
           aria-label="打开通知"
           title="通知"
-          @click="notificationsOpen = true"
+          @click="ui.notificationsOpen = true"
         >
           <Bell :size="16" />
           <span>{{ approvalBadgeCount }}</span>
@@ -658,8 +545,8 @@ async function onWorktreeAttached(): Promise<void> {
               v-for="column in store.board.columns"
               :key="column.id"
               type="button"
-              :class="{ active: mobileColumn === column.key }"
-              @click="mobileColumn = column.key"
+              :class="{ active: ui.mobileColumn === column.key }"
+              @click="ui.mobileColumn = column.key"
             >
               {{ column.name }}
               <span>{{ cardsByColumn.get(column.key)?.length ?? 0 }}</span>
@@ -675,7 +562,7 @@ async function onWorktreeAttached(): Promise<void> {
               :can-move="store.canMove"
               :all-columns="store.board.columns"
               :projects="store.projects"
-              :mobile-active="mobileColumn === column.key"
+              :mobile-active="ui.mobileColumn === column.key"
               :card-activity="store.board.cardActivity"
               :active-project-id="store.currentProjectId"
               @move="requestMove"
@@ -684,7 +571,7 @@ async function onWorktreeAttached(): Promise<void> {
               @open-tool="openProjectTool"
               @archive="archiveCard"
               @project-action="handleProjectAction"
-              @add-project="createProjectOpen = true"
+              @add-project="ui.createProjectOpen = true"
               @quick-add="quickAddCard"
               @add-requirement="openRequirementAgent"
               @attach-worktree="openWorktreePicker"
@@ -702,7 +589,7 @@ async function onWorktreeAttached(): Promise<void> {
         <span class="empty-mark"><Wind :size="28" /></span>
         <p class="eyebrow">NO PROJECT REGISTERED</p>
         <h1>zephyr-kanban</h1>
-        <button class="button button-primary" type="button" @click="createProjectOpen = true"><FolderPlus :size="16" /> 添加项目</button>
+        <button class="button button-primary" type="button" @click="ui.createProjectOpen = true"><FolderPlus :size="16" /> 添加项目</button>
       </section>
 
       <section v-else class="loading-state" aria-live="polite">
@@ -718,38 +605,38 @@ async function onWorktreeAttached(): Promise<void> {
       <div class="dock-flex" />
       <nav class="window-pills" aria-label="已打开的执行窗口">
         <button
-          v-for="(window, index) in terminalWindows"
+          v-for="(window, index) in windowsStore.terminalWindows"
           :key="window.id"
           type="button"
           :class="{ minimized: window.minimized }"
           :title="`恢复终端：${store.projects.find(item => item.id === window.projectId)?.name ?? ''}`"
-          @click="focusWindow('terminal', window.id)"
+          @click="windowsStore.focus('terminal', window.id)"
         ><TerminalSquare :size="13" />T{{ index + 1 }}</button>
         <button
-          v-for="(window, index) in agentWindows"
+          v-for="(window, index) in windowsStore.agentWindows"
           :key="window.id"
           type="button"
           :class="{ minimized: window.minimized }"
           :title="`恢复 Agent GUI：${store.projects.find(item => item.id === window.projectId)?.name ?? ''}`"
-          @click="focusWindow('agent', window.id)"
+          @click="windowsStore.focus('agent', window.id)"
         ><Bot :size="13" />A{{ index + 1 }}</button>
       </nav>
     </footer>
-    <footer v-if="store.projects.length" class="mobile-tool-sheet" :class="{ 'sheet-open': mobileDockOpen }" aria-label="执行工作区">
+    <footer v-if="store.projects.length" class="mobile-tool-sheet" :class="{ 'sheet-open': ui.mobileDockOpen }" aria-label="执行工作区">
       <nav class="sheet-sessions" aria-label="已打开的执行窗口">
         <button
-          v-for="(window, index) in terminalWindows"
+          v-for="(window, index) in windowsStore.terminalWindows"
           :key="window.id"
           type="button"
           :class="{ minimized: window.minimized }"
-          @click="focusWindow('terminal', window.id)"
+          @click="windowsStore.focus('terminal', window.id)"
         ><TerminalSquare :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · T{{ index + 1 }}</span></button>
         <button
-          v-for="(window, index) in agentWindows"
+          v-for="(window, index) in windowsStore.agentWindows"
           :key="window.id"
           type="button"
           :class="{ minimized: window.minimized }"
-          @click="focusWindow('agent', window.id)"
+          @click="windowsStore.focus('agent', window.id)"
         ><Bot :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · A{{ index + 1 }}</span></button>
         <button type="button" @click="openTerminal(store.currentProjectId)"><TerminalSquare :size="14" /><span>新终端</span></button>
         <button type="button" @click="openAgent(store.currentProjectId)"><Bot :size="14" /><span>新 Agent GUI</span></button>
@@ -758,15 +645,15 @@ async function onWorktreeAttached(): Promise<void> {
     <button
       v-if="store.projects.length"
       class="dock-fab"
-      :class="{ active: mobileDockOpen }"
+      :class="{ active: ui.mobileDockOpen }"
       type="button"
       aria-label="打开执行工具栏"
       title="执行工具"
-      @click="mobileDockOpen = !mobileDockOpen"
+      @click="ui.mobileDockOpen = !ui.mobileDockOpen"
     ><Command :size="19" /></button>
     <div v-if="toastMessage" class="toast-chip" role="status">{{ toastMessage }}</div>
     <!-- 项目接入向导的常驻挂载点：入口在项目列「添加项目」卡片与空态页。 -->
-    <CreateProjectDialog v-model:open="createProjectOpen" :create-project="createProject" hide-trigger />
+    <CreateProjectDialog v-model:open="ui.createProjectOpen" :create-project="createProject" hide-trigger />
     <div
       v-if="queueOpen"
       class="queue-popover"
@@ -821,13 +708,13 @@ async function onWorktreeAttached(): Promise<void> {
       @move="(cardId, target) => { closeAllCardLayers(); requestMove(cardId, target) }"
     />
     <KnowledgePanel
-      v-if="knowledgeOpen && store.currentProjectId"
+      v-if="ui.knowledgeOpen && store.currentProjectId"
       :project-id="store.currentProjectId"
       :card-id="store.board?.cards.find(card => card.projectId === store.currentProjectId && card.type === 'project')?.id ?? null"
       @close="closeKnowledgePanel"
     />
     <TerminalPanel
-      v-for="(window, index) in terminalWindows"
+      v-for="(window, index) in windowsStore.terminalWindows"
       :key="window.id"
       :projects="store.projects"
       :initial-project-id="window.projectId"
@@ -835,14 +722,14 @@ async function onWorktreeAttached(): Promise<void> {
       :window-index="index"
       :layer="window.layer"
       :minimized="window.minimized"
-      @close="terminalWindows = terminalWindows.filter(item => item.id !== window.id)"
-      @minimize="toggleWindow('terminal', window.id)"
-      @focus="focusWindow('terminal', window.id)"
-      @project-change="updateTerminalWindowProject(window.id, $event)"
-      @session="updateTerminalWindowSession(window.id, $event)"
+      @close="windowsStore.close('terminal', window.id)"
+      @minimize="windowsStore.toggle('terminal', window.id)"
+      @focus="windowsStore.focus('terminal', window.id)"
+      @project-change="windowsStore.setProject('terminal', window.id, $event)"
+      @session="windowsStore.setTerminalSession(window.id, $event)"
     />
     <AgentConsolePanel
-      v-for="(window, index) in agentWindows"
+      v-for="(window, index) in windowsStore.agentWindows"
       :key="window.id"
       :projects="store.projects"
       :initial-project-id="window.projectId"
@@ -853,37 +740,37 @@ async function onWorktreeAttached(): Promise<void> {
       :initial-adapter-type="window.initialAdapterType"
       :initial-permission-mode="window.initialPermissionMode"
       :minimized="window.minimized"
-      @close="agentWindows = agentWindows.filter(item => item.id !== window.id)"
-      @minimize="toggleWindow('agent', window.id)"
-      @focus="focusWindow('agent', window.id)"
-      @project-change="updateAgentWindowProject(window.id, $event)"
+      @close="windowsStore.close('agent', window.id)"
+      @minimize="windowsStore.toggle('agent', window.id)"
+      @focus="windowsStore.focus('agent', window.id)"
+      @project-change="windowsStore.setProject('agent', window.id, $event)"
       @changed="refreshBoard"
     />
     <DocumentReviewPanel
-      v-if="documentReviewOpen"
+      v-if="ui.documentReviewOpen"
       :projects="store.projects"
       :current-project-id="store.currentProjectId"
-      :initial-review-id="initialDocumentReviewId"
+      :initial-review-id="ui.initialDocumentReviewId"
       @close="closeDocumentReviewPanel"
       @changed="refreshBoard"
     />
     <NotificationPanel
-      v-if="notificationsOpen"
+      v-if="ui.notificationsOpen"
       :memos="memoNotifications"
-      @close="notificationsOpen = false"
+      @close="ui.notificationsOpen = false"
       @open="openNotification"
       @changed="refreshBoard"
     />
     <ArchivedCardsPanel
-      v-if="archivedCardsOpen"
+      v-if="ui.archivedCardsOpen"
       :projects="store.projects"
       :current-project-id="store.currentProjectId"
-      @close="archivedCardsOpen = false"
+      @close="ui.archivedCardsOpen = false"
       @changed="refreshBoard"
     />
     <SettingsDialog
-      v-if="settingsOpen"
-      @close="settingsOpen = false"
+      v-if="ui.settingsOpen"
+      @close="ui.settingsOpen = false"
     />
     <WorktreeManagerDialog
       v-if="worktreeManagerOpen"
@@ -906,24 +793,24 @@ async function onWorktreeAttached(): Promise<void> {
       @attached="onWorktreeAttached"
     />
     <ExecutionLaunchDialog
-      v-if="pendingDevelopmentMove && pendingDevelopmentProject"
-      :card="pendingDevelopmentMove.card"
+      v-if="ui.pendingDevelopmentMove && pendingDevelopmentProject"
+      :card="ui.pendingDevelopmentMove.card"
       :project="pendingDevelopmentProject"
-      @cancel="pendingDevelopmentMove = null"
+      @cancel="ui.pendingDevelopmentMove = null"
       @confirm="confirmDevelopment"
     />
     <ProjectReviewDialog
-      v-if="pendingProjectReview"
-      :project="pendingProjectReview"
+      v-if="ui.pendingProjectReview"
+      :project="ui.pendingProjectReview"
       :start-review="confirmProjectReview"
-      @cancel="pendingProjectReview = null"
+      @cancel="ui.pendingProjectReview = null"
     />
     <ToolLaunchDialog
-      v-if="pendingToolLaunch"
-      :kind="pendingToolLaunch"
+      v-if="ui.pendingToolLaunch"
+      :kind="ui.pendingToolLaunch"
       :projects="store.projects"
-      :initial-project-id="toolProjectId || store.currentProjectId"
-      @cancel="pendingToolLaunch = null"
+      :initial-project-id="ui.toolProjectId || store.currentProjectId"
+      @cancel="ui.pendingToolLaunch = null"
       @launch="confirmToolLaunch"
     />
   </div>
