@@ -1,0 +1,452 @@
+/* dialogs.css — 表单对话框标签布局、全局设置、类型胶囊与卡片底色配色。
+   由原 main.css 第 3390–3842 行原样切出。
+   分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
+/* 所有表单对话框的标签统一为“标签在上、控件在下”的堆叠布局。 */
+.form-grid > label,
+.wizard-section > label { display: grid; gap: 5px; min-width: 0; color: var(--ink-muted); font-size: 10px; font-weight: 600; }
+.wizard-section fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 0; padding: 12px 14px; border: 1px solid #eef0ec; border-radius: 10px; background: #fdfdfc; }
+.wizard-section fieldset label { display: flex; align-items: center; gap: 7px; font-size: 11px; }
+.wizard-section fieldset input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+/* 全局设置对话框 */
+.settings-section { display: grid; gap: 12px; min-height: 0; padding: 16px 22px; overflow-y: auto; }
+.dialog-content.settings-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); overflow: hidden; }
+.settings-field { display: grid; gap: 6px; min-width: 0; color: #59615b; font-size: 11px; font-weight: 700; }
+.settings-field select,
+.settings-field .app-select-trigger { width: 100%; min-width: 0; min-height: 38px; padding: 0 28px 0 10px; border: 1px solid var(--line-strong); border-radius: 5px; outline: 0; background-color: #ffffff; color: var(--ink); font-size: 13px; }
+.settings-field-hint { color: var(--ink-muted); font-size: 10px; font-weight: 400; line-height: 15px; }
+.segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #edf0ea; }
+.segmented button { min-height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-muted); font-size: 12px; font-weight: 650; cursor: pointer; transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease; }
+.segmented button:hover:not(.active) { color: var(--ink); }
+.segmented button.active { background: #ffffff; color: var(--accent-dark); box-shadow: 0 1px 4px rgb(24 34 27 / 10%); }
+.settings-field input { width: 100%; min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 5px; outline: 0; background: #ffffff; color: var(--ink); font-size: 13px; }
+.settings-field input:focus { border-color: var(--accent); }
+.settings-rule { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: #f7f9f6; }
+.settings-rule p { margin: 0 0 6px; font-size: 12px; }
+.settings-rule ol { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--ink-muted); font-size: 11px; line-height: 17px; }
+.settings-saved { margin: 0; color: var(--accent); font-size: 11px; }
+.review-summary { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; padding: 12px 14px; border: 1px solid #d9e8de; border-radius: 10px; background: #eff6f1; }
+.review-summary svg { color: #35785a; }
+.review-summary strong { font-size: 12px; }
+.review-summary span { display: grid; gap: 3px; }
+.review-summary small { overflow: hidden; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+
+.dialog-content.archive-panel { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); width: min(720px, calc(100vw - 24px)); max-height: min(760px, calc(100dvh - 28px)); overflow: hidden; }
+.archive-project-filter { display: grid; gap: 5px; padding: 13px 16px; border-bottom: 1px solid var(--line); color: var(--ink-muted); font-size: 10px; }
+.archive-project-filter .app-select-trigger { min-height: 35px; min-width: 0; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 4px; background-color: #ffffff; }
+.archive-card-list { min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.archive-card-list li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 74px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.archive-card-icon { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--line); border-radius: 4px; background: #eef1ec; color: var(--ink-muted); }
+.archive-card-list li > span:nth-child(2) { display: grid; min-width: 0; gap: 2px; }
+.archive-card-list small,
+.archive-card-list time { overflow: hidden; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.archive-card-list strong { overflow: hidden; color: var(--ink); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+.dialog-content.execution-launch-dialog,
+.dialog-content.project-review-dialog { width: min(560px, calc(100vw - 24px)); }
+.dialog-content.settings-dialog { width: min(560px, calc(100vw - 24px)); }
+.dialog-content.tool-launch-dialog { width: min(620px, calc(100vw - 24px)); }
+.launch-section { display: grid; gap: 12px; padding: 16px 22px; border-bottom: 1px solid var(--line); }
+.launch-project-select,
+.launch-permission-select { display: grid; gap: 7px; color: var(--ink-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
+.launch-project-select .app-select-trigger,
+.launch-permission-select .app-select-trigger { width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; color: var(--ink); font-size: 12px; }
+.section-kicker { display: flex; align-items: center; gap: 8px; margin: 0; color: #7c867e; font: 700 10px/1.4 'IBM Plex Mono', monospace; letter-spacing: 0.05em; text-transform: uppercase; }
+.launch-loading { padding: 18px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--ink-muted); font-size: 12px; text-align: center; }
+.adapter-choice-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.adapter-choice-list button { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 62px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); text-align: left; cursor: pointer; transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease; }
+.adapter-choice-list button:hover:not(:disabled) { border-color: var(--line-strong); box-shadow: 0 3px 10px rgb(24 34 27 / 8%); transform: translateY(-1px); }
+.adapter-choice-list button.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.adapter-choice-list button:disabled { opacity: 0.5; cursor: not-allowed; }
+.adapter-choice-list button > svg { color: var(--ink-muted); }
+.adapter-choice-list button.selected > svg { color: var(--accent-dark); }
+.adapter-choice-list span { display: grid; gap: 3px; min-width: 0; }
+.adapter-choice-list strong { overflow: hidden; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.adapter-choice-list small { overflow: hidden; color: var(--ink-muted); font: 9px/1.3 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.adapter-status { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-muted); font: 700 9px/1 'IBM Plex Mono', monospace; font-style: normal; }
+.adapter-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #c2cac3; }
+.adapter-status[data-state='available'] { color: #3d7a58; }
+.adapter-status[data-state='available']::before { background: var(--accent); }
+.adapter-status[data-state='selected'] { color: var(--accent-dark); }
+.adapter-status[data-state='selected']::before { background: var(--accent); box-shadow: 0 0 0 3px rgb(31 139 91 / 18%); }
+.execution-target { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 9px; margin-bottom: 16px; padding: 12px; border: 1px solid #cbdacf; border-radius: 5px; background: #edf5ef; }
+.execution-target span { display: grid; min-width: 0; gap: 3px; }
+.execution-target strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.execution-target small { overflow: hidden; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.review-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 0 0 16px; padding: 12px; border: 1px solid var(--line); }
+.review-scope legend { padding: 0 5px; color: var(--ink-muted); font-size: 10px; }
+.review-scope label { display: flex; align-items: center; gap: 7px; color: #4e5650; font-size: 11px; }
+.review-scope input { width: 16px; height: 16px; }
+
+.terminal-panel > header {
+  border-bottom-color: #303832;
+  background: #1b211d;
+  color: #eef3ef;
+}
+
+.terminal-panel .eyebrow {
+  color: #87928a;
+}
+
+.terminal-actions {
+  gap: 7px;
+}
+
+.terminal-panel .icon-button {
+  border-color: #3c463f;
+  background: #222923;
+  color: #bec8c0;
+}
+
+.terminal-host {
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 6px 6px 12px;
+}
+
+.terminal-host .xterm {
+  height: 100%;
+}
+
+.board-card[data-type='project'] {
+  border-color: #34463b;
+  background: #202722;
+  color: #f5f7f4;
+  cursor: default;
+}
+
+.board-card[data-type='project'] .type-chip {
+  border-color: #3d4a42;
+  background: transparent;
+}
+
+.board-card[data-type='project'] .card-id {
+  background: rgb(255 255 255 / 8%);
+}
+
+.board-card[data-type='bug'] .type-chip,
+.board-card[data-type='acceptance'] .type-chip {
+  border-color: #ecd9c4;
+}
+
+.board-card.is-dragging {
+  opacity: .45;
+  transform: rotate(.4deg) scale(.985);
+}
+
+.board-card.is-pending::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background: rgb(255 255 255 / 58%);
+}
+
+.card-meta,
+.type-chip,
+.card-footer {
+  display: flex;
+  align-items: center;
+}
+
+.card-meta {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.type-chip {
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid #e3e8e2;
+  border-radius: 999px;
+  background: #f2f5f2;
+  color: #55605a;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 700;
+}
+
+/* 类型胶囊配色（对齐滴答看板的类型标签体系）：需求蓝、缺陷红、验收黄、功能绿。 */
+.board-card[data-type='requirement'] .type-chip {
+  border-color: #d4e2f0;
+  background: #e9f1f9;
+  color: #3e6a96;
+}
+
+.board-card[data-type='bug'] .type-chip {
+  border-color: #f0d5d0;
+  background: #f9eae7;
+  color: #a14438;
+}
+
+.board-card[data-type='acceptance'] .type-chip {
+  border-color: #ecdfc0;
+  background: #f8f1de;
+  color: #8a6a2f;
+}
+
+.board-card[data-type='feature'] .type-chip {
+  border-color: #cfe6d6;
+  background: #e6f3ea;
+  color: #2f7a4d;
+}
+
+.board-card[data-type='memo'] .type-chip {
+  border-color: #e2d9f0;
+  background: #f1ecf9;
+  color: #6b4fa1;
+}
+
+/* 类型与优先级反映到卡片底色：高优先级覆盖类型着色（项目卡保持深色）。 */
+.board-card[data-type='requirement'] {
+  background: #fbfcfe;
+}
+
+.board-card[data-type='bug'] {
+  background: #fdf9f8;
+}
+
+.board-card[data-type='acceptance'] {
+  background: #fdfcf6;
+}
+
+.board-card[data-priority='high'] {
+  border-color: #ead9bd;
+  background: #fdf8ee;
+}
+
+.board-card[data-priority='high'][data-type='bug'] {
+  background: #fdf4f0;
+}
+
+.board-card h3 {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+  color: inherit;
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 730;
+}
+
+.card-summary {
+  display: -webkit-box;
+  margin: 5px 0 0;
+  overflow: hidden;
+  color: #737b75;
+  font-size: 11px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.card-footer {
+  gap: 5px;
+  min-width: 0;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e7e9e5;
+  color: #58625b;
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.card-footer span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-footer-muted {
+  color: #9ba19c;
+}
+
+.column-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 64px;
+  border: 1px dashed #d2d7d1;
+  border-radius: 6px;
+  color: #9ba19c;
+  font: 10px/16px 'IBM Plex Mono', monospace;
+  text-transform: uppercase;
+}
+
+.column-empty span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #c3c8c2;
+}
+
+.error-banner {
+  position: absolute;
+  z-index: var(--z-error);
+  top: 70px;
+  right: 18px;
+  max-width: min(440px, calc(100vw - 36px));
+  padding: 10px 12px;
+  border: 1px solid #dcaaa4;
+  border-radius: 5px;
+  background: #fff3f1;
+  color: #8b382f;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgb(70 30 24 / 10%);
+}
+
+.empty-workspace,
+.loading-state {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-height: 0;
+  padding: 28px;
+  text-align: center;
+}
+
+.empty-workspace {
+  background-color: #f6f7f3;
+  background-image: linear-gradient(#e5e8e3 1px, transparent 1px), linear-gradient(90deg, #e5e8e3 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.empty-workspace .empty-mark {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 14px;
+}
+
+.empty-workspace .button {
+  margin-top: 22px;
+}
+
+.loading-state {
+  grid-auto-flow: column;
+  gap: 9px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.spin {
+  animation: spin 900ms linear infinite;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  z-index: var(--z-dialog-backdrop);
+  inset: 0;
+  background: rgb(14 17 15 / 54%);
+  animation: fade-in 140ms ease-out;
+}
+
+.dialog-positioner {
+  position: fixed;
+  z-index: var(--z-dialog);
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.dialog-content {
+  width: min(460px, 100%);
+  border: 1px solid #bcc3bc;
+  border-radius: 10px;
+  background: #fbfcfa;
+  box-shadow: 0 24px 64px rgb(22 31 25 / 22%);
+  animation: dialog-in 170ms ease-out;
+}
+
+.dialog-content-wide {
+  width: min(660px, 100%);
+}
+
+.dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 17px 22px 14px;
+  border-bottom: 1px solid #f0f2ef;
+}
+
+.project-wizard .dialog-header { padding: 18px 22px 14px; }
+
+.dialog-header h2 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.form-stack {
+  display: grid;
+  gap: 14px;
+  padding: 16px 22px;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.form-grid input:not([type='checkbox']):not([type='radio']),
+.form-grid .app-select-trigger {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  outline: 0;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.form-stack label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: #59615b;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.form-stack input,
+.form-stack textarea,
+.form-stack .app-select-trigger {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  outline: 0;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.form-stack input,
+.form-stack .app-select-trigger {
+  min-height: 38px;
+  padding: 0 10px;
+}
+
+.form-stack textarea {
+  min-height: 76px;
+  padding: 9px 10px;
+  resize: vertical;
+  line-height: 19px;
+}
+
+.form-stack input:focus,
+.form-stack textarea:focus,
+.form-stack .app-select-trigger:focus-visible,
+.form-stack .app-select.open .app-select-trigger {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(31 139 91 / 11%);
+}
+

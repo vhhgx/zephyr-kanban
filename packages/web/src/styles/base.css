@@ -1,0 +1,116 @@
+/* base.css — 全局重置、表单控件皮肤、自定义下拉箭头与细滚动条。
+   由原 main.css 第 32–144 行原样切出。
+   分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
+
+* {
+  box-sizing: border-box;
+  letter-spacing: 0;
+  /* 禁用移动端点击时的默认蓝色高亮闪块。 */
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  min-width: 0;
+  /* 用 100dvh 把整页钉在可视视口内并全程禁滚：
+     否则移动端布局视口高于可视视口时，页面会被拖进常驻地址栏底下。 */
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+/* 统一表单控件皮肤：所有未显式定制样式的 input/select/textarea 不再呈现原生外观。 */
+input,
+select,
+textarea {
+  border: 1px solid #dfe4df;
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: #c6d0c7;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(31 139 91 / 12%);
+}
+
+/* 自定义下拉箭头：闭合态脱离原生观感；各处禁用 appearance 后仍保留指示。 */
+select {
+  appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23657168' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+}
+
+/* 全局细滚动条：透明轨道 + 圆角拇指，与纸面主题一致。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c3ccc4 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: #c3ccc4;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #a7b3aa;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+button,
+select {
+  touch-action: manipulation;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  background: var(--canvas);
+}
+

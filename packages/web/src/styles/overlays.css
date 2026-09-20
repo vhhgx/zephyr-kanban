@@ -1,0 +1,466 @@
+/* overlays.css — 授权页输入控件、弹窗页脚操作条。
+   由原 main.css 第 3843–4347 行原样切出。
+   分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
+/* Auth inputs use a single bordered control with the icon inside; the generic
+   form rules must not add a second border to the nested input element. */
+.form-stack .input-with-icon {
+  width: 100%;
+  min-height: 38px;
+}
+
+.form-stack .input-with-icon input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px 0 4px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+/* 弹窗页脚：独立的操作条，与内容区用细分隔线分开，按钮不再贴着弹窗边缘。 */
+.dialog-content > footer.dialog-actions {
+  padding: 13px 22px;
+  border-top: 1px solid #f0f2ef;
+  border-radius: 0 0 9px 9px;
+  background: #f7f8f5;
+}
+
+.dialog-actions .button {
+  min-height: 36px;
+  padding: 0 16px;
+}
+
+@media (hover: hover) {
+  .button-primary:hover {
+    background: var(--accent-dark);
+  }
+
+  .button-secondary:hover,
+  .icon-button:hover {
+    border-color: #9fa79f;
+    background: #f4f6f2;
+  }
+
+  .board-card:not([data-type='project']):hover {
+    border-color: #aeb6ae;
+    box-shadow: 0 5px 14px rgb(30 40 33 / 8%);
+    transform: translateY(-1px);
+  }
+}
+
+@media (max-width: 880px) {
+  .status-chip:not(.is-queue) {
+    display: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .topbar {
+    flex-wrap: wrap;
+    min-height: 56px;
+    padding: calc(env(safe-area-inset-top) + 6px) 10px 6px;
+    row-gap: 6px;
+  }
+
+  .topbar-flex {
+    display: none;
+  }
+
+  .status-chips {
+    order: 5;
+    width: 100%;
+    margin-left: 2px;
+  }
+
+  .topbar-actions .button {
+    width: 40px;
+    padding: 0;
+    overflow: hidden;
+    font-size: 0;
+    gap: 0;
+  }
+
+  .topbar-actions .button svg {
+    color: currentColor;
+  }
+
+  /* 移动端触控目标统一为 40px；铃铛按钮与工具按钮保持同一透明风格。 */
+  .topbar-tools .tool-button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .topbar-actions .icon-button,
+  .topbar-actions .notification-button {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+  }
+
+  .topbar-actions .notification-button {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .topbar-actions .notification-button:hover {
+    background: #edf1ec;
+  }
+
+  /* 角标收进按钮内，避免在屏幕右缘被裁切。 */
+  .notification-button span {
+    top: 1px;
+    right: -1px;
+  }
+
+  .mobile-tool-sheet.sheet-open {
+    display: grid;
+    max-height: 45dvh;
+    overflow: auto;
+  }
+
+  .sheet-sessions button {
+    min-height: 44px;
+  }
+
+  .dock-fab {
+    position: fixed;
+    z-index: 255;
+    right: 14px;
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    display: grid;
+    width: 48px;
+    height: 48px;
+    place-items: center;
+    border: 1px solid #e3e8e2;
+    border-radius: 50%;
+    background: var(--paper);
+    color: #2c332e;
+    box-shadow: 0 8px 24px rgb(24 34 27 / 20%);
+  }
+
+  .dock-fab.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+
+  .board-stage {
+    padding-bottom: 12px;
+  }
+
+  .board-grid {
+    display: block;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .board-column {
+    display: none;
+    width: 100%;
+    min-height: calc(100dvh - 150px);
+    border-right: 0;
+  }
+
+  .board-column.mobile-active {
+    display: grid;
+  }
+
+  .board-scroll {
+    overflow-x: hidden;
+  }
+
+  .mobile-column-tabs {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    display: flex;
+    gap: 0;
+    min-height: 42px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line);
+    background: #fafbf8;
+    scrollbar-width: none;
+  }
+
+  .mobile-column-tabs button {
+    display: flex;
+    flex: 0 0 auto;
+    min-height: 42px;
+    align-items: center;
+    gap: 6px;
+    padding: 0 13px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 11px;
+  }
+
+  .mobile-column-tabs button.active {
+    border-bottom-color: var(--accent);
+    color: var(--ink);
+    font-weight: 750;
+  }
+
+  .mobile-column-tabs span {
+    font: 9px/14px 'IBM Plex Mono', monospace;
+  }
+
+  .card-list {
+    overflow-y: visible;
+  }
+
+  .refresh-action {
+    display: none;
+  }
+
+  .topbar-actions {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #aeb9af transparent;
+  }
+
+  .topbar-actions::-webkit-scrollbar { display: block; height: 4px; }
+  .topbar-actions::-webkit-scrollbar-thumb { border-radius: 999px; background: #aeb9af; }
+
+  /* 移动端卡片抽屉盖住底部 dock（z-dock 250），不被遮挡。 */
+  .detail-positioner {
+    z-index: 260;
+    display: block;
+    padding: 0;
+  }
+
+  .detail-panel {
+    top: auto !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    height: 85dvh;
+    max-height: 85dvh !important;
+    min-height: 0;
+    border: 0;
+    border-radius: 12px 12px 0 0;
+    animation: detail-drawer-in 220ms cubic-bezier(.32,.72,0,1);
+  }
+
+  /* The drawer is edge-to-edge on phones; the desktop compact-popover cap
+     below must not introduce a 12px side inset here. */
+  .detail-panel {
+    min-width: 0;
+    max-width: none !important;
+  }
+
+  .detail-panel.expanded {
+    top: 0 !important;
+    bottom: auto !important;
+    height: 100dvh;
+    max-height: 100dvh !important;
+    border-radius: 0;
+    animation: none;
+  }
+
+  .detail-dismiss-layer {
+    inset: 0 0 15dvh;
+    /* 移动端抽屉打开时的背景蒙层（同时承担点击关闭）。 */
+    background: rgb(20 24 21 / 45%);
+    animation: fade-in 160ms ease;
+  }
+
+  .detail-scroll {
+    padding: 14px;
+  }
+
+  .task-meta-toolbar {
+    grid-template-columns: 1fr 1fr;
+    padding: 8px 12px;
+  }
+
+  .task-meta-toolbar .button {
+    width: 100%;
+  }
+
+  .subtask-more {
+    opacity: 1;
+  }
+
+  .tool-window {
+    z-index: var(--tool-layer);
+    inset: 0;
+    top: 0;
+    right: 0;
+  }
+
+  .terminal-panel,
+  .agent-panel {
+    width: 100%;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    min-width: 0;
+    min-height: 0;
+    max-width: none;
+    max-height: none;
+    resize: none;
+  }
+
+  .agent-stream-body {
+    padding: 18px 16px 12px;
+  }
+
+  .agent-composer {
+    padding: 0 14px 8px;
+  }
+
+  .agent-history li {
+    grid-template-columns: 65px 58px minmax(0, 1fr);
+  }
+
+  .agent-history li small {
+    display: none;
+  }
+
+  .document-positioner {
+    padding: 0;
+  }
+
+  .document-review-panel {
+    top: 0;
+    right: 0;
+    width: 100%;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .document-review-panel[data-mode='drawer'] {
+    width: 100%;
+    max-width: none;
+  }
+
+  .document-index-view,
+  .document-review-workspace {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    overflow: auto;
+  }
+
+  .document-config {
+    max-height: 290px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .document-file-browser,
+  .review-document,
+  .annotation-rail {
+    overflow: visible;
+  }
+
+  .review-document {
+    padding-inline: 18px;
+  }
+
+  .review-file-bar {
+    margin-inline: -18px;
+  }
+
+  .annotation-rail {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .selection-comment {
+    position: fixed;
+    right: 10px;
+    bottom: 10px;
+    left: 10px;
+    width: auto;
+  }
+
+  .dialog-content.project-wizard {
+    width: 100%;
+    height: calc(100dvh - 20px);
+  }
+
+  .dialog-content.tool-launch-dialog {
+    width: 100%;
+    max-height: calc(100dvh - 20px);
+    overflow: auto;
+  }
+
+  .adapter-choice-list {
+    grid-template-columns: 1fr;
+  }
+
+  .review-scope {
+    grid-template-columns: 1fr;
+  }
+
+  .three-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .three-actions .button:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .approval-actions {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .approval-actions .button {
+    min-height: 50px;
+  }
+
+  .knowledge-positioner {
+    padding: 0;
+  }
+
+  .knowledge-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .knowledge-body nav {
+    display: flex;
+    gap: 4px;
+    padding: 8px;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .knowledge-body nav button {
+    flex: 0 0 160px;
+  }
+
+  .knowledge-document {
+    padding: 18px;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dialog-positioner {
+    align-items: end;
+    padding: 10px;
+  }
+
+  .dialog-content {
+    max-height: calc(100dvh - 20px);
+    overflow-y: auto;
+  }
+}
+

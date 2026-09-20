@@ -1,0 +1,1422 @@
+/* detail.css — 卡片详情浮窗：头部动作、滴答式锚定布局、标签与选择器、动态输出、只读 Markdown、评论输入条。
+   由原 main.css 第 1141–2676 行原样切出。
+   分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
+/* Ark DatePicker 日历弹层：zag 内联了 z-index: var(--z-index)（默认 auto），
+   必须用 !important 才能压过内联样式，否则会沉到卡片浮窗（z 30+）下面。 */
+.ticktick-date-positioner {
+  z-index: var(--z-context-menu) !important;
+}
+
+.ticktick-date-content {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 16px 44px rgb(25 34 28 / 18%);
+}
+
+.date-view-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.date-nav {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #66716a;
+  cursor: pointer;
+}
+
+.date-nav:hover {
+  background: #eef2ed;
+  color: #34403a;
+}
+
+.date-range-text {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.date-table {
+  border-collapse: collapse;
+}
+
+.date-table th {
+  width: 34px;
+  height: 24px;
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.date-table td {
+  padding: 1px;
+  text-align: center;
+}
+
+.date-cell {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.date-cell:hover {
+  background: #eef2ed;
+}
+
+.date-cell[data-outside-range] {
+  color: #c0c7c1;
+}
+
+.date-cell[data-today] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.date-cell[data-selected] {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.date-cell[data-selected]:hover {
+  background: var(--accent-dark);
+}
+
+.date-clear {
+  width: 100%;
+  min-height: 30px;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid #edf0ed;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.date-clear:hover {
+  color: var(--danger);
+}
+
+.ticktick-flag-wrap {
+  position: relative;
+}
+
+.ticktick-flag-menu {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  right: 0;
+  display: grid;
+  width: 136px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgb(25 34 28 / 16%);
+}
+
+.ticktick-flag-menu button {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ticktick-flag-menu button:hover,
+.ticktick-flag-menu button:focus-visible {
+  background: #f0f3f0;
+}
+
+.ticktick-flag-menu button.active {
+  background: var(--accent-soft);
+}
+
+.ticktick-flag-button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border-radius: 6px;
+  color: #c14a43;
+}
+
+.ticktick-flag-button:hover {
+  background: #eef2ed;
+}
+
+.ticktick-top-icon,
+.ticktick-date-button {
+  height: 30px;
+}
+
+/* 浮窗头部动作按钮统一为 30×30 无边框规格（覆盖全局 38px 描边样式）。 */
+.detail-header-actions .icon-button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #77817a;
+}
+
+.detail-header-actions .icon-button:hover {
+  background: #eef2ed;
+  color: #34403a;
+}
+
+.ticktick-title-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+}
+
+.ticktick-title-row h2 {
+  margin: 0;
+  min-width: 0;
+}
+
+.editable-title {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.7em;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #202620;
+  font: 650 22px/1.35 'Manrope Variable', sans-serif;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.editable-title:empty::before,
+.inline-body-editor:empty::before {
+  color: #98a099;
+  content: attr(data-placeholder);
+  pointer-events: none;
+}
+
+.editable-title:focus,
+.inline-body-editor:focus {
+  outline: 0;
+}
+
+.task-detail-scroll .editable-title {
+  font-size: 24px;
+  line-height: 1.32;
+}
+
+.todo-toggle {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #778179;
+  cursor: pointer;
+}
+
+.todo-toggle:hover,
+.todo-toggle:focus-visible {
+  background: #eef2ed;
+  color: #344038;
+}
+
+.ticktick-body {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0 0 12px;
+  color: #303831;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.inline-body-editor {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 7em;
+  padding: 2px 0 8px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #303831;
+  font: 400 14px/1.7 'Manrope Variable', sans-serif;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ticktick-body-toolbar {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--ink-muted);
+  font: 9px/14px 'IBM Plex Mono', monospace;
+  text-transform: uppercase;
+}
+
+.ticktick-body-toolbar .icon-button {
+  width: 30px;
+  height: 30px;
+}
+
+/* 滴答式锚定浮窗（未放大）：正文紧跟标题，去掉“主题正文”工具条；
+   放大模态保持原有宽松排版。验收标准与正文同一编辑区（“验收标准：”行约定）。 */
+.task-detail-panel:not(.expanded) .ticktick-body-toolbar {
+  display: none;
+}
+
+.task-detail-panel:not(.expanded) .inline-body-editor {
+  min-height: 3.4em;
+}
+
+.ticktick-body .vp-doc {
+  max-width: none;
+  margin: 0;
+}
+
+.ticktick-checklist {
+  display: grid;
+  gap: 0;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid #edf0ed;
+}
+
+.ticktick-checklist li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 26px;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 42px;
+  padding: 10px 0;
+  border-bottom: 1px solid #edf0ed;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.ticktick-checklist .checklist-title {
+  width: 100%;
+  min-width: 0;
+  min-height: 19px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ticktick-checklist button {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #8e9890;
+  border-radius: 4px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+
+.ticktick-checklist button span {
+  width: 8px;
+  height: 8px;
+}
+
+.ticktick-checklist li.completed .checklist-title {
+  color: #9aa29b;
+  text-decoration: line-through;
+}
+
+.ticktick-checklist li.completed button {
+  border-color: #4e9b68;
+  background: #4e9b68;
+}
+
+.ticktick-checklist .todo-delete {
+  width: 26px;
+  height: 24px;
+  margin-top: -3px;
+  border: 0;
+  background: transparent;
+  color: #8b948d;
+  opacity: 0;
+}
+
+.ticktick-checklist li:hover .todo-delete,
+.ticktick-checklist .todo-delete:focus-visible {
+  opacity: 1;
+}
+
+.checklist-create {
+  display: block;
+  width: 100%;
+}
+
+.checklist-create > input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+}
+
+.todo-create {
+  margin-top: -8px;
+  padding: 0 0 8px 28px;
+  border-bottom: 1px solid #edf0ed;
+}
+
+.ticktick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+
+/* 滴答式标签行：浅底深字，按位置循环四套低饱和配色。 */
+.ticktick-tags span {
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: #eceff0;
+  color: #5f6b66;
+  font-size: 11px;
+}
+
+.ticktick-tags span:nth-of-type(4n+1) {
+  background: #e2efe7;
+  color: #2e6b4c;
+}
+
+.ticktick-tags span:nth-of-type(4n+2) {
+  background: #e2eaf4;
+  color: #3e719c;
+}
+
+.ticktick-tags span:nth-of-type(4n+3) {
+  background: #f2e9de;
+  color: #8a5a2b;
+}
+
+/* 标签选择器：··· 菜单唤出的深色弹层，搜索 + 勾选已有标签 + 创建新标签。 */
+.tag-picker {
+  position: fixed;
+  z-index: var(--z-context-menu);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  width: 240px;
+  max-height: min(420px, calc(100dvh - 24px));
+  overflow: hidden;
+  pointer-events: auto;
+  border: 1px solid #3a3f3b;
+  border-radius: 10px;
+  background: #232523;
+  box-shadow: 0 16px 42px rgb(12 16 13 / 28%);
+}
+
+.tag-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 10px 10px 6px;
+  padding: 0 10px;
+  min-height: 34px;
+  border: 1px solid #3a3f3b;
+  border-radius: 7px;
+  background: #1c1e1c;
+  color: #9aa39b;
+}
+
+.tag-picker-search:focus-within {
+  border-color: #4e9b68;
+}
+
+.tag-picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #f1f3f1;
+  font-size: 12px;
+}
+
+.tag-picker-search input::placeholder {
+  color: #6f7871;
+}
+
+.tag-picker-list {
+  margin: 0;
+  padding: 4px 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.tag-picker-list button {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 9px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #e8eae8;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tag-picker-list button span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-picker-list button svg {
+  color: #8f9790;
+}
+
+.tag-picker-list button:hover,
+.tag-picker-list button:focus-visible {
+  background: #343734;
+}
+
+.tag-picker-list button.selected {
+  background: #2c3a31;
+}
+
+.tag-picker-list button.selected svg {
+  color: #7cc79b;
+}
+
+.tag-picker-check {
+  margin-left: auto;
+}
+
+.tag-picker-empty {
+  margin: 0;
+  padding: 18px 14px;
+  color: #8f9790;
+  font-size: 12px;
+  text-align: center;
+}
+
+.tag-picker-create {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 9px;
+  margin: 2px 6px 4px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #e8eae8;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tag-picker-create:hover,
+.tag-picker-create:focus-visible {
+  background: #343734;
+}
+
+.tag-picker-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid #313431;
+}
+
+.tag-picker-footer button {
+  min-width: 64px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tag-picker-cancel {
+  border: 1px solid #454a45;
+  background: transparent;
+  color: #c4cbc4;
+}
+
+.tag-picker-cancel:hover {
+  background: #2f322f;
+}
+
+.tag-picker-confirm {
+  border: 1px solid #176f49;
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.tag-picker-confirm:hover {
+  background: var(--accent-dark);
+}
+
+.ticktick-footer {
+  display: flex;
+  min-height: 48px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 15px;
+  margin: 0;
+  padding: 0 18px;
+  border-top: 1px solid #e4e8e4;
+  background: #ffffff;
+  color: #828c84;
+}
+
+.detail-more-menu {
+  position: fixed;
+  z-index: var(--z-context-menu);
+  display: grid;
+  width: 214px;
+  margin: 0;
+  padding: 6px;
+  overflow: hidden;
+  pointer-events: auto;
+  border: 1px solid #3a3f3b;
+  border-radius: 8px;
+  background: #232523;
+  box-shadow: 0 16px 42px rgb(12 16 13 / 28%);
+}
+
+.detail-more-menu button {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 11px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #f1f3f1;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.detail-more-menu button:hover,
+.detail-more-menu button:focus-visible {
+  background: #343734;
+}
+
+.detail-menu-separator {
+  height: 1px;
+  margin: 5px -6px;
+  background: #353835;
+}
+
+.detail-more-menu .detail-menu-danger {
+  color: #ffb7b1;
+}
+
+.ticktick-footer button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ticktick-footer button:hover,
+.ticktick-footer button:focus-visible {
+  background: #eef2ed;
+  color: #34403a;
+}
+
+.ticktick-project {
+  margin-right: auto;
+  color: #7b847d;
+  font-size: 12px;
+}
+
+.detail-header h2 {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 650;
+}
+
+.detail-header .eyebrow {
+  color: #9aa29c;
+  font-size: 8px;
+}
+
+.task-meta-toolbar {
+  display: grid;
+  grid-template-columns: minmax(100px, .7fr) minmax(150px, 1fr) minmax(110px, .8fr) auto;
+  align-items: end;
+  gap: 6px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #fafbfa;
+}
+
+.task-meta-toolbar label {
+  display: grid;
+  gap: 5px;
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+
+.task-meta-toolbar label:has(svg) {
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+}
+
+.task-meta-toolbar input,
+.task-meta-toolbar .app-select-trigger {
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: #ffffff;
+  color: var(--ink);
+  font: 12px/18px 'Manrope Variable', sans-serif;
+}
+
+.task-meta-toolbar input,
+.task-meta-toolbar .app-select-trigger { min-height: 34px; padding: 0 8px; }
+
+.task-detail-scroll { padding: 14px; }
+.task-content-tab,
+.task-structure-tab,
+.activity-tab { display: grid; gap: 10px; }
+
+.activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.activity-head h3 svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.activity-all {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.activity-all:hover,
+.activity-all:focus-visible {
+  background: #eef2ed;
+  color: var(--ink);
+}
+
+.activity-feed {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity-feed li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  transition: background 150ms ease;
+}
+
+.activity-feed li:hover {
+  background: #f5f7f4;
+}
+
+.activity-feed li:last-child {
+  border-bottom: 0;
+}
+
+.activity-icon {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border-radius: 50%;
+  background: #eef1ee;
+  color: #66716a;
+}
+
+.activity-feed li[data-kind='agent'] .activity-icon {
+  background: #e7eef6;
+  color: #41658c;
+}
+
+.activity-feed li[data-kind='transition'] .activity-icon {
+  background: #f2ede4;
+  color: #8a6a2f;
+}
+
+.activity-text {
+  min-width: 0;
+}
+
+.activity-text p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.activity-text strong {
+  font-weight: 650;
+}
+
+.activity-text p span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* 有内容的条目可点开完整输出。 */
+.activity-feed li.clickable {
+  cursor: pointer;
+}
+
+.activity-feed li.clickable:hover .activity-text strong {
+  color: var(--accent-dark);
+}
+
+/* 执行输出侧浮窗：与二级任务浮窗同款侧置规则，内容按 Markdown 渲染。 */
+.activity-detail-popover header strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-detail-popover header .activity-status {
+  flex: 0 0 auto;
+}
+
+.activity-detail-scroll {
+  min-height: 0;
+  max-width: none;
+  padding: 10px 14px 14px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.activity-text time {
+  color: var(--ink-muted);
+  font: 9px/16px 'IBM Plex Mono', monospace;
+}
+
+.activity-status {
+  align-self: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e7ebe6;
+  color: #4c554e;
+  font: 9px/14px 'IBM Plex Mono', monospace;
+  text-transform: uppercase;
+}
+
+.activity-status[data-status='running'],
+.activity-status[data-status='pending'] {
+  background: #e2f1e8;
+  color: #236846;
+}
+
+.activity-status[data-status='failed'] {
+  background: #f7e6e3;
+  color: #9a4036;
+}
+
+.activity-status[data-status='cancelled'],
+.activity-status[data-status='interrupted'] {
+  background: #efe9e2;
+  color: #8a6a2f;
+}
+
+.ticktick-date-control {
+  display: flex;
+}
+
+.execution-failure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #ecc9c3;
+  border-radius: 8px;
+  background: #fdf3f1;
+}
+
+.execution-failure-text {
+  min-width: 0;
+}
+
+.execution-failure strong {
+  font-size: 12px;
+  color: #9a4036;
+}
+
+.execution-failure p {
+  margin: 3px 0 0;
+  max-height: 240px;
+  overflow-y: auto;
+  color: #7a554e;
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.execution-failure .button {
+  flex: 0 0 auto;
+  min-height: 30px;
+}
+
+.execution-hint {
+  padding: 9px 12px;
+  border: 1px solid #e3d5b8;
+  border-radius: 8px;
+  background: #fdf8ec;
+  color: #7c6020;
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.retry-action {
+  justify-self: start;
+  min-height: 30px;
+}
+
+.activity-popover {
+  position: fixed;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  pointer-events: auto;
+  border: 1px solid #dfe3df;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 14px 40px rgb(25 34 28 / 20%);
+}
+
+.activity-popover > header {
+  display: flex;
+  min-height: 42px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid #edf0ed;
+  font-size: 12px;
+}
+
+.activity-popover > header button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #77817a;
+  cursor: pointer;
+}
+
+.activity-popover > header button:hover {
+  background: #eef2ed;
+  color: #34403a;
+}
+
+.activity-popover > .activity-feed {
+  min-height: 0;
+  padding: 0 14px;
+  overflow-y: auto;
+  border-top: 0;
+}
+
+/* 待审阅卡：正文按 Markdown 只读渲染，支持划词评论。 */
+.review-body-doc {
+  max-width: none;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+  cursor: text;
+}
+
+.review-body-doc ::selection {
+  background: #cfe5d8;
+}
+
+/* Markdown 任务列表：只读 checkbox 渲染（- [ ] / - [x] / - []）。 */
+.vp-doc li.task-list-item {
+  list-style: none;
+}
+
+.vp-doc .task-checkbox {
+  width: 13px;
+  height: 13px;
+  margin: 0 7px 0 0;
+  vertical-align: -2px;
+  accent-color: var(--accent);
+}
+
+.vp-doc li.task-list-item.is-checked {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.comment-selection-popover {
+  position: fixed;
+  z-index: var(--z-context-menu);
+  display: grid;
+  gap: 8px;
+  width: 292px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 16px 44px rgb(25 34 28 / 20%);
+  pointer-events: auto;
+}
+
+.comment-selection-popover blockquote {
+  display: -webkit-box;
+  margin: 0;
+  padding: 6px 9px;
+  overflow: hidden;
+  border-left: 3px solid #cdd5cd;
+  border-radius: 4px;
+  background: #f6f8f6;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 16px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.comment-selection-popover textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: 0;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.comment-selection-popover textarea:focus {
+  border-color: var(--accent);
+}
+
+.comment-selection-popover footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.comment-selection-popover footer button {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.popover-cancel {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.popover-confirm {
+  border: 1px solid #176f49;
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.popover-confirm:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.section-heading h3,
+.activity-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.section-heading > span {
+  color: var(--ink-muted);
+  font: 10px/16px 'IBM Plex Mono', monospace;
+}
+
+.section-heading button,
+.review-file-bar button,
+.document-header-actions button,
+.annotation-list button,
+.notification-copy,
+.document-root-list button,
+.document-file-list button,
+.agent-stream header button,
+.selection-comment header button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.subtask-list,
+.notification-list,
+.document-root-list,
+.document-file-list,
+.annotation-list,
+.agent-history ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.subtask-list {
+  display: grid;
+  gap: 0;
+  margin: 0 0 4px;
+  border-top: 1px solid #edf0ed;
+}
+
+.subtask-list > li {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  border-bottom: 1px solid #edf0ed;
+}
+
+.subtask-open {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 19px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subtask-open:hover {
+  color: var(--accent-dark);
+}
+
+.subtask-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.subtask-priority-flag {
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+.subtask-more {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+
+.subtask-list > li:hover .subtask-more,
+.subtask-more:focus-visible {
+  opacity: 1;
+}
+
+.subtask-more:hover {
+  background: #ecefec;
+  color: #34403a;
+}
+
+.subtask-create {
+  margin-top: 4px;
+}
+
+.comment-list li { grid-template-columns: 1fr; gap: 7px; padding: 9px 12px; border: 1px solid #eef0ec; border-radius: 10px; background: #fbfcfa; transition: border-color 160ms ease; }
+.comment-list li:hover { border-color: #e0e6e0; }
+.comment-list li[data-author='agent'] { border-color: #d7e4f0; background: #f2f7fc; }
+.comment-list li[data-author='agent'] header { color: #315d8c; }
+.comment-list li header span { display: inline-flex; align-items: center; gap: 4px; }
+.comment-list header { display: flex; justify-content: space-between; gap: 10px; }
+.comment-list time { color: var(--ink-muted); font: 9px/16px 'IBM Plex Mono', monospace; white-space: nowrap; }
+.comment-image { display: block; max-width: 100%; max-height: 220px; margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; }
+
+/* TickTick 式评论输入条：默认隐藏，点底部「跳到评论」出现并聚焦。 */
+.comment-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 5px 6px 5px 12px;
+  border: 1px solid #dfe4df;
+  border-radius: 12px;
+  background: var(--paper);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.comment-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(31 139 91 / 10%);
+}
+
+.comment-composer textarea {
+  flex: 1;
+  min-height: 24px;
+  max-height: 160px;
+  padding: 4px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  resize: none;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.composer-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer-tool {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #77827a;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.composer-tool:hover {
+  background: #eef2ed;
+  color: #2c332e;
+}
+
+.composer-tool.is-send {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.composer-tool.is-send:hover {
+  background: var(--accent-dark);
+}
+
+.composer-tool:disabled {
+  background: #d7ded8;
+  color: #ffffff;
+  cursor: not-allowed;
+}
+.document-review-launch { justify-self: start; }
+
+.project-status {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 6px;
+  border: 1px solid #cfd6cf;
+  border-radius: 3px;
+  color: #657067;
+  font: 9px/14px 'IBM Plex Mono', monospace;
+  vertical-align: middle;
+}
+.project-status[data-status='paused'] { border-color: #dfc48f; background: #fff8e7; color: #845f1f; }
+.project-status[data-status='archived'] { border-color: #d2d5d2; background: #eceeec; color: #707670; }
+
+.notification-positioner {
+  position: fixed;
+  z-index: var(--z-notification);
+  inset: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  padding: 64px 18px 18px;
+  pointer-events: none;
+}
+
+.notification-dismiss {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.notification-panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr); width: min(400px, calc(100vw - 24px)); max-height: calc(100dvh - 82px); overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #ffffff; box-shadow: 0 18px 54px rgb(24 34 27 / 16%); pointer-events: auto; }
+.notification-positioner,
+.notification-panel { overscroll-behavior: contain; }
+.notification-list { margin: 0; padding: 8px; overflow-y: auto; display: grid; gap: 2px; }
+.notification-list li { display: grid; grid-template-columns: minmax(0, 1fr) 30px; align-items: center; gap: 4px; padding: 2px; border-radius: 10px; transition: background 160ms ease; }
+.notification-list li:hover { background: #f3f5f1; }
+.notification-copy { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 10px; padding: 8px 10px; border-radius: 8px; text-align: left; }
+.notification-copy > svg { margin-top: 3px; color: var(--ink-muted); }
+.notification-copy:hover { background: transparent; }
+.notification-copy span { display: grid; gap: 4px; min-width: 0; }
+.notification-copy small { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; color: var(--ink-muted); font-size: 10px; white-space: nowrap; }
+.notification-copy strong { display: -webkit-box; overflow: hidden; color: var(--ink); font-size: 12px; font-weight: 650; line-height: 17px; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.kind-pill { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; font-size: 9px; font-style: normal; font-weight: 700; line-height: 14px; }
+.kind-pill[data-kind='acceptance'] { background: #faf0e2; color: #8a6a2f; }
+.kind-pill[data-kind='review'] { background: #e9f0f7; color: var(--info); }
+.notification-list .icon-button { width: 30px; height: 30px; border-radius: 8px; }
+.notification-list .icon-button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: #ffffff; }
+.notification-panel .panel-header h2,
+.notification-panel .panel-header h3 { display: flex; align-items: center; gap: 7px; }
+.notification-panel .panel-header .icon-button { width: 32px; height: 32px; }
+.memo-notifications { min-height: 0; overflow-y: auto; }
+.memo-notifications .notification-list { padding: 0; }
+.success-icon { color: var(--accent); }
+.empty-notifications { margin: 0; padding: 30px 18px; color: var(--ink-muted); text-align: center; font-size: 12px; }
+
+.tool-window {
+  position: fixed;
+  z-index: var(--tool-layer);
+  /* Agent 与终端是页面右侧的固定工作区，不是居中悬浮窗。 */
+  top: 0;
+  right: 0;
+  bottom: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+}
+
+.tool-window.minimized {
+  display: none;
+}
+
+.window-actions,
+.terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.window-minimize {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: 700 18px/1 'IBM Plex Mono', monospace;
+  cursor: pointer;
+}
+
+.window-minimize:hover {
+  background: rgb(127 127 127 / 12%);
+}
+

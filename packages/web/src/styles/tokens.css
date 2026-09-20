@@ -1,0 +1,34 @@
+/* tokens.css — :root 设计变量与 z-index 层级。主题改造只改这里。
+   由原 main.css 第 1–31 行原样切出。
+   分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
+:root {
+  color-scheme: light;
+  font-family: 'Manrope Variable', sans-serif;
+  color: #202522;
+  background: #f1f2ee;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --ink: #202522;
+  --ink-muted: #5f6961;
+  --paper: #ffffff;
+  --canvas: #f1f2ee;
+  --line: #d1d8d1;
+  --line-strong: #aeb9af;
+  --accent: #1f8b5b;
+  --accent-dark: #12613e;
+  --danger: #bd5549;
+  --warning: #b27a1c;
+  --info: #3e719c;
+  --accent-soft: #e8f3ec;
+  --z-sidebar: 2;
+  --z-error: 5;
+  --z-detail: 30;
+  --z-knowledge: 40;
+  --z-notification: 41;
+  --z-document: 51;
+  --z-dock: 250;
+  --z-context-menu: 420;
+  /* 模态对话框必须高于工具窗口（--tool-layer 从 300 起步递增）。 */
+  --z-dialog-backdrop: 1000;
+  --z-dialog: 1001;
+}

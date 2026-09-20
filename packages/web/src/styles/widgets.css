@@ -1,0 +1,275 @@
+/* widgets.css — toast、弹窗正文容器、自定义下拉选择器、Git/工作树/执行重试/访问令牌等小组件。
+   由原 main.css 第 4478–4749 行原样切出。
+   分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
+/* 轻量 toast。 */
+.toast-chip {
+  position: fixed;
+  z-index: var(--z-dialog);
+  top: 64px;
+  left: 50%;
+  padding: 8px 18px;
+  border: 1px solid #d9e8de;
+  border-radius: 999px;
+  background: var(--paper);
+  color: #2f7a4d;
+  font-size: 12px;
+  font-weight: 650;
+  box-shadow: 0 10px 30px rgb(24 34 27 / 16%);
+  transform: translateX(-50%);
+}
+
+
+/* 弹窗正文统一容器：横向 22px 与头部/页脚对齐，纵向 16px，超高时自身滚动。 */
+.dialog-body { display: grid; gap: 14px; min-height: 0; padding: 16px 22px; overflow-y: auto; }
+.dialog-content.execution-launch-dialog,
+.dialog-content.project-review-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
+.dialog-body .execution-target,
+.dialog-body .git-isolation,
+.dialog-body .cross-check,
+.dialog-body .review-scope,
+.dialog-body .form-grid { margin: 0; }
+
+/* 自定义下拉选择器（替代原生 select，桌面与移动端统一外观）。 */
+.app-select { position: relative; width: 100%; min-width: 0; }
+.app-select-trigger {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.app-select-trigger:hover:not(:disabled) { border-color: #9fb0a2; }
+.app-select-trigger:focus-visible,
+.app-select.open .app-select-trigger { border-color: var(--accent); box-shadow: 0 0 0 3px rgb(31 139 91 / 11%); outline: none; }
+.app-select-trigger:disabled { opacity: 0.55; cursor: not-allowed; }
+.app-select-value { display: flex; min-width: 0; align-items: baseline; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-select-value.placeholder { color: var(--ink-muted); }
+.app-select-value small { flex: none; color: var(--ink-muted); font: 9px/1.4 'IBM Plex Mono', monospace; }
+.app-select-caret { flex: none; color: var(--ink-muted); transition: transform 160ms ease; }
+.app-select.open .app-select-caret { transform: rotate(180deg); }
+.app-select-list {
+  position: fixed;
+  /* 模态弹窗会把 body 设为 pointer-events: none；Teleport 到 body 的列表必须显式恢复，
+     否则点选项/滚动全部穿透到下层，表现为"点不开、选不中"。 */
+  pointer-events: auto;
+  z-index: calc(var(--z-dialog) + 1);
+  margin: 0;
+  padding: 5px;
+  overflow-y: auto;
+  border: 1px solid #dbe1da;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 12px 36px rgb(24 34 27 / 16%);
+  list-style: none;
+  animation: fade-in 120ms ease-out;
+}
+.app-select-option {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.app-select-option-label { display: flex; min-width: 0; align-items: baseline; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-select-option-label small { flex: none; color: var(--ink-muted); font: 9px/1.4 'IBM Plex Mono', monospace; }
+.app-select-option.active { background: #f1f4f0; }
+.app-select-option.selected { color: var(--accent-dark); font-weight: 700; }
+.app-select-option.selected svg { flex: none; color: var(--accent); }
+.app-select-option:disabled { opacity: 0.45; cursor: not-allowed; }
+.app-select-empty { padding: 14px; color: var(--ink-muted); font-size: 11px; text-align: center; }
+
+@media (max-width: 620px) {
+  .app-select-trigger { min-height: 44px; }
+  .app-select-option { min-height: 42px; }
+}
+
+/* 执行授权浮窗的 Git 隔离区块。 */
+.git-isolation { display: grid; gap: 9px; margin: 0 18px; padding: 14px; border: 1px solid #e7ebe6; border-radius: 10px; background: #fafbf9; }
+.git-branch-field { display: grid; gap: 6px; color: #59615b; font-size: 11px; font-weight: 700; }
+.git-branch-field input { height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
+.git-branch-field small { color: var(--ink-muted); font-size: 10px; font-weight: 400; }
+.git-reuse-note { display: flex; align-items: center; gap: 6px; margin: 0; padding: 9px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; color: var(--ink); font-size: 12px; }
+.git-reuse-note svg { color: #35785a; }
+.git-reuse-note code { font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
+.card-git-info { display: flex; align-items: center; gap: 7px; padding: 9px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; color: var(--ink); font-size: 12px; }
+.card-git-info svg { flex: none; color: #35785a; }
+.card-git-info code { overflow: hidden; font-family: 'IBM Plex Mono', monospace; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.card-git-info small { overflow: hidden; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.segmented.segmented-three { grid-template-columns: 1fr 1fr 1fr; }
+.segmented.segmented-three button { padding: 0 8px; font-size: 11px; }
+
+/* 复用现有工作树的选择弹窗。 */
+.dialog-content.worktree-picker-dialog { width: min(520px, calc(100vw - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
+.picker-body { display: grid; gap: 10px; min-height: 0; padding: 16px 22px; overflow-y: auto; }
+.picker-target { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid #d9e8de; border-radius: 9px; background: #eff6f1; color: #33523f; font-size: 12px; line-height: 1.6; }
+.picker-target svg { flex: none; margin-top: 2px; color: #35785a; }
+.picker-empty { margin: 0; padding: 20px 8px; color: var(--ink-muted); font-size: 12px; text-align: center; }
+.worktree-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.worktree-list button { display: grid; gap: 4px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; text-align: left; cursor: pointer; transition: border-color 160ms ease, background 160ms ease; }
+.worktree-list button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.worktree-list button:disabled { opacity: 0.55; cursor: not-allowed; }
+.worktree-list strong { display: flex; align-items: center; gap: 6px; color: var(--ink); font-size: 12px; }
+.worktree-list strong svg { color: #35785a; }
+.worktree-list small { overflow: hidden; color: var(--ink-muted); font: 10px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 项目 Git 分支管理面板。 */
+.dialog-content.project-git-dialog { width: min(600px, calc(100vw - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
+.git-panel-body { display: grid; gap: 12px; min-height: 0; padding: 16px 22px; overflow-y: auto; }
+.git-panel-hint { margin: 0; color: var(--ink-muted); font-size: 11px; line-height: 1.7; }
+.branch-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.branch-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.branch-list li.is-dev { border-color: var(--accent); background: var(--accent-soft); }
+.branch-list span { display: grid; gap: 3px; min-width: 0; }
+.branch-list strong { display: flex; align-items: center; gap: 6px; color: var(--ink); font-size: 12px; }
+.branch-list strong svg { color: #35785a; }
+.branch-list strong em { padding: 1px 7px; border-radius: 999px; background: #d7e9de; color: var(--accent-dark); font-size: 9px; font-style: normal; font-weight: 700; }
+.branch-list small { overflow: hidden; color: var(--ink-muted); font: 10px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.branch-list .button { min-height: 30px; padding: 0 10px; font-size: 11px; }
+.branch-current { display: inline-flex !important; align-items: center; gap: 5px; color: var(--accent-dark); font-size: 11px; font-weight: 700; }
+.branch-create { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 9px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 9px; }
+.branch-create label { display: grid; gap: 6px; color: #59615b; font-size: 11px; font-weight: 700; }
+.branch-create input { height: 38px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
+.branch-reset { justify-self: start; min-height: 32px; font-size: 11px; }
+
+/* 多模型交叉审查区块。 */
+.cross-check { display: grid; gap: 9px; margin: 0 18px 4px; padding: 13px 14px; border: 1px solid #e7ebe6; border-radius: 10px; background: #fafbf9; }
+.cross-check-hint { margin: 0; color: var(--ink-muted); font-size: 11px; line-height: 1.7; }
+.cross-check-models { display: flex; flex-wrap: wrap; gap: 7px; }
+.cross-check-models button { display: inline-flex; align-items: baseline; gap: 6px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink); font-size: 11px; font-weight: 650; cursor: pointer; transition: border-color 160ms ease, background 160ms ease; }
+.cross-check-models button:hover:not(:disabled) { border-color: var(--line-strong); }
+.cross-check-models button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-dark); }
+.cross-check-models button:disabled { opacity: 0.55; cursor: not-allowed; }
+.cross-check-models small { color: var(--ink-muted); font: 9px/1 'IBM Plex Mono', monospace; }
+.cross-check-arbiter { display: grid; gap: 6px; color: #59615b; font-size: 11px; font-weight: 700; }
+
+/* 执行队列浮窗分组标题。 */
+.queue-popover .queue-group-title { padding: 8px 12px 4px; color: var(--ink-muted); font: 10px/14px 'IBM Plex Mono', monospace; letter-spacing: 0.04em; text-transform: uppercase; }
+
+/* 设置项里的复选开关行。 */
+.settings-toggle { grid-template-columns: auto 22px; align-items: center; column-gap: 10px; }
+.settings-toggle > span { grid-column: 1; }
+.settings-toggle > input[type='checkbox'] { grid-column: 2; width: 18px; height: 18px; accent-color: var(--accent); justify-self: end; }
+.settings-toggle > small { grid-column: 1 / -1; }
+
+/* 交叉审查开启时替代权限选择的静默说明。 */
+.review-silent-note { align-self: center; padding: 9px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; color: #33523f; font-size: 11px; line-height: 1.6; }
+.cross-check-models button.active::after { content: ' ✓'; color: var(--accent-dark); font-weight: 800; }
+
+/* PWA 新版本就绪提示横幅。 */
+.pwa-update-banner {
+  position: fixed;
+  z-index: 2000;
+  right: 16px;
+  bottom: 16px;
+  padding: 10px 18px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgb(24 34 27 / 22%);
+  animation: fade-in 160ms ease-out;
+}
+
+/* 授权浮窗内的首次 Git 引导说明。 */
+.git-guide-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 10px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; color: #33523f; font-size: 11px; line-height: 1.6; }
+.git-guide-note svg { flex: none; margin-top: 2px; color: #35785a; }
+.git-guide-dismiss { margin-left: 6px; padding: 0; border: 0; background: none; color: var(--accent-dark); font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: underline; }
+
+/* 工作树管理面板。 */
+.dialog-content.worktree-manager-dialog { width: min(720px, calc(100vw - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
+.dialog-content.worktree-manager-dialog .dialog-header { gap: 8px; }
+.dialog-content.worktree-manager-dialog .dialog-header > div:first-child { flex: 1; }
+.worktree-group { display: grid; gap: 8px; }
+.worktree-manage-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.worktree-manage-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 6px 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.worktree-manage-main { display: grid; gap: 3px; min-width: 0; }
+.worktree-manage-main strong { display: flex; align-items: center; gap: 6px; color: var(--ink); font-size: 12px; }
+.worktree-manage-main strong svg { color: #35785a; }
+.worktree-manage-main small { color: var(--ink-muted); font-size: 11px; }
+.worktree-manage-main code { overflow: hidden; color: var(--ink-muted); font: 10px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.worktree-missing { color: var(--danger) !important; }
+.worktree-manage-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; grid-column: 1; }
+.worktree-tag { padding: 2px 8px; border-radius: 999px; background: #eef1ec; color: var(--ink-muted); font-size: 10px; font-weight: 650; }
+.worktree-tag.is-ok { background: #e6f3ea; color: var(--accent-dark); }
+.worktree-tag.is-warn { background: #faf0e2; color: #8a6a2f; }
+.worktree-manage-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; grid-row: 1 / span 2; grid-column: 2; }
+.worktree-manage-actions .button { min-height: 30px; padding: 0 10px; font-size: 11px; }
+.worktree-danger { color: var(--danger) !important; }
+.worktree-danger:disabled { opacity: 0.5; }
+
+/* 执行失败区的双重重试入口与换 CLI 弹窗。 */
+.execution-failure-actions, .retry-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.execution-failure-actions .button, .retry-actions .button { min-height: 32px; padding: 0 12px; font-size: 11px; }
+.dialog-content.retry-adapter-dialog { width: min(520px, calc(100vw - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); }
+.retry-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 10px 12px; border: 1px solid #e7ebe6; border-radius: 8px; background: #fafbf9; color: var(--ink-muted); font-size: 11px; line-height: 1.6; }
+.retry-note svg { flex: none; margin-top: 2px; color: #6f8a79; }
+.settings-logout { justify-self: start; min-height: 34px; }
+
+/* 模态弹窗会把 body 设为 pointer-events: none：遮罩与定位层必须显式恢复，
+   否则"点外侧空白关闭"无法命中（关闭行为由各弹窗 Positioner 的 @click.self 承担）。 */
+.dialog-backdrop,
+.dialog-positioner,
+.detail-positioner,
+.notification-positioner,
+.document-positioner,
+.knowledge-positioner,
+.execution-launch-positioner,
+.detail-dismiss-layer { pointer-events: auto; }
+
+/* 访问令牌管理。 */
+.token-issued { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid #d9e8de; border-radius: 8px; background: #eff6f1; }
+.token-issued code { overflow: hidden; font: 11px/1.5 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-dark); }
+.token-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.token-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.token-list li.revoked { opacity: 0.55; }
+.token-info { display: grid; gap: 3px; min-width: 0; }
+.token-info strong { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); }
+.token-info strong svg { color: #6f8a79; }
+.token-info small { overflow: hidden; color: var(--ink-muted); font: 9px/1.4 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.token-revoke { min-height: 30px; padding: 0 10px; font-size: 11px; color: var(--danger) !important; }
+.token-create { display: grid; gap: 9px; padding: 11px 12px; border: 1px dashed var(--line-strong); border-radius: 8px; }
+.token-create input { height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 12px; }
+.token-scopes { display: flex; flex-wrap: wrap; gap: 10px; color: #4e5650; font-size: 11px; }
+.token-scopes label { display: flex; align-items: center; gap: 5px; }
+.token-scopes input { width: 15px; height: 15px; accent-color: var(--accent); }
+
+/* 文档审阅：点按段落评论（移动端优先）。 */
+.review-tap-hint { margin: 8px 0 0; padding: 0 4px; color: var(--ink-muted); font-size: 10px; display: none; }
+@media (pointer: coarse) {
+  .review-tap-hint { display: block; }
+  .review-document .vp-doc > * { cursor: pointer; }
+}
+.review-document .vp-doc > * { border-radius: 6px; transition: background 140ms ease; }
+.review-document .vp-doc > *:hover { background: #f4f7f3; }
+.kind-pill[data-kind='knowledge'] { background: #eee9f7; color: #5b4a86; }
+
+/* 待审阅列的分组小标题。 */
+.review-group-title { margin: 8px 4px 2px; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; letter-spacing: 0.05em; text-transform: uppercase; }
+
+/* 审阅面板的驳回入口。 */
+.review-reject-btn { color: var(--danger) !important; }
+.review-reject-box { display: grid; gap: 7px; margin-top: 8px; }
+.review-reject-box textarea { min-height: 56px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 7px; font-size: 12px; resize: vertical; }

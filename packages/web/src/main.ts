@@ -8,7 +8,18 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router/index.ts'
 import './styles/article.css'
-import './styles/main.css'
+// 分区样式表：import 顺序即级联顺序，不可调整。
+// 每个文件都是原 main.css 的连续切片（见各文件头部注释的行号区间），
+// 顺序调整或跨文件搬动规则都会改变渲染结果。
+import './styles/tokens.css'
+import './styles/base.css'
+import './styles/shell.css'
+import './styles/detail.css'
+import './styles/tools.css'
+import './styles/dialogs.css'
+import './styles/overlays.css'
+import './styles/responsive.css'
+import './styles/widgets.css'
 
 function showUpdateBanner(): void {
   if (document.querySelector('.pwa-update-banner') !== null) return
