@@ -18,7 +18,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `seed.mjs` | 清空隔离库 → 建临时 git 仓库 → 注册项目 → 造全类型/全列卡片与子实体 → 插入夹具执行 → 时间戳归一化 → 校验 |
-| `states.mjs` | 22 个状态的驱动定义（全部通过真实 UI 交互到达，失败即报错，不静默跳过） |
+| `states.mjs` | 23 个状态的驱动定义（全部通过真实 UI 交互到达，失败即报错，不静默跳过） |
 | `capture.mjs` | 启动 headless Chrome，逐 状态 × 视口 采集签名 + 截图 |
 | `diff.mjs` | 两份采集结果逐元素比对，有差异退出码 1 |
 | `snapshot.mjs` | 把 `packages/web` 冻结成一份可服务的副本（工作区被并发编辑时用） |
@@ -103,9 +103,9 @@ node scripts/visual/diff.mjs frozen-a frozen-b   # 应为 0 差异
 日常基线不需要冻结：直接对 5273 上的实时源码采集即可，源码指纹会记进结果，
 `diff.mjs` 会告诉你两边是不是同一份源码。
 
-## 状态清单（22 × 3 = 66 张签名与截图）
+## 状态清单（23 × 4 = 92 张签名与截图）
 
-视口：`desktop 1440x900`、`tablet 900x900`（命中 880px 断点）、`mobile 620x900`。
+视口：`desktop 1440x900`、`tablet 900x900`、`tablet-narrow 860x900`（900 > 880 命不中该断点，这一档才是真正的 880 断点态）、`mobile 620x900`。
 
 | 状态 | 覆盖对象 |
 | --- | --- |
@@ -119,7 +119,7 @@ node scripts/visual/diff.mjs frozen-a frozen-b   # 应为 0 差异
 | `document-review` | 文档审阅面板 |
 | `notifications` | 通知面板 |
 | `archived-cards` | 归档卡片弹窗 |
-| `settings` | 设置弹窗 |
+| `settings` | 设置抽屉（右侧 500px；移动端全宽） |
 | `create-project` | 添加项目向导 |
 | `worktree-manager` | 工作树管理 |
 | `project-git` | 项目 Git 分支 |
@@ -128,8 +128,9 @@ node scripts/visual/diff.mjs frozen-a frozen-b   # 应为 0 差异
 | `tool-launch` | 启动工具弹窗 |
 | `retry-adapter` | 换 CLI 重试弹窗 |
 | `worktree-picker` | 选择现有工作树 |
-| `terminal-window` | 终端工具窗口 |
-| `agent-console` | Agent 控制台窗口 |
+| `terminal-window` | 终端悬浮窗 |
+| `agent-console` | Agent 控制台悬浮窗 |
+| `two-windows` | 终端 + Agent 同时唤出（验证平铺、间距与不重叠；≤900px 时容量为 1，只断言至少一个可见） |
 | `mobile-board` | 620px 单列看板（切到“开发中”列） |
 
 ## 输出布局

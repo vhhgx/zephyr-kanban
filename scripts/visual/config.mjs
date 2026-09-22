@@ -35,6 +35,8 @@ export const CDP_PORT_BASE = 9333
 export const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'tablet', width: 900, height: 900 },
+  // 900 > 880，命不中 @media (max-width: 880px)；这一档补上真正的 880 断点态。
+  { name: 'tablet-narrow', width: 860, height: 900 },
   { name: 'mobile', width: 620, height: 900 },
 ]
 

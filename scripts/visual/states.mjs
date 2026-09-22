@@ -25,6 +25,8 @@ export const STATE_NAMES = [
   'archived-cards',
   'settings',
   'create-project',
+  'directory-picker',
+  'wizard-select-open',
   'worktree-manager',
   'project-git',
   'execution-launch',
@@ -34,6 +36,7 @@ export const STATE_NAMES = [
   'worktree-picker',
   'terminal-window',
   'agent-console',
+  'two-windows',
   'mobile-board',
 ]
 
@@ -168,6 +171,34 @@ export const STATES = [
     },
   },
   {
+    name: 'directory-picker',
+    title: '目录选择器弹窗',
+    ready: '.directory-picker',
+    run: async ({ v }) => {
+      await v.untilSelector('.add-project-card')
+      v.click('.add-project-card')
+      await v.untilSelector('.project-wizard')
+      v.clickText('.project-wizard button', '浏览')
+      await v.untilSelector('.directory-picker')
+      return 'picker'
+    },
+  },
+  {
+    // 下拉弹层的坐标回归网：玻璃弹窗的 backdrop-filter 会把 position: fixed 的包含块
+    // 抢到弹窗自身，列表若不换算坐标系就会整块偏移并被 overflow: hidden 裁掉。
+    name: 'wizard-select-open',
+    title: '接入弹窗内下拉展开',
+    ready: '.app-select-list',
+    run: async ({ v }) => {
+      await v.untilSelector('.add-project-card')
+      v.click('.add-project-card')
+      await v.untilSelector('.project-wizard')
+      v.click('.project-wizard .form-grid .app-select-trigger')
+      await v.untilSelector('.app-select-list')
+      return 'select open'
+    },
+  },
+  {
     name: 'worktree-manager',
     title: '工作树管理弹窗',
     ready: '.worktree-manager-dialog',
@@ -290,6 +321,39 @@ export const STATES = [
       v.clickText('.tool-launch-dialog .dialog-actions .button-primary', '打开工作台')
       await v.untilSelector('.agent-panel')
       return 'agent console'
+    },
+  },
+  {
+    name: 'two-windows',
+    title: '终端 + Agent GUI 双窗平铺',
+    ready: '.terminal-panel',
+    run: async ({ v }) => {
+      // 两个窗口都必须走坞里的真实入口；视口不够宽时后开的窗会挤掉先开的，
+      // 所以这里只断言两个面板都在 DOM 里，不断言同时可见。
+      const launch = async (kind) => {
+        const trigger = kind === 'terminal' ? '[title="在当前项目新建终端"]' : '[title="在当前项目新建 Agent GUI"]'
+        await v.untilSelector(trigger)
+        v.click(trigger)
+        await v.untilSelector('.tool-launch-dialog')
+        await v.until(() => {
+          const button = v.qa('.tool-launch-dialog .dialog-actions .button-primary')[0]
+          return button !== undefined && button.disabled === false
+        }, 'tool launch button enabled')
+        v.clickText('.tool-launch-dialog .dialog-actions .button-primary', kind === 'terminal' ? '新建终端' : '打开工作台')
+        await v.until(() => document.querySelector('.tool-launch-dialog') === null, 'launch dialog closed')
+      }
+      await launch('terminal')
+      await v.untilSelector('.terminal-panel')
+      await launch('agent')
+      await v.untilSelector('.agent-panel')
+      const shown = v.qa('.tool-window:not(.minimized)')
+      if (shown.length === 0) throw new Error('visual: no visible tool window after opening two')
+      return `shown=${shown.length} panels=${v.qa('.tool-window').length}`
+    },
+    teardown: async () => {
+      // Kill the PTY the server spawned for the terminal window before the page goes away.
+      const button = document.querySelector('[aria-label="关闭终端"]')
+      if (button !== null) button.click()
     },
   },
   {
