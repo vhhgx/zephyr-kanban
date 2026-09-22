@@ -3,23 +3,44 @@
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
 :root {
   color-scheme: light;
-  font-family: 'Manrope Variable', sans-serif;
-  color: #202522;
-  background: #f1f2ee;
+  font-family: 'Inter Variable', system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --ink: #202522;
-  --ink-muted: #5f6961;
+
+  /* 中性色阶（对应原型 --ink / --ink-sec / --ink-ter）。 */
+  --ink: #111111;
+  --ink-muted: #5e5e5e;
+  --ink-ter: #8f8f8f;
+
+  /* 面与线：卡片走玻璃质感；线一律用低透明黑，避免原先的绿灰色偏。 */
   --paper: #ffffff;
-  --canvas: #f1f2ee;
-  --line: #d1d8d1;
-  --line-strong: #aeb9af;
-  --accent: #1f8b5b;
-  --accent-dark: #12613e;
-  --danger: #bd5549;
-  --warning: #b27a1c;
-  --info: #3e719c;
-  --accent-soft: #e8f3ec;
+  --canvas: #f7f8fa;
+  --line: rgb(0 0 0 / 6%);
+  --line-strong: rgb(0 0 0 / 11%);
+  --glass-bg: rgb(255 255 255 / 70%);
+  --glass-hover: rgb(255 255 255 / 95%);
+  --glass-border: rgb(0 0 0 / 5%);
+
+  /* 交互色：原型把彩度留给卡片类型，交互态统一用「执行中」那支翡翠绿。 */
+  --accent: #10b981;
+  --accent-dark: #0d9668;
+  --accent-soft: #e7f8f1;
+  --danger: #e11d48;
+  --warning: #f59e0b;
+  --info: #3b82f6;
+
+  /* 卡片类型标识色。hex 用于描边与文字，RGB 三元组用于 rgba()：
+     卡片右上角的弥散光、悬停阴影与悬停描边都由它派生。 */
+  --c-bug: #e11d48; --rgb-bug: 225, 29, 72;
+  --c-fea: #10b981; --rgb-fea: 16, 185, 129;
+  --c-req: #3b82f6; --rgb-req: 59, 130, 246;
+  --c-prj: #8b5cf6; --rgb-prj: 139, 92, 246;
+  --c-tsk: #14b8a6; --rgb-tsk: 20, 184, 166;
+  --c-acc: #d946ef; --rgb-acc: 217, 70, 239;
+  --c-mem: #f59e0b; --rgb-mem: 245, 158, 11;
+
   --z-sidebar: 2;
   --z-error: 5;
   --z-detail: 30;
