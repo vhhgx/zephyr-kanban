@@ -18,20 +18,46 @@ vi.mock('../src/api/client.ts', () => ({
   },
 }))
 
+type Wrapper = ReturnType<typeof mount>
+
+function buttonByText(wrapper: Wrapper, text: string) {
+  const button = wrapper.findAll('button').find(item => item.text().includes(text))
+  expect(button).toBeDefined()
+  return button!
+}
+
+/** 项目目录由独立的 DirectoryPickerDialog 提供：浏览 → 选中 → 确认选择。 */
+async function chooseDirectory(wrapper: Wrapper, name: string): Promise<void> {
+  await buttonByText(wrapper, '浏览').trigger('click')
+  await flushPromises()
+  const row = wrapper.findAll('.directory-select').find(item => item.text().includes(name))
+  expect(row).toBeDefined()
+  await row!.trigger('click')
+  await flushPromises()
+  await buttonByText(wrapper, '确认选择').trigger('click')
+  await flushPromises()
+}
+
+async function openWizard(wrapper: Wrapper): Promise<void> {
+  await wrapper.get('button.button-primary').trigger('click')
+  await flushPromises()
+}
+
+function mountWizard(createProject: InstanceType<typeof CreateProjectDialog>['$props']['createProject']) {
+  return mount(CreateProjectDialog, {
+    props: { createProject },
+    attachTo: document.body,
+    global: { stubs: { teleport: true } },
+  })
+}
+
 describe('CreateProjectDialog', () => {
   it('keeps the single-page form open with values after project creation fails', async () => {
     const createProject = vi.fn().mockRejectedValue(new Error('项目目录已被占用'))
-    const wrapper = mount(CreateProjectDialog, {
-      props: { createProject },
-      attachTo: document.body,
-      global: { stubs: { teleport: true } },
-    })
-    await wrapper.get('button.button-primary').trigger('click')
-    await flushPromises()
-    await wrapper.get('.directory-select').trigger('click')
-    const reviewButton = wrapper.findAll('button').find(button => button.text().includes('登记并开始审查'))
-    expect(reviewButton).toBeDefined()
-    await reviewButton!.trigger('click')
+    const wrapper = mountWizard(createProject)
+    await openWizard(wrapper)
+    await chooseDirectory(wrapper, 'atlas')
+    await buttonByText(wrapper, '登记并开始审查').trigger('click')
     await flushPromises()
 
     expect(createProject).toHaveBeenCalledOnce()
@@ -44,20 +70,20 @@ describe('CreateProjectDialog', () => {
 
   it('derives the project name from the chosen directory until edited manually', async () => {
     const createProject = vi.fn().mockResolvedValue(undefined)
-    const wrapper = mount(CreateProjectDialog, {
-      props: { createProject },
-      attachTo: document.body,
-      global: { stubs: { teleport: true } },
-    })
-    await wrapper.get('button.button-primary').trigger('click')
-    await flushPromises()
-    await wrapper.get('.directory-select').trigger('click')
+    const wrapper = mountWizard(createProject)
+    await openWizard(wrapper)
+    await chooseDirectory(wrapper, 'atlas')
     expect(wrapper.get<HTMLInputElement>('.wizard-name-input').element.value).toBe('atlas')
+
     await wrapper.get('.wizard-name-input').setValue('自定义名称')
-    await wrapper.get('.directory-address input').setValue('/workspace/other')
-    await wrapper.get('.directory-address input').trigger('keydown.enter')
+    // 手输路径和选择器的结果写进同一个字段：这里是最终生效的路径。
+    const pathField = wrapper.get('.directory-field input')
+    await pathField.setValue('/workspace/other')
+    await pathField.trigger('change')
     await flushPromises()
+
     // 手动改过名称后，换路径不再覆盖
     expect(wrapper.get<HTMLInputElement>('.wizard-name-input').element.value).toBe('自定义名称')
+    expect(wrapper.text()).toContain('cwd: /workspace/other')
   })
 })

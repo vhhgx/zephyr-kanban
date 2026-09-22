@@ -1,35 +1,77 @@
-/* dialogs.css — 表单对话框标签布局、全局设置、类型胶囊与卡片底色配色。
-   由原 main.css 第 3390–3842 行原样切出。
+/* dialogs.css — 表单对话框标签布局、全局设置、终端面板与空态/加载页。
+   由原 main.css 第 3390–3842 行原样切出；卡片类型配色、卡片正文与空列提示
+   原先混在本文件里（属误置），主题改造时搬去 shell.css。
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
 /* 所有表单对话框的标签统一为“标签在上、控件在下”的堆叠布局。 */
-.form-grid > label,
-.wizard-section > label { display: grid; gap: 5px; min-width: 0; color: var(--ink-muted); font-size: 10px; font-weight: 600; }
-.wizard-section fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 0; padding: 12px 14px; border: 1px solid #eef0ec; border-radius: 10px; background: #fdfdfc; }
-.wizard-section fieldset label { display: flex; align-items: center; gap: 7px; font-size: 11px; }
-.wizard-section fieldset input { accent-color: var(--accent); width: 15px; height: 15px; }
+.form-grid > label { display: grid; gap: 5px; min-width: 0; color: var(--ink-muted); font-size: 10px; font-weight: 600; }
 
-/* 全局设置对话框 */
-.settings-section { display: grid; gap: 12px; min-height: 0; padding: 16px 22px; overflow-y: auto; }
-.dialog-content.settings-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 40px); overflow: hidden; }
-.settings-field { display: grid; gap: 6px; min-width: 0; color: #59615b; font-size: 11px; font-weight: 700; }
-.settings-field select,
-.settings-field .app-select-trigger { width: 100%; min-width: 0; min-height: 38px; padding: 0 28px 0 10px; border: 1px solid var(--line-strong); border-radius: 5px; outline: 0; background-color: #ffffff; color: var(--ink); font-size: 13px; }
-.settings-field-hint { color: var(--ink-muted); font-size: 10px; font-weight: 400; line-height: 15px; }
+/* 全局设置：右侧抽屉（原型：/Downloads/kanban/设置抽屉与agent.html）。
+   遮罩即定位层本身（点空白关闭），抽屉从右侧滑入；设置项逐字段即时落库，
+   页脚因此没有"保存"按钮。 */
+.settings-drawer-overlay { position: fixed; z-index: var(--z-dialog); inset: 0; display: flex; justify-content: flex-end; background: rgb(255 255 255 / 20%); backdrop-filter: blur(4px); pointer-events: auto; }
+.settings-drawer { display: flex; flex-direction: column; width: 500px; max-width: 100vw; height: 100vh; height: 100dvh; border-left: 1px solid #ffffff; background: rgb(255 255 255 / 95%); backdrop-filter: blur(40px); box-shadow: -12px 0 64px rgb(0 0 0 / 8%); transform: translateX(100%); transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1); }
+.settings-drawer[data-state='open'] { transform: translateX(0); }
+.settings-drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border-bottom: 1px solid rgb(0 0 0 / 5%); }
+.settings-drawer-eyebrow { display: block; color: var(--ink-ter); font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }
+.settings-drawer-title { margin: 2px 0 0; font-size: 18px; font-weight: 600; line-height: 24px; }
+.settings-drawer-close { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--ink-muted); cursor: pointer; }
+.settings-drawer-close:hover { background: rgb(0 0 0 / 4%); }
+.settings-drawer .settings-section { display: grid; flex: 1; gap: 28px; min-height: 0; padding: 24px; overflow-y: auto; }
+.settings-drawer .settings-field { display: grid; gap: 8px; min-width: 0; color: var(--ink); font-size: 13.5px; font-weight: 600; }
+.settings-drawer .settings-field select,
+.settings-drawer .settings-field input:not([type='checkbox']),
+.settings-drawer .token-create input:not([type='checkbox']) { width: 100%; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid rgb(0 0 0 / 15%); border-radius: 8px; outline: 0; background: rgb(255 255 255 / 80%); color: var(--ink); font-size: 13px; }
+.settings-drawer .settings-field .app-select-trigger { width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid rgb(0 0 0 / 15%); border-radius: 8px; outline: 0; background-color: rgb(255 255 255 / 80%); color: var(--ink); font-size: 13px; }
+.settings-drawer .settings-field-hint { color: var(--ink-muted); font-size: 11px; font-weight: 400; line-height: 1.5; }
+.settings-drawer .settings-field.settings-toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 4px; padding-top: 20px; border-top: 1px solid rgb(0 0 0 / 5%); }
+.settings-drawer .settings-toggle-copy { display: grid; gap: 4px; min-width: 0; }
+.settings-drawer .toggle-switch { position: relative; display: inline-block; width: 36px; height: 20px; flex: 0 0 auto; }
+.settings-drawer .toggle-switch input { width: 0; height: 0; border: 0; background: transparent; opacity: 0; }
+.settings-drawer .toggle-slider { position: absolute; inset: 0; border-radius: 20px; background: rgb(0 0 0 / 15%); box-shadow: inset 0 1px 2px rgb(0 0 0 / 10%); cursor: pointer; transition: background 200ms ease; }
+.settings-drawer .toggle-slider::before { content: ''; position: absolute; left: 2px; bottom: 2px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 2px 4px rgb(0 0 0 / 15%); transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1); }
+.settings-drawer .toggle-switch input:checked + .toggle-slider { background: var(--accent); }
+.settings-drawer .toggle-switch input:checked + .toggle-slider::before { transform: translateX(16px); }
+.settings-drawer .toggle-switch input:focus-visible { outline: none; }
+.settings-drawer .toggle-switch input:focus-visible + .toggle-slider { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-drawer .settings-logout { justify-self: start; min-height: 34px; border-color: transparent; background: rgba(var(--rgb-bug), .05); color: var(--danger); }
+.settings-drawer .settings-rule { padding: 16px; border: 1px solid rgb(0 0 0 / 5%); border-radius: 8px; background: rgb(0 0 0 / 2%); color: var(--ink-muted); font-size: 12px; line-height: 1.8; }
+.settings-drawer .settings-rule p { margin: 0 0 8px; color: var(--ink); font-size: 12px; font-weight: 600; }
+.settings-drawer .settings-rule ol { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.8; }
+.settings-drawer-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px; border-top: 1px solid rgb(0 0 0 / 5%); background: rgb(250 250 250 / 90%); backdrop-filter: blur(10px); }
+.settings-drawer-actions { display: flex; align-items: center; gap: 12px; }
+.settings-token-jump { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: var(--ink-ter); font-size: 11px; cursor: pointer; }
+.settings-token-jump:hover { color: var(--ink-muted); }
+
+/* ≤620px：抽屉占满整屏，页脚仍钉在底部；三段式内边距让出刘海与手势条。 */
+@media (max-width: 620px) {
+  .settings-drawer { width: 100vw; max-width: 100vw; border-left: 0; }
+  .settings-drawer-header { padding: calc(20px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) 20px calc(24px + env(safe-area-inset-left)); }
+  .settings-drawer .settings-section { padding: 24px calc(24px + env(safe-area-inset-right)) 24px calc(24px + env(safe-area-inset-left)); }
+  .settings-drawer-footer { padding: 16px calc(24px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left)); }
+  /* 触控控件沿用全应用 44px 的移动端下限。 */
+  .settings-drawer .settings-field .app-select-trigger,
+  .settings-drawer .settings-field input:not([type='checkbox']),
+  .settings-drawer .token-create input:not([type='checkbox']) { min-height: 44px; }
+}
+
+@media (hover: hover) {
+  .settings-drawer .settings-logout:hover { background: rgba(var(--rgb-bug), .1); }
+  .settings-drawer-close:hover { background: rgb(0 0 0 / 4%); }
+}
+
+/* 抽屉里的分段控件：原型是"浅灰轨道 + 白色选中块"。
+   `.segmented` 同时服务执行授权浮窗，因此覆盖只作用于抽屉内部。 */
+.settings-drawer .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 0; padding: 4px; border: 0; border-radius: 10px; background: rgb(0 0 0 / 4%); }
+.settings-drawer .segmented.segmented-three { grid-template-columns: 1fr 1fr 1fr; }
+.settings-drawer .segmented button { min-height: 0; padding: 8px 0; border-radius: 6px; background: transparent; color: var(--ink-muted); font-size: 13px; font-weight: 500; }
+.settings-drawer .segmented.segmented-three button { padding: 8px 0; font-size: 13px; }
+.settings-drawer .segmented button:hover:not(.active) { color: var(--ink); }
+.settings-drawer .segmented button.active { background: #ffffff; color: var(--accent); box-shadow: 0 2px 4px rgb(0 0 0 / 5%); }
 .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #edf0ea; }
 .segmented button { min-height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-muted); font-size: 12px; font-weight: 650; cursor: pointer; transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease; }
 .segmented button:hover:not(.active) { color: var(--ink); }
 .segmented button.active { background: #ffffff; color: var(--accent-dark); box-shadow: 0 1px 4px rgb(24 34 27 / 10%); }
-.settings-field input { width: 100%; min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 5px; outline: 0; background: #ffffff; color: var(--ink); font-size: 13px; }
-.settings-field input:focus { border-color: var(--accent); }
-.settings-rule { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: #f7f9f6; }
-.settings-rule p { margin: 0 0 6px; font-size: 12px; }
-.settings-rule ol { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--ink-muted); font-size: 11px; line-height: 17px; }
 .settings-saved { margin: 0; color: var(--accent); font-size: 11px; }
-.review-summary { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; padding: 12px 14px; border: 1px solid #d9e8de; border-radius: 10px; background: #eff6f1; }
-.review-summary svg { color: #35785a; }
-.review-summary strong { font-size: 12px; }
-.review-summary span { display: grid; gap: 3px; }
-.review-summary small { overflow: hidden; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
 
 .dialog-content.archive-panel { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); width: min(720px, calc(100vw - 24px)); max-height: min(760px, calc(100dvh - 28px)); overflow: hidden; }
 .archive-project-filter { display: grid; gap: 5px; padding: 13px 16px; border-bottom: 1px solid var(--line); color: var(--ink-muted); font-size: 10px; }
@@ -44,7 +86,6 @@
 
 .dialog-content.execution-launch-dialog,
 .dialog-content.project-review-dialog { width: min(560px, calc(100vw - 24px)); }
-.dialog-content.settings-dialog { width: min(560px, calc(100vw - 24px)); }
 .dialog-content.tool-launch-dialog { width: min(620px, calc(100vw - 24px)); }
 .launch-section { display: grid; gap: 12px; padding: 16px 22px; border-bottom: 1px solid var(--line); }
 .launch-project-select,
@@ -106,179 +147,6 @@
 
 .terminal-host .xterm {
   height: 100%;
-}
-
-.board-card[data-type='project'] {
-  border-color: #34463b;
-  background: #202722;
-  color: #f5f7f4;
-  cursor: default;
-}
-
-.board-card[data-type='project'] .type-chip {
-  border-color: #3d4a42;
-  background: transparent;
-}
-
-.board-card[data-type='project'] .card-id {
-  background: rgb(255 255 255 / 8%);
-}
-
-.board-card[data-type='bug'] .type-chip,
-.board-card[data-type='acceptance'] .type-chip {
-  border-color: #ecd9c4;
-}
-
-.board-card.is-dragging {
-  opacity: .45;
-  transform: rotate(.4deg) scale(.985);
-}
-
-.board-card.is-pending::after {
-  position: absolute;
-  inset: 0;
-  content: '';
-  background: rgb(255 255 255 / 58%);
-}
-
-.card-meta,
-.type-chip,
-.card-footer {
-  display: flex;
-  align-items: center;
-}
-
-.card-meta {
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.type-chip {
-  gap: 5px;
-  padding: 2px 8px;
-  border: 1px solid #e3e8e2;
-  border-radius: 999px;
-  background: #f2f5f2;
-  color: #55605a;
-  font-size: 10px;
-  line-height: 16px;
-  font-weight: 700;
-}
-
-/* 类型胶囊配色（对齐滴答看板的类型标签体系）：需求蓝、缺陷红、验收黄、功能绿。 */
-.board-card[data-type='requirement'] .type-chip {
-  border-color: #d4e2f0;
-  background: #e9f1f9;
-  color: #3e6a96;
-}
-
-.board-card[data-type='bug'] .type-chip {
-  border-color: #f0d5d0;
-  background: #f9eae7;
-  color: #a14438;
-}
-
-.board-card[data-type='acceptance'] .type-chip {
-  border-color: #ecdfc0;
-  background: #f8f1de;
-  color: #8a6a2f;
-}
-
-.board-card[data-type='feature'] .type-chip {
-  border-color: #cfe6d6;
-  background: #e6f3ea;
-  color: #2f7a4d;
-}
-
-.board-card[data-type='memo'] .type-chip {
-  border-color: #e2d9f0;
-  background: #f1ecf9;
-  color: #6b4fa1;
-}
-
-/* 类型与优先级反映到卡片底色：高优先级覆盖类型着色（项目卡保持深色）。 */
-.board-card[data-type='requirement'] {
-  background: #fbfcfe;
-}
-
-.board-card[data-type='bug'] {
-  background: #fdf9f8;
-}
-
-.board-card[data-type='acceptance'] {
-  background: #fdfcf6;
-}
-
-.board-card[data-priority='high'] {
-  border-color: #ead9bd;
-  background: #fdf8ee;
-}
-
-.board-card[data-priority='high'][data-type='bug'] {
-  background: #fdf4f0;
-}
-
-.board-card h3 {
-  margin: 8px 0 0;
-  overflow-wrap: anywhere;
-  color: inherit;
-  font-size: 13px;
-  line-height: 19px;
-  font-weight: 730;
-}
-
-.card-summary {
-  display: -webkit-box;
-  margin: 5px 0 0;
-  overflow: hidden;
-  color: #737b75;
-  font-size: 11px;
-  line-height: 17px;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.card-footer {
-  gap: 5px;
-  min-width: 0;
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid #e7e9e5;
-  color: #58625b;
-  font-size: 10px;
-  line-height: 15px;
-}
-
-.card-footer span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.card-footer-muted {
-  color: #9ba19c;
-}
-
-.column-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 64px;
-  border: 1px dashed #d2d7d1;
-  border-radius: 6px;
-  color: #9ba19c;
-  font: 10px/16px 'IBM Plex Mono', monospace;
-  text-transform: uppercase;
-}
-
-.column-empty span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #c3c8c2;
 }
 
 .error-banner {
@@ -373,8 +241,6 @@
   border-bottom: 1px solid #f0f2ef;
 }
 
-.project-wizard .dialog-header { padding: 18px 22px 14px; }
-
 .dialog-header h2 {
   margin: 2px 0 0;
   font-size: 18px;
@@ -449,4 +315,407 @@
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgb(31 139 91 / 11%);
 }
+
+/* ===== 接入向导（CreateProjectDialog）=====
+   视觉照抄原型「接入项目.html」的 .intake-panel / .m-header / .m-body / .m-footer 三段式，
+   数值一律原样搬，只有颜色按仓库 token 映射（原型旧绿 --c-primary → var(--accent)）。
+   覆写全部挂在本弹窗作用域下：.dialog-header / .icon-button / .button 是 13 个弹窗共用的
+   原语，不能为这一个弹窗改成新外观。
+
+   与原型的有意差异（结构，不是样式）：
+   - 项目目录仍是「输入框 + 浏览按钮」，不内联原型的 .finder-widget；
+   - 文档位置保留说明文字，不实现原型里已被否决的全局文档库单选组；
+   - 底部两个按钮的文案与 disabled 行为沿用现有实现。 */
+.dialog-content.project-wizard,
+.dialog-content.directory-picker {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 100%);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 95%);
+  backdrop-filter: blur(40px);
+  box-shadow: 0 32px 64px -16px rgb(0 0 0 / 10%), inset 0 1px 1px #fff;
+  /* 原型页面的 body 没有声明行高（UA 值 normal），本应用被 VitePress 的 base.css 钉成
+     24px——不还原这一层，下面照抄的 padding / font-size 会长出 4–8px 的额外高度
+     （输入框 50px 而非 42px、按钮 46px 而非 38px）。 */
+  line-height: normal;
+}
+.dialog-content.project-wizard {
+  width: min(680px, calc(100vw - 24px));
+  max-height: min(92vh, calc(100dvh - 28px));
+}
+
+/* 头部：原型 .m-header / .m-subtitle / .m-title / .close-btn。 */
+.dialog-content.project-wizard .dialog-header {
+  align-items: flex-start;
+  gap: 16px;
+  padding: 20px 28px;
+  border-bottom: 1px solid var(--line);
+  background: rgb(255 255 255 / 60%);
+}
+.dialog-content.project-wizard .eyebrow,
+.dialog-content.directory-picker .eyebrow {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--ink-ter);
+  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .5px;
+  line-height: normal;
+  text-transform: uppercase;
+}
+.dialog-content.project-wizard .dialog-header h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+}
+.dialog-content.project-wizard .dialog-header .icon-button,
+.dialog-content.directory-picker .dialog-header .icon-button {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink-muted);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 2%);
+}
+/* 原型的关闭图标是 16px，BaseDialog 默认给 18px；只在本弹窗收窄。 */
+.dialog-content.project-wizard .dialog-header .icon-button svg,
+.dialog-content.directory-picker .dialog-header .icon-button svg { width: 16px; height: 16px; }
+
+/* 内容区：原型 .m-body（28px 32px / gap 32px / 6px 滚动条）。 */
+.wizard-single {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 32px;
+  min-height: 0;
+  padding: 28px 32px;
+  overflow-y: auto;
+}
+.wizard-single::-webkit-scrollbar { width: 6px; }
+.wizard-single::-webkit-scrollbar-thumb { border: 0; border-radius: 3px; background: rgb(0 0 0 / 8%); }
+.wizard-single::-webkit-scrollbar-thumb:hover { background: rgb(0 0 0 / 15%); }
+
+/* 表单项：原型 .form-group + .form-label。 */
+.wizard-section { display: flex; flex-direction: column; gap: 10px; }
+.dialog-content.project-wizard .section-kicker {
+  display: block;
+  margin: 0;
+  color: var(--ink);
+  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: normal;
+  text-transform: none;
+}
+
+/* 标准输入框：原型 .std-input（含 focus 的绿色焦点环）。 */
+.dialog-content.project-wizard .wizard-section input:not([type='checkbox']),
+.dialog-content.project-wizard .form-grid .app-select-trigger {
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: 0;
+  background: rgb(255 255 255 / 60%);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 1%);
+  color: var(--ink);
+  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-size: 13px;
+  transition: .2s;
+}
+.dialog-content.project-wizard .wizard-section input:not([type='checkbox']):focus,
+.dialog-content.project-wizard .form-grid .app-select-trigger:focus-visible,
+.dialog-content.project-wizard .form-grid .app-select.open .app-select-trigger {
+  border-color: rgba(var(--rgb-fea), .3);
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(var(--rgb-fea), .1);
+}
+
+/* 项目目录字段：原型是「输入框 + 浏览按钮」一行（flex，gap 8px）。 */
+.directory-field { display: flex; align-items: center; gap: 8px; }
+.directory-field input { flex: 1; }
+
+/* 文档位置说明：原型 .st-info-box（原型此处是单选组，单选组已被否决，只留说明卡）。 */
+.dialog-content.project-wizard .rule-hint {
+  margin: 4px 0 0;
+  padding: 16px;
+  border: 1px solid rgb(0 0 0 / 4%);
+  border-radius: 8px;
+  background: rgb(0 0 0 / 2%);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 原型 .divider 与 .section-header。 */
+.wizard-divider { margin: 4px 0; border-top: 1px dashed var(--line); }
+.dialog-content.project-wizard .wizard-group-header {
+  margin: 0 0 8px;
+  color: var(--ink-ter);
+  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .5px;
+  line-height: normal;
+  text-transform: uppercase;
+}
+
+/* 双栏：原型 inline style 的 1fr 1fr / gap 16px。 */
+.dialog-content.project-wizard .form-grid { grid-template-columns: 1fr 1fr; gap: 16px; }
+.dialog-content.project-wizard .form-grid > label { gap: 10px; color: var(--ink-muted); font-size: 13px; font-weight: 600; }
+
+/* 圆角面板：原型 .m-panel。 */
+.wizard-panel { padding: 20px 24px; border: 1px solid rgb(0 0 0 / 4%); border-radius: 12px; background: rgb(0 0 0 / 2%); }
+.wizard-panel-title { margin: 0 0 16px; color: var(--ink); font-size: 14px; font-weight: 600; }
+.wizard-check-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+
+/* 定制复选框：原型 .custom-cb-wrapper / .cb-box / .cb-text。
+   选择器带 .custom-cb-wrapper 前缀，避免 .cb-box 落到任务详情面板的 Checklist 上。 */
+.custom-cb-wrapper { position: relative; display: inline-flex; align-items: flex-start; gap: 12px; padding: 4px 0; cursor: pointer; }
+.custom-cb-wrapper input { position: absolute; width: 0; height: 0; opacity: 0; }
+.custom-cb-wrapper .cb-box {
+  display: flex;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+  border: 1px solid rgb(0 0 0 / 25%);
+  border-radius: 4.5px;
+  background: #fff;
+  transition: all .2s;
+}
+.custom-cb-wrapper input:checked ~ .cb-box { border-color: var(--accent); background: var(--accent); box-shadow: 0 2px 6px rgba(var(--rgb-fea), .2); }
+.custom-cb-wrapper input:checked ~ .cb-box::after {
+  width: 3.5px;
+  height: 8px;
+  margin-bottom: 2px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  content: '';
+  transform: rotate(45deg);
+}
+/* 原型的 input 是 0×0 全透明，键盘聚焦时没有任何可见反馈；这里给方框补一圈描边。 */
+.custom-cb-wrapper input:focus-visible ~ .cb-box { outline: 2px solid var(--accent); outline-offset: 2px; }
+.custom-cb-wrapper .cb-text { flex: 1; color: var(--ink); font-size: 13.5px; user-select: none; transition: .2s; }
+
+/* Agent 状态卡：原型在 .m-panel 上叠了交互色的低透明底与 36px 徽标。 */
+.wizard-agent-card { display: flex; align-items: center; gap: 16px; padding: 16px 20px; border-color: rgba(var(--rgb-fea), .1); background: rgba(var(--rgb-fea), .03); }
+.wizard-agent-badge { display: grid; width: 36px; height: 36px; flex-shrink: 0; place-items: center; border-radius: 10px; background: #fff; box-shadow: 0 2px 4px rgb(0 0 0 / 5%); color: var(--accent); }
+.wizard-agent-identity { flex: 1; min-width: 0; overflow: hidden; }
+.wizard-agent-identity strong { color: var(--ink); font-size: 13px; font-weight: 600; }
+.wizard-agent-cwd { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--ink-ter); font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; font-weight: 400; }
+.wizard-agent-cwd-label { color: var(--ink-muted); }
+.wizard-agent-cwd-value { overflow: hidden; color: var(--accent); text-decoration: underline; text-overflow: ellipsis; text-underline-offset: 2px; white-space: nowrap; }
+
+/* 底部：原型 .m-footer。 */
+.wizard-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 16px 28px;
+  border-top: 1px solid var(--line);
+  background: rgb(250 250 250 / 90%);
+}
+
+/* 运行态提示（原型没有这两个元素），沿用同一族的间距与描边。 */
+.wizard-error { padding: 10px 28px; border-bottom: 1px solid var(--line); }
+.wizard-stage { margin: 0; padding: 10px 28px; border-bottom: 1px solid var(--line); background: rgba(var(--rgb-fea), .04); color: var(--accent-dark); font-size: 11.5px; font-weight: 600; }
+.wizard-retry-hint { display: block; margin-top: 4px; color: var(--ink-muted); font-size: 10px; font-weight: 500; }
+
+/* 按钮：原型 .btn / .btn-outline / .btn-primary，只在两个弹窗内生效。 */
+.dialog-content.project-wizard .button,
+.dialog-content.directory-picker .button {
+  gap: 6px;
+  min-height: 0;
+  padding: 10px 18px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.dialog-content.project-wizard .button-secondary,
+.dialog-content.directory-picker .button-secondary {
+  border: 1px solid rgb(0 0 0 / 12%);
+  background: #fff;
+  color: var(--ink-muted);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 2%);
+}
+.dialog-content.project-wizard .button-primary,
+.dialog-content.directory-picker .button-primary {
+  border: 1px solid rgb(0 0 0 / 5%);
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(var(--rgb-fea), .2);
+}
+
+@media (hover: hover) {
+  .dialog-content.project-wizard .dialog-header .icon-button:hover,
+  .dialog-content.directory-picker .dialog-header .icon-button:hover { background: #f8f9fa; box-shadow: 0 2px 6px rgb(0 0 0 / 5%); }
+  .dialog-content.project-wizard .button-secondary:hover,
+  .dialog-content.directory-picker .button-secondary:hover { border-color: rgb(0 0 0 / 20%); background: #f8f9fa; color: var(--ink); }
+  .dialog-content.project-wizard .button-primary:hover,
+  .dialog-content.directory-picker .button-primary:hover { background: var(--accent-dark); box-shadow: 0 4px 12px rgba(var(--rgb-fea), .3); transform: translateY(-1px); }
+}
+
+/* ===== 目录选择器（DirectoryPickerDialog）=====
+   独立弹窗：地址栏 + 快捷导航 + 子目录列表 + 底部回传栏。
+   视觉照抄两份原型的 finder 部分（.picker-panel / .finder-* / .folder-*）。
+   列表行是两段式——点名称=选中当前行，点箭头=进入该子目录；原型只有一种点击，
+   这里用两个并排按钮实现，视觉上保持「图标 + 名称 ——— ›」一行。 */
+.dialog-content.directory-picker {
+  width: min(640px, calc(100vw - 24px));
+  height: min(500px, calc(100dvh - 28px));
+}
+/* 选择器自己的头部比接入面板紧凑（原型 .picker-panel .m-header）。 */
+.dialog-content.directory-picker .dialog-header {
+  align-items: center;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+  background: rgb(255 255 255 / 60%);
+}
+.dialog-content.directory-picker .dialog-header h2 { margin: 0; color: var(--ink); font-size: 15px; font-weight: 600; }
+
+.directory-picker-body { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; background: rgb(255 255 255 / 30%); }
+.picker-error { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+
+/* 地址栏：原型 .finder-address-bar / .finder-btn / .finder-input / .finder-open-btn。 */
+/* 地址栏尺寸取自「独立选择器」原型（文件选择器版本.html）：
+   padding 6px 12px / gap 8px / 28px 按钮 —— 不是内联挂件的 6px/4px/32px。 */
+.directory-address { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: rgb(0 0 0 / 1.5%); }
+.directory-address .icon-button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  transition: .2s;
+}
+.directory-address .icon-button:hover:not(:disabled) { border-color: var(--line); background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 2%); }
+.directory-address .icon-button:disabled { opacity: .4; cursor: not-allowed; }
+.directory-address input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 13px;
+  transition: .2s;
+}
+/* 特例（见 base.css「聚焦规范」）：地址栏是带边框的包装器，输入框自身透明，
+   焦点反馈由它自己的浅色描边承担，不叠全局绿环 / 绿 outline。 */
+.directory-address input:focus,
+.directory-address input:focus-visible {
+  border-color: rgb(0 0 0 / 8%);
+  outline: none;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 2%);
+}
+
+/* 快捷导航：原型 .quick-nav / .nav-pill（.active = 当前所在目录）。
+   hover 写在 .active 之前，与原型的源码顺序一致：悬停中的当前目录仍是高亮态。 */
+.directory-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px 0; }
+.directory-shortcuts button {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: rgb(0 0 0 / 3%);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: .2s;
+}
+.directory-shortcuts button:hover { border-color: rgb(0 0 0 / 6%); background: #fff; box-shadow: 0 2px 4px rgb(0 0 0 / 2%); }
+.directory-shortcuts button.active { border-color: rgb(0 0 0 / 8%); background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 2%); }
+
+/* 文件列表：原型 .folder-list —— 独立选择器那份是 flex:1 撑满面板
+   （内联挂件才用 max-height:200px；照搬会把 500px 面板底部留出空档）。
+   滚动条 6px / 圆角 3px 同独立选择器原型。 */
+.directory-list { flex: 1 1 auto; min-height: 0; margin: 4px 0 0; padding: 8px 16px; overflow-y: auto; list-style: none; }
+.directory-list::-webkit-scrollbar { width: 6px; }
+.directory-list::-webkit-scrollbar-thumb { border: 0; border-radius: 3px; background: rgb(0 0 0 / 6%); }
+
+/* 文件夹行：原型 .folder-item（独立选择器：padding 8px 12px / 圆角 8px）。 */
+.directory-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: .2s;
+}
+.directory-list li:hover { border-color: rgb(0 0 0 / 3%); background: rgb(0 0 0 / 2%); }
+.directory-list li.selected { border-color: rgba(var(--rgb-fea), .15); background: rgba(var(--rgb-fea), .05); box-shadow: 0 1px 2px rgba(var(--rgb-fea), .02); }
+.directory-list li.directory-empty { display: block; padding: 16px; border: 0; color: var(--ink-ter); font-size: 11px; text-align: center; cursor: default; }
+
+.directory-select {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+/* 实心文件夹图标（原型的 svg path），不用 Lucide 的描边 Folder。 */
+.f-icon { display: flex; align-items: center; justify-content: center; color: var(--ink-ter); transition: .2s; }
+.f-icon svg { width: 18px; height: 18px; fill: currentColor; stroke: none; opacity: .5; }
+.directory-list li.selected .f-icon { color: var(--accent); opacity: 1; }
+.f-name { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+
+.directory-list .directory-open {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.f-arrow { font-size: 14px; line-height: 1; color: rgb(0 0 0 / 20%); }
+.directory-list li:hover .f-arrow { color: rgb(0 0 0 / 40%); }
+
+/* 底部路径栏：原型 .finder-footer / .path-preview。 */
+.directory-picker-footer {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: rgb(250 250 250 / 90%);
+}
+.directory-picker-footer code { flex: 1; overflow: hidden; color: var(--ink-ter); font-family: 'IBM Plex Mono', monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.directory-picker-footer code.path-selected { color: var(--accent); }
 

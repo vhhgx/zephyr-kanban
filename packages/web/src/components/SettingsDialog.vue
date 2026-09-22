@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Copy, KeyRound, LogOut, Settings, Trash2 } from '@lucide/vue'
+import { ChevronDown, Copy, KeyRound, LogOut, Settings, Trash2, X } from '@lucide/vue'
 import type { GitSplitGranularity } from '@zephyr-kanban/core'
 import { api, type AccessTokenInfo, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
 import { adapterName, adapterSelectOptions } from '../agent-options.ts'
-import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
 const emit = defineEmits<{ close: [] }>()
@@ -26,6 +25,7 @@ const copiedToken = ref(false)
 const busy = ref(false)
 const saved = ref(false)
 const error = ref<string | null>(null)
+const tokensGroup = ref<HTMLElement | null>(null)
 
 // 选中的默认 CLI（空值 = 跟随启动参数/运行时默认）
 const effectiveDefaultAdapter = computed(() => defaultAdapter.value || runtime.value?.defaultAdapter || 'codex')
@@ -38,15 +38,10 @@ const permissionModeOptions = computed(() => {
   ]
 })
 
-// 切换默认 CLI 时，权限模式回显该 CLI 已保存的档位
-watch(effectiveDefaultAdapter, type => {
-  defaultPermissionMode.value = defaultPermissionModes.value[type] ?? ''
-})
-
 // 界面上的开关语义是"显示引导"，存储字段是"已关闭引导"，取反桥接。
 const guideEnabled = computed<boolean>({
   get: () => !gitGuideDismissed.value,
-  set: value => { gitGuideDismissed.value = !value },
+  set: value => { gitGuideDismissed.value = !value; persist() },
 })
 const defaultAdapterOptions = computed(() => [
   { value: '', label: `跟随启动参数（--adapter，当前：${runtime.value?.defaultAdapter ?? 'codex'}）` },
@@ -68,6 +63,7 @@ onMounted(async () => {
     gitGuideDismissed.value = settings.gitGuideDismissed
     worktreeRetention.value = settings.worktreeRetention
     defaultPermissionModes.value = { ...settings.defaultPermissionModes }
+    defaultPermissionMode.value = settings.defaultPermissionModes[effectiveDefaultAdapter.value] ?? ''
     runtime.value = runtimeInfo
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取全局设置'
@@ -76,6 +72,67 @@ onMounted(async () => {
 
 // 仅在本机回环以外（真的存在登录会话）时提供登出
 const canLogout = computed(() => authStatus.value !== null && authStatus.value.configured && !authStatus.value.loopback)
+
+/**
+ * 设置逐字段即时落库：抽屉里没有"保存"步骤，任何一次改动都直接写回。
+ * 同一时刻只允许一个请求在飞，飞行期间的改动合并为落地后的一次补发。
+ */
+function persist(): void {
+  void runPersist()
+}
+
+let saving = false
+let pending = false
+
+async function runPersist(): Promise<void> {
+  if (saving) { pending = true; return }
+  saving = true
+  busy.value = true
+  error.value = null
+  saved.value = false
+  try {
+    // 当前档位写回所选 CLI；选「跟随默认」时清除该 CLI 的覆盖。
+    const modes = { ...defaultPermissionModes.value }
+    if (defaultPermissionMode.value === '') delete modes[effectiveDefaultAdapter.value]
+    else modes[effectiveDefaultAdapter.value] = defaultPermissionMode.value
+    await api.updateSettings({
+      defaultAdapter: defaultAdapter.value === '' ? null : defaultAdapter.value,
+      gitSplitGranularity: gitSplitGranularity.value,
+      gitGuideDismissed: gitGuideDismissed.value,
+      worktreeRetention: worktreeRetention.value,
+      defaultPermissionModes: modes,
+    })
+    saved.value = true
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '保存失败'
+  } finally {
+    saving = false
+    busy.value = false
+    if (pending) { pending = false; void runPersist() }
+  }
+}
+
+/** 切换默认 CLI：先把权限模式回显成该 CLI 已保存的档位，再落库（顺序不能反）。 */
+function onAdapterChange(): void {
+  defaultPermissionMode.value = defaultPermissionModes.value[effectiveDefaultAdapter.value] ?? ''
+  persist()
+}
+
+function setSplitGranularity(value: GitSplitGranularity): void {
+  if (gitSplitGranularity.value === value) return
+  gitSplitGranularity.value = value
+  persist()
+}
+
+function setWorktreeRetention(value: 'keep' | 'merge-and-delete'): void {
+  if (worktreeRetention.value === value) return
+  worktreeRetention.value = value
+  persist()
+}
+
+function scrollToTokens(): void {
+  tokensGroup.value?.scrollIntoView({ block: 'start' })
+}
 
 async function createToken(): Promise<void> {
   if (tokenBusy.value || tokenLabel.value.trim() === '' || tokenScopes.value.length === 0) return
@@ -120,74 +177,58 @@ async function logout(): Promise<void> {
   await api.logout().catch(() => {})
   window.location.reload()
 }
-
-async function save(): Promise<void> {
-  if (busy.value) return
-  busy.value = true
-  error.value = null
-  saved.value = false
-  try {
-    // 当前档位写回所选 CLI；选「跟随默认」时清除该 CLI 的覆盖。
-    const modes = { ...defaultPermissionModes.value }
-    if (defaultPermissionMode.value === '') delete modes[effectiveDefaultAdapter.value]
-    else modes[effectiveDefaultAdapter.value] = defaultPermissionMode.value
-    await api.updateSettings({
-      defaultAdapter: defaultAdapter.value === '' ? null : defaultAdapter.value,
-      gitSplitGranularity: gitSplitGranularity.value,
-      gitGuideDismissed: gitGuideDismissed.value,
-      worktreeRetention: worktreeRetention.value,
-      defaultPermissionModes: modes,
-    })
-    saved.value = true
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '保存失败'
-  } finally {
-    busy.value = false
-  }
-}
 </script>
 
 <template>
-  <BaseDialog
-    :open="true"
-    eyebrow="GLOBAL SETTINGS"
-    title="全局设置"
-    content-class="settings-dialog"
-    close-aria-label="关闭设置"
-    @close="emit('close')"
-  >
+  <Dialog.Root open :close-on-interact-outside="false" @open-change="event => { if (!event.open) emit('close') }">
+    <Teleport to="body">
+      <Dialog.Positioner class="settings-drawer-overlay" @click.self="emit('close')">
+        <Dialog.Content class="settings-drawer settings-dialog">
+          <header class="settings-drawer-header">
+            <div>
+              <span class="settings-drawer-eyebrow">GLOBAL SETTINGS</span>
+              <Dialog.Title class="settings-drawer-title">全局设置</Dialog.Title>
+            </div>
+            <Dialog.CloseTrigger class="settings-drawer-close" aria-label="关闭设置" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
+          </header>
+
           <section class="settings-section">
             <label class="settings-field">
               <span>默认 CLI Agent</span>
-              <AppSelect v-model="defaultAdapter" :options="defaultAdapterOptions" aria-label="默认 CLI Agent" />
+              <AppSelect v-model="defaultAdapter" :options="defaultAdapterOptions" aria-label="默认 CLI Agent" @change="onAdapterChange" />
               <small class="settings-field-hint">未显式指定 CLI 的新执行使用该默认值，保存后立即生效、无需重启；已有会话的卡片仍沿用会话所属 CLI。优先级：卡片会话 &gt; 执行时手动指定 &gt; 此设置 &gt; 启动参数。</small>
             </label>
             <label class="settings-field">
               <span>默认权限模式</span>
-              <AppSelect v-model="defaultPermissionMode" :options="permissionModeOptions" aria-label="默认权限模式" />
+              <AppSelect v-model="defaultPermissionMode" :options="permissionModeOptions" aria-label="默认权限模式" @change="persist" />
               <small class="settings-field-hint">跟随上方选择的 CLI 联动：为每个 CLI 单独记住默认档位；未显式指定权限的新执行使用该档位，保存后立即生效。</small>
             </label>
             <div class="settings-field">
               <span>工作树拆分维度</span>
               <div class="segmented segmented-three" role="radiogroup" aria-label="工作树拆分维度">
-                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'task'" :class="{ active: gitSplitGranularity === 'task' }" @click="gitSplitGranularity = 'task'">按任务卡</button>
-                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'feature'" :class="{ active: gitSplitGranularity === 'feature' }" @click="gitSplitGranularity = 'feature'">按功能卡</button>
-                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'document'" :class="{ active: gitSplitGranularity === 'document' }" @click="gitSplitGranularity = 'document'">按文档</button>
+                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'task'" :class="{ active: gitSplitGranularity === 'task' }" @click="setSplitGranularity('task')">按任务卡</button>
+                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'feature'" :class="{ active: gitSplitGranularity === 'feature' }" @click="setSplitGranularity('feature')">按功能卡</button>
+                <button type="button" role="radio" :aria-checked="gitSplitGranularity === 'document'" :class="{ active: gitSplitGranularity === 'document' }" @click="setSplitGranularity('document')">按文档</button>
               </div>
               <small class="settings-field-hint">{{ gitSplitGranularity === 'task' ? '每个任务卡独立创建分支与工作树，互不影响。' : gitSplitGranularity === 'feature' ? '同一功能卡下的所有任务共享一个工作树，适合相互依赖的关联任务。' : '一份需求文档拆出的所有功能与任务共享一个工作树，整体验收后一次合并。' }} 授权浮窗可单次覆盖。</small>
             </div>
             <div class="settings-field">
               <span>工作树留存策略</span>
               <div class="segmented" role="radiogroup" aria-label="工作树留存策略">
-                <button type="button" role="radio" :aria-checked="worktreeRetention === 'keep'" :class="{ active: worktreeRetention === 'keep' }" @click="worktreeRetention = 'keep'">保留</button>
-                <button type="button" role="radio" :aria-checked="worktreeRetention === 'merge-and-delete'" :class="{ active: worktreeRetention === 'merge-and-delete' }" @click="worktreeRetention = 'merge-and-delete'">验收后自动合并并删除</button>
+                <button type="button" role="radio" :aria-checked="worktreeRetention === 'keep'" :class="{ active: worktreeRetention === 'keep' }" @click="setWorktreeRetention('keep')">保留</button>
+                <button type="button" role="radio" :aria-checked="worktreeRetention === 'merge-and-delete'" :class="{ active: worktreeRetention === 'merge-and-delete' }" @click="setWorktreeRetention('merge-and-delete')">验收后自动合并并删除</button>
               </div>
               <small class="settings-field-hint">{{ worktreeRetention === 'keep' ? '验收通过后分支与工作树保留，由你自行决定何时合并清理。' : '验收通过后先干跑检查：合并无冲突才合入开发主分支并删除工作树；有冲突会保留现场并在卡片留言。' }}</small>
             </div>
             <label class="settings-field settings-toggle">
-              <span>首次开发显示工作树引导</span>
-              <input v-model="guideEnabled" type="checkbox" />
-              <small class="settings-field-hint">勾选后，下次把卡片拖入开发列时会重新弹出工作树说明与维度选择。</small>
+              <span class="settings-toggle-copy">
+                <span>首次开发显示工作树引导</span>
+                <small class="settings-field-hint">勾选后，下次把卡片拖入开发列时会重新弹出工作树说明与维度选择。</small>
+              </span>
+              <span class="toggle-switch">
+                <input v-model="guideEnabled" type="checkbox" />
+                <span class="toggle-slider" aria-hidden="true" />
+              </span>
             </label>
             <div class="settings-rule">
               <p><strong>文档路径配置规则</strong></p>
@@ -201,7 +242,7 @@ async function save(): Promise<void> {
               <button class="button button-secondary settings-logout" type="button" @click="logout"><LogOut :size="15" /> 退出登录</button>
               <small class="settings-field-hint">退出后当前浏览器需要重新输入口令才能访问看板。</small>
             </div>
-            <div class="settings-field">
+            <div ref="tokensGroup" class="settings-field">
               <span>访问令牌</span>
               <small class="settings-field-hint">移动端 / 局域网访问用的 API 令牌；吊销后立即失效。创建后令牌只完整显示一次。</small>
               <div v-if="issuedToken" class="token-issued">
@@ -228,13 +269,18 @@ async function save(): Promise<void> {
               </div>
             </div>
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-            <p v-if="saved" class="settings-saved">已保存</p>
+            <p v-if="busy || saved" class="settings-saved">{{ busy ? '正在保存' : '已保存' }}</p>
           </section>
-    <template #actions>
-      <footer class="dialog-actions">
-        <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
-        <button class="button button-primary" type="button" :disabled="busy" @click="save"><Settings :size="15" /> {{ busy ? '正在保存' : '保存设置' }}</button>
-      </footer>
-    </template>
-  </BaseDialog>
+
+          <footer class="settings-drawer-footer">
+            <button class="settings-token-jump" type="button" @click="scrollToTokens">访问令牌 <ChevronDown :size="12" /></button>
+            <div class="settings-drawer-actions">
+              <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
+              <button class="button button-primary" type="button" @click="emit('close')"><Settings :size="15" /> 完成</button>
+            </div>
+          </footer>
+        </Dialog.Content>
+      </Dialog.Positioner>
+    </Teleport>
+  </Dialog.Root>
 </template>

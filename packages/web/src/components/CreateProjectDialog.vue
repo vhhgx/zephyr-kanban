@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { ArrowLeft, Bot, ChevronRight, Folder, FolderOpen, FolderPlus, ScanSearch } from '@lucide/vue'
-import { api, type DirectoryListing, type RuntimeInfo } from '../api/client.ts'
+import { Bot, FolderOpen, FolderPlus, ScanSearch } from '@lucide/vue'
+import { api, type RuntimeInfo } from '../api/client.ts'
 import type { ProjectReviewScope } from '@zephyr-kanban/core'
 import { useAgentSelection } from '../agent-selection.ts'
 import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
+import DirectoryPickerDialog from './DirectoryPickerDialog.vue'
 
 export interface ProjectWizardInput {
   readonly name: string
@@ -25,11 +26,10 @@ const props = defineProps<{
   hideTrigger?: boolean
 }>()
 const open = defineModel<boolean>('open', { default: false })
-const listing = ref<DirectoryListing | null>(null)
-const selectedPath = ref('')
 const pathInput = ref('')
+const pickerOpen = ref(false)
 const name = ref('')
-// 名称默认跟随所选目录的最后一段；用户手动改过就不再覆盖。
+// 名称默认跟随目录路径的最后一段；用户手动改过就不再覆盖。
 const nameTouched = ref(false)
 const runtime = ref<RuntimeInfo | null>(null)
 const reviewScope = ref<ProjectReviewScope[]>(['architecture', 'bugs', 'dependencies', 'tests'])
@@ -39,18 +39,23 @@ const stage = ref<ProjectWizardStage | null>(null)
 
 const { adapterType, permissionMode, adapter, adapterOptions, permissionOptions } = useAgentSelection(runtime, 'review')
 
-const effectivePath = computed(() => selectedPath.value || pathInput.value.trim())
+/**
+ * 路径只有一个来源：输入框。选择器确认时把结果写进来，手输也写进同一处——
+ * 若另存一份「已选路径」并让它优先，手输就会被静默忽略。
+ */
+const effectivePath = computed(() => pathInput.value.trim())
 const canSubmit = computed(() => effectivePath.value !== '' && name.value.trim() !== '')
 
 function basename(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? 'project'
 }
 
-function applyPathDefaults(path: string): void {
-  if (!nameTouched.value) name.value = basename(path)
+/** 路径变化后同步项目名；用户手动改过名称就不再覆盖。 */
+function syncNameFromPath(path: string): void {
+  const trimmed = path.trim()
+  if (nameTouched.value || trimmed === '') return
+  name.value = basename(trimmed)
 }
-
-watch(selectedPath, path => { if (path !== '') applyPathDefaults(path) })
 
 async function initialize(): Promise<void> {
   if (!open.value) return
@@ -59,7 +64,6 @@ async function initialize(): Promise<void> {
   stage.value = null
   try {
     const [directories, runtimeInfo] = await Promise.all([api.directories(), api.runtime()])
-    listing.value = directories
     pathInput.value = directories.path
     runtime.value = runtimeInfo
     adapterType.value = runtimeInfo.adapters.find(item => item.available && item.type === runtimeInfo.defaultAdapter)?.type
@@ -73,27 +77,14 @@ async function initialize(): Promise<void> {
 
 watch(open, value => { if (value) void initialize() })
 
-async function browse(path: string): Promise<void> {
-  busy.value = true
-  error.value = null
-  stage.value = null
-  try {
-    listing.value = await api.directories(path)
-    pathInput.value = listing.value.path
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '目录不可访问'
-  } finally { busy.value = false }
-}
-
-function choose(path: string): void {
-  selectedPath.value = path
+function pickPath(path: string): void {
   pathInput.value = path
+  syncNameFromPath(path)
 }
 
 function reset(): void {
-  listing.value = null
-  selectedPath.value = ''
   pathInput.value = ''
+  pickerOpen.value = false
   name.value = ''
   nameTouched.value = false
   reviewScope.value = ['architecture', 'bugs', 'dependencies', 'tests']
@@ -148,24 +139,21 @@ const stageLabel: Record<ProjectWizardStage, string> = {
     <p v-if="stage" class="wizard-stage" aria-live="polite">{{ stageLabel[stage] }}</p>
     <p v-if="error" class="inline-error wizard-error">{{ error }}<span class="wizard-retry-hint">项目已登记的步骤会被复用，可以直接重试。</span></p>
 
+    <!-- 模块顺序与间距照抄原型：字段组(= .form-group) → 虚线分隔 → CLI AGENT 区块 → 两个 .m-panel。 -->
     <div class="wizard-single">
       <section class="wizard-section">
         <p class="section-kicker">项目目录</p>
-        <div class="directory-address">
-          <button class="icon-button" type="button" title="上级目录" aria-label="上级目录" :disabled="!listing?.parent" @click="listing?.parent && browse(listing.parent)"><ArrowLeft :size="16" /></button>
-          <input v-model="pathInput" autocomplete="off" @keydown.enter.prevent="browse(pathInput)" />
-          <button class="button button-secondary" type="button" @click="browse(pathInput)"><FolderOpen :size="15" /> 打开</button>
+        <div class="directory-field">
+          <input
+            v-model="pathInput"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="项目目录"
+            placeholder="选择或输入项目根目录的绝对路径"
+            @change="syncNameFromPath(pathInput)"
+          />
+          <button class="button button-secondary" type="button" @click="pickerOpen = true"><FolderOpen :size="16" /> 浏览</button>
         </div>
-        <div class="directory-shortcuts">
-          <button v-for="shortcut in listing?.shortcuts ?? []" :key="shortcut.path" type="button" @click="browse(shortcut.path)">{{ shortcut.name }}</button>
-        </div>
-        <ol class="directory-list">
-          <li v-for="directory in listing?.directories ?? []" :key="directory.path" :class="{ selected: selectedPath === directory.path }">
-            <button type="button" class="directory-select" @click="choose(directory.path)"><Folder :size="16" /><span>{{ directory.name }}</span></button>
-            <button type="button" class="directory-open" :aria-label="`打开 ${directory.name}`" @click="browse(directory.path)"><ChevronRight :size="16" /></button>
-          </li>
-        </ol>
-        <code class="wizard-selected-path">{{ effectivePath || '请选择或输入项目根目录' }}</code>
       </section>
 
       <section class="wizard-section">
@@ -178,27 +166,48 @@ const stageLabel: Record<ProjectWizardStage, string> = {
         <p class="rule-hint">项目文档默认放在项目仓库根的 <code>docs/</code> 目录，创建后可在「文档审阅」面板追加或移除位置。</p>
       </section>
 
-      <section class="wizard-section review-setup">
-        <p class="section-kicker">CLI Agent 与审查范围</p>
-        <div class="form-grid">
-          <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" aria-label="CLI Agent" /></label>
-          <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" aria-label="权限模式" /></label>
+      <div class="wizard-divider"></div>
+
+      <p class="wizard-group-header">CLI AGENT 与审查范围</p>
+
+      <div class="form-grid">
+        <label>CLI Agent<AppSelect v-model="adapterType" :options="adapterOptions" aria-label="CLI Agent" /></label>
+        <label>权限模式<AppSelect v-model="permissionMode" :options="permissionOptions" aria-label="权限模式" /></label>
+      </div>
+
+      <div class="wizard-panel">
+        <p class="wizard-panel-title">审查范围</p>
+        <div class="wizard-check-grid">
+          <label class="custom-cb-wrapper"><input v-model="reviewScope" type="checkbox" value="architecture" /><span class="cb-box"></span><span class="cb-text">项目用途与架构</span></label>
+          <label class="custom-cb-wrapper"><input v-model="reviewScope" type="checkbox" value="bugs" /><span class="cb-box"></span><span class="cb-text">缺陷与风险</span></label>
+          <label class="custom-cb-wrapper"><input v-model="reviewScope" type="checkbox" value="dependencies" /><span class="cb-box"></span><span class="cb-text">依赖与安全</span></label>
+          <label class="custom-cb-wrapper"><input v-model="reviewScope" type="checkbox" value="tests" /><span class="cb-box"></span><span class="cb-text">测试与交付基线</span></label>
         </div>
-        <fieldset><legend>审查范围</legend>
-          <label><input v-model="reviewScope" type="checkbox" value="architecture" /> 项目用途与架构</label>
-          <label><input v-model="reviewScope" type="checkbox" value="bugs" /> 缺陷与风险</label>
-          <label><input v-model="reviewScope" type="checkbox" value="dependencies" /> 依赖与安全</label>
-          <label><input v-model="reviewScope" type="checkbox" value="tests" /> 测试与交付基线</label>
-        </fieldset>
-        <div class="review-summary"><Bot :size="18" /><span><strong>{{ adapterType || '未配置 Agent' }}</strong><small>cwd: {{ effectivePath || '未选择目录' }}</small></span></div>
-      </section>
+      </div>
+
+      <div class="wizard-panel wizard-agent-card">
+        <span class="wizard-agent-badge"><Bot :size="18" /></span>
+        <span class="wizard-agent-identity">
+          <strong>{{ adapterType || '未配置 Agent' }}</strong>
+          <small class="wizard-agent-cwd"><span class="wizard-agent-cwd-label">cwd:</span> <span class="wizard-agent-cwd-value">{{ effectivePath || '未选择目录' }}</span></small>
+        </span>
+      </div>
     </div>
 
     <template #actions>
       <footer class="wizard-footer three-actions">
-        <button class="button button-secondary" type="button" :disabled="busy || !canSubmit" @click="submit(false)"><FolderPlus :size="15" /> {{ busy ? '正在登记' : '仅登记' }}</button>
+        <button class="button button-secondary" type="button" :disabled="busy || !canSubmit" @click="submit(false)"><FolderPlus :size="16" /> {{ busy ? '正在登记' : '仅登记' }}</button>
         <button class="button button-primary" type="button" :disabled="busy || !canSubmit || !adapter?.available || reviewScope.length === 0" @click="submit(true)"><ScanSearch :size="16" /> {{ busy ? '正在启动' : '登记并开始审查' }}</button>
       </footer>
     </template>
   </BaseDialog>
+
+  <!-- 目录选择器与向导平级：两者各自 Teleport 到 body，选择器不是向导内容的一部分。 -->
+  <DirectoryPickerDialog
+    v-model:open="pickerOpen"
+    title="选择项目目录"
+    eyebrow="PROJECT DIRECTORY"
+    :initial-path="effectivePath === '' ? undefined : effectivePath"
+    @confirm="pickPath"
+  />
 </template>
