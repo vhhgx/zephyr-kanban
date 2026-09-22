@@ -50,12 +50,17 @@ export const CARD_TYPE_META: Record<Card['type'], { label: string; icon: typeof 
   memo: { label: '备忘', icon: StickyNote },
 }
 
-// 动态 = Agent 执行 + 人工变更 + 状态流转，按时间倒序合并；浮窗内只展示前 3 条。
+// 动态 = Agent 执行 + 人工变更 + 状态流转，按时间倒序合并。
+// 每条拆成「人物 / 做的事情 / 时间」三行，所以 actor 与 action 是两个独立字段，
+// 由这里按 kind 映射好，UI 不再做字符串拼接或拆分。
 export interface ActivityItem {
   readonly key: string
   readonly kind: 'agent' | 'change' | 'transition'
   readonly time: number
-  readonly title: string
+  /** 人物：开发者 / Agent / 系统 / 具体 CLI（codex、claude…）。 */
+  readonly actor: string
+  /** 做的事情：执行 / 更新了字段 / 移动卡片 … */
+  readonly action: string
   readonly detailText: string
   readonly status: string | null
 }
@@ -72,7 +77,7 @@ export interface BuildActivityOptions {
   readonly columnName: (key: string) => string
 }
 
-/** 浮窗内默认只展示的条目数。 */
+/** 内联（右侧栏）默认只展示的条目数，其余走「全部 N 条」浮窗。 */
 export const ACTIVITY_PREVIEW_LIMIT = 3
 
 export function buildActivityItems(sources: ActivitySources, options: BuildActivityOptions): readonly ActivityItem[] {
@@ -81,7 +86,8 @@ export function buildActivityItems(sources: ActivitySources, options: BuildActiv
       key: `execution:${execution.id}`,
       kind: 'agent' as const,
       time: execution.startedAt,
-      title: `${execution.adapterType} 执行`,
+      actor: execution.adapterType,
+      action: '执行',
       detailText: (execution.status === 'pending' || execution.status === 'running') && options.liveOutput !== ''
         ? options.liveOutput
         : execution.resultSummary || 'Agent 正在执行，等待结果。',
@@ -91,7 +97,8 @@ export function buildActivityItems(sources: ActivitySources, options: BuildActiv
       key: `change:${change.id}`,
       kind: 'change' as const,
       time: change.createdAt,
-      title: `${ACTOR_LABELS[change.actor] ?? change.actor} · ${CHANGE_ACTION_LABELS[change.action] ?? change.action}`,
+      actor: ACTOR_LABELS[change.actor] ?? change.actor,
+      action: CHANGE_ACTION_LABELS[change.action] ?? change.action,
       detailText: '',
       status: null,
     })),
@@ -99,7 +106,8 @@ export function buildActivityItems(sources: ActivitySources, options: BuildActiv
       key: `transition:${transition.id}`,
       kind: 'transition' as const,
       time: transition.createdAt,
-      title: `${TRIGGER_LABELS[transition.triggeredBy] ?? transition.triggeredBy}移动卡片`,
+      actor: TRIGGER_LABELS[transition.triggeredBy] ?? transition.triggeredBy,
+      action: '移动卡片',
       detailText: `${options.columnName(transition.fromColumnKey)} → ${options.columnName(transition.toColumnKey)}`,
       status: null,
     })),

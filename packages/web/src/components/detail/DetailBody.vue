@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Check, FileSearch, ListTodo, Trash2 } from '@lucide/vue'
+import { FileSearch, ListTodo, Trash2 } from '@lucide/vue'
 import type { Card, ChecklistItem } from '@zephyr-kanban/core'
 
+// tagList 保持声明（接口名不变）：标签按原型搬到右侧属性栏渲染，
+// 这里不再重复显示一份，避免同一浮窗里出现两处标签。
 defineProps<{
   cardType: Card['type']
   isReviewCard: boolean
@@ -114,25 +116,25 @@ defineExpose({ titleEditor, bodyEditor, newChecklistInput })
                   @blur="saveEditableContent"
                 />
               </div>
-              <ol v-if="todoMode" class="ticktick-checklist">
-                <li v-for="item in checklist" :key="item.id" :class="{ completed: item.completed }">
-                  <button type="button" :aria-label="item.completed ? '恢复 Checklist' : '完成 Checklist'" @click="toggleChecklist(item)"><Check v-if="item.completed" :size="13" /><span v-else /></button>
-                  <div
-                    class="checklist-title"
-                    contenteditable="plaintext-only"
-                    role="textbox"
-                    aria-label="Todo 内容"
-                    @keydown.enter.prevent="($event.target as HTMLElement).blur()"
-                    @blur="renameChecklist(item, $event)"
-                  >{{ item.title }}</div>
-                  <button class="todo-delete" type="button" title="删除 Todo" aria-label="删除 Todo" @click="deleteChecklist(item)"><Trash2 :size="14" /></button>
-                </li>
-              </ol>
-              <form v-if="todoMode" class="checklist-create todo-create" @submit.prevent="addChecklist()">
-                <input ref="newChecklistInput" v-model="checklistDraft" maxlength="500" placeholder="添加 Todo，按回车继续" aria-label="添加 Todo" />
-              </form>
-              <div v-if="tagList.length" class="ticktick-tags">
-                <span v-for="tag in tagList" :key="tag">{{ tag }}</span>
+              <div v-if="todoMode" class="detail-block">
+                <div class="detail-kicker">检查项</div>
+                <ol class="ticktick-checklist">
+                  <li v-for="item in checklist" :key="item.id" :class="{ completed: item.completed }">
+                    <button class="checklist-box" type="button" :aria-label="item.completed ? '恢复 Checklist' : '完成 Checklist'" @click="toggleChecklist(item)"><span class="cb-box" /></button>
+                    <div
+                      class="checklist-title"
+                      contenteditable="plaintext-only"
+                      role="textbox"
+                      aria-label="Todo 内容"
+                      @keydown.enter.prevent="($event.target as HTMLElement).blur()"
+                      @blur="renameChecklist(item, $event)"
+                    >{{ item.title }}</div>
+                    <button class="todo-delete" type="button" title="删除 Todo" aria-label="删除 Todo" @click="deleteChecklist(item)"><Trash2 :size="14" /></button>
+                  </li>
+                </ol>
+                <form class="checklist-create todo-create" @submit.prevent="addChecklist()">
+                  <input ref="newChecklistInput" v-model="checklistDraft" maxlength="500" placeholder="添加 Todo，按回车继续" aria-label="添加 Todo" />
+                </form>
               </div>
               <button
                 v-if="documentReviewId !== null"

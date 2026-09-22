@@ -48,7 +48,7 @@ function convertDocument(): void {
               <textarea v-model="rejection" rows="3" placeholder="驳回时填写返工意见" />
               <div class="approval-actions">
                 <button class="button button-danger" type="button" :disabled="busy" @click="reject"><RotateCcw :size="17" /> 驳回返工</button>
-                <button class="button button-success" type="button" :disabled="busy" @click="approve"><Check :size="18" /> {{ isAcceptance ? '验收通过' : '审阅通过' }}</button>
+                <button class="button button-primary" type="button" :disabled="busy" @click="approve"><Check :size="18" /> {{ isAcceptance ? '验收通过' : '审阅通过' }}</button>
               </div>
             </section>
             <section v-if="canConvertRequirement" class="approval-section requirement-convert-section">

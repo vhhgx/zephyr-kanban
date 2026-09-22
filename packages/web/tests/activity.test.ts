@@ -79,7 +79,7 @@ describe('buildActivityItems', () => {
     expect(build({})).toEqual([])
   })
 
-  it('maps each kind to its own key, title and status', () => {
+  it('maps each kind to its own key, actor/action and status', () => {
     const items = build({
       executions: [execution({ status: 'running', adapterType: 'claude', startedAt: 300 })],
       changes: [change({ actor: 'agent', action: 'checklist.added', createdAt: 200 })],
@@ -87,9 +87,9 @@ describe('buildActivityItems', () => {
     })
     expect(items.map(item => item.key)).toEqual(['execution:exec-1', 'change:change-1', 'transition:transition-1'])
     expect(items.map(item => item.kind)).toEqual(['agent', 'change', 'transition'])
-    expect(items[0]).toMatchObject({ title: 'claude 执行', status: 'running' })
-    expect(items[1]).toMatchObject({ title: `${ACTOR_LABELS.agent} · ${CHANGE_ACTION_LABELS['checklist.added']}`, status: null })
-    expect(items[2]).toMatchObject({ title: `${TRIGGER_LABELS.automatic}移动卡片`, detailText: '待开发 → 开发中', status: null })
+    expect(items[0]).toMatchObject({ actor: 'claude', action: '执行', status: 'running' })
+    expect(items[1]).toMatchObject({ actor: ACTOR_LABELS.agent, action: CHANGE_ACTION_LABELS['checklist.added'], status: null })
+    expect(items[2]).toMatchObject({ actor: TRIGGER_LABELS.automatic, action: '移动卡片', detailText: '待开发 → 开发中', status: null })
   })
 
   it('merges the three kinds newest first', () => {
@@ -134,7 +134,8 @@ describe('buildActivityItems', () => {
       changes: [change({ actor: 'robot' as CardChange['actor'], action: 'card.exploded' })],
       transitions: [transition({ triggeredBy: 'unknown' as Transition['triggeredBy'] })],
     })
-    expect(items[0]!.title).toBe('robot · card.exploded')
+    expect(items[0]!.actor).toBe('robot')
+    expect(items[0]!.action).toBe('card.exploded')
     // 未知列名回退为列 key 本身
     expect(build({ transitions: [transition()] })[0]!.detailText).toBe('待开发 → 开发中')
   })

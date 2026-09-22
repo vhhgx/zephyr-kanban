@@ -35,21 +35,49 @@ function position(): void {
   const rect = root.value.getBoundingClientRect()
   const gap = 6
   const maxHeight = 264
-  const below = window.innerHeight - rect.bottom - gap - 12
-  const above = rect.top - gap - 12
-  const width = Math.max(rect.width, 200)
+  const host = teleportTarget.value
+  const container = host instanceof HTMLElement ? host : null
+  // 列表是 position: fixed。若祖先里有 backdrop-filter / transform / filter 之类，
+  // 该祖先就成了它的包含块，fixed 的坐标原点随之从视口变成这个祖先——玻璃拟态弹窗
+  // 正是这种情况。不换算，列表会整块偏移，再被弹窗的 overflow: hidden 裁掉，
+  // 表现出来就是「下拉点不动」。
+  const box = container !== null && fixedContainingBlock(container) !== null
+    ? container.getBoundingClientRect()
+    : null
+  const originX = box === null ? 0 : box.left
+  const originY = box === null ? 0 : box.top
+  // 可用的上下边界与水平夹取范围都跟着包含块走，否则会按视口算出一个塞不进弹窗的高度。
+  const boundLeft = box === null ? 0 : box.left
+  const boundRight = box === null ? window.innerWidth : box.right
+  const boundBottom = box === null ? window.innerHeight : box.bottom
+  const width = Math.min(Math.max(rect.width, 200), Math.max(160, boundRight - boundLeft - 24))
+  const below = boundBottom - rect.bottom - gap - 12
+  const above = rect.top - originY - gap - 12
   const style: Record<string, string> = {
-    left: `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`,
-    width: `${Math.min(width, window.innerWidth - 24)}px`,
+    left: `${Math.max(boundLeft + 12, Math.min(rect.left, boundRight - width - 12)) - originX}px`,
+    width: `${width}px`,
   }
   if (below >= 160 || below >= above) {
-    style.top = `${rect.bottom + gap}px`
+    style.top = `${rect.bottom + gap - originY}px`
     style.maxHeight = `${Math.min(maxHeight, Math.max(below, 120))}px`
   } else {
-    style.bottom = `${window.innerHeight - rect.top + gap}px`
+    style.bottom = `${originY + (box === null ? window.innerHeight : box.height) - rect.top + gap}px`
     style.maxHeight = `${Math.min(maxHeight, Math.max(above, 120))}px`
   }
   listStyle.value = style
+}
+
+/** 找出会把 position: fixed 的包含块抢到自身上的最近祖先。 */
+function fixedContainingBlock(node: HTMLElement): HTMLElement | null {
+  for (let el: HTMLElement | null = node; el !== null && el !== document.body; el = el.parentElement) {
+    const style = window.getComputedStyle(el)
+    if (style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none') return el
+    const backdrop = style.backdropFilter ?? ''
+    if (backdrop !== '' && backdrop !== 'none') return el
+    if (/transform|perspective|filter/.test(style.willChange)) return el
+    if (/paint|layout|strict|content/.test(style.contain)) return el
+  }
+  return null
 }
 
 async function openList(): Promise<void> {

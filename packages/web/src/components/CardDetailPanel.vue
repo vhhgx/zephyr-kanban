@@ -6,9 +6,11 @@ import {
   Activity,
   AlignLeft,
   Archive,
+  ArrowRightLeft,
   Calendar,
   Check,
   CheckCircle2,
+  CircleStop,
   Flag,
   GitBranch,
   Link2,
@@ -16,13 +18,14 @@ import {
   Maximize2,
   MessageSquarePlus,
   MoreHorizontal,
-  Paperclip,
   Plus,
+  RotateCcw,
   Save,
   Search,
   Sparkles,
   Tag,
   Tags,
+  TriangleAlert,
   X,
 } from '@lucide/vue'
 import type { Card, CardPriority, ChecklistItem, ColumnKey, Project } from '@zephyr-kanban/core'
@@ -34,6 +37,7 @@ import DetailApproval from './detail/DetailApproval.vue'
 import DetailBody from './detail/DetailBody.vue'
 import DetailComments from './detail/DetailComments.vue'
 import DetailHeader from './detail/DetailHeader.vue'
+import DetailSidebar from './detail/DetailSidebar.vue'
 import DetailSubtasks from './detail/DetailSubtasks.vue'
 import { api } from '../api/client.ts'
 import { uuid } from '../uuid.ts'
@@ -301,8 +305,9 @@ const panelStyle = computed(() => {
   void positionRevision.value
   const level = props.layerIndex ?? 0
   const availableWidth = Math.max(0, viewport.value.width - 24)
-  // TickTick-style task popovers stay compact and sit directly beside the card.
-  const desiredWidth = Math.min(level === 0 ? 500 : level === 1 ? 460 : 430, availableWidth)
+  // TickTick-style task popovers stay compact and sit directly beside the card。
+  // 宽度 = 主内容约 428px + 右侧属性栏 210px（人工要求：侧栏加到 210 后主栏同步收窄）。
+  const desiredWidth = Math.min(level === 0 ? 640 : level === 1 ? 580 : 520, availableWidth)
   const zIndex = detailPanelZ(level)
   const viewportHeight = Math.max(0, viewport.value.height)
   const maxPanelHeight = Math.max(1, Math.round(viewportHeight * 0.7))
@@ -528,39 +533,11 @@ async function addComment(): Promise<void> {
   })
 }
 
-// TickTick 式评论：输入条默认隐藏，点底部「跳到评论」出现并聚焦。
-const commentComposerOpen = ref(false)
+// 评论输入条常驻在讨论流末尾（原型如此）：底部「跳到评论」只负责滚到该节并聚焦。
 async function openComments(): Promise<void> {
-  commentComposerOpen.value = true
   scrollToSection('comments')
   await nextTick()
   commentsView.value?.commentInput?.focus()
-}
-
-function insertCommentImage(event: Event): void {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (file === undefined) return
-  if (!file.type.startsWith('image/')) {
-    error.value = '只能插入图片文件'
-    return
-  }
-  if (file.size > 150 * 1024) {
-    error.value = '图片不能超过 150KB；较大的图片将在本地附件能力完成后支持'
-    return
-  }
-  const reader = new FileReader()
-  reader.addEventListener('load', () => {
-    const data = typeof reader.result === 'string' ? reader.result : ''
-    if (!data) return
-    const nextComment = `${comment.value.trim()}\n\n![${file.name}](${data})`.trim()
-    if (nextComment.length > 262_144) {
-      error.value = '图片与现有评论合计超过 256KB，请缩小图片或先发送文字'
-      return
-    }
-    comment.value = nextComment
-  }, { once: true })
-  reader.readAsDataURL(file)
-  ;(event.target as HTMLInputElement).value = ''
 }
 
 async function reject(): Promise<void> {
@@ -757,17 +734,11 @@ async function toggleMoreMenu(): Promise<void> {
   }
 }
 
-async function goToSubtasks(): Promise<void> {
+async function goToSubtasks(): Promise<void>{
   closeMoreMenu()
   subtaskCreateOpen.value = true
   scrollToSection('tasks')
   await nextTick(() => subtasksView.value?.newSubtaskInput?.focus())
-}
-
-function attachToComment(): void {
-  closeMoreMenu()
-  scrollToSection('comments')
-  commentsView.value?.commentImageInput?.click()
 }
 
 // 复制卡片链接：BoardView onMounted 会读取 ?card=<id> 并打开对应浮窗。
@@ -838,7 +809,8 @@ function handleOutsidePointerDown(event: PointerEvent): void {
 }
 
 function scrollToSection(section: 'tasks' | 'comments' | 'activity'): void {
-  detailScroll.value?.querySelector<HTMLElement>(`[data-detail-section="${section}"]`)
+  // 动态区在右侧栏（自身也是滚动容器），所以从面板根节点找，不能只查主滚动区。
+  detailPanelElement()?.querySelector<HTMLElement>(`[data-detail-section="${section}"]`)
     ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
@@ -882,7 +854,25 @@ onBeforeUnmount(() => {
             @set-priority="setPriority"
             @toggle-expand="expanded = !expanded"
             @archive="archiveCard"
-          />
+          >
+            <template #actions>
+              <button ref="moreButton" class="icon-button" type="button" title="更多操作" aria-label="更多操作" @click="toggleMoreMenu"><MoreHorizontal :size="18" /></button>
+            </template>
+          </DetailHeader>
+
+          <!-- 失败/执行横幅：原型把它放在头部正下方、横跨整个面板（原先在动态区里）。 -->
+          <section v-if="failedExecution !== null || activeExecution" class="detail-banner" role="alert">
+            <div class="detail-banner-text">
+              <TriangleAlert :size="16" />
+              <span v-if="failedExecution !== null"><strong>最近一次执行失败</strong>：{{ failedExecution.resultSummary || 'Agent 进程异常退出，未产出结果。' }}</span>
+              <span v-else><strong>Agent 正在执行</strong>：结果会在执行结束后写入动态。</span>
+            </div>
+            <div class="detail-banner-actions">
+              <button v-if="failedExecution !== null" class="button button-secondary" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 原样重试</button>
+              <button v-if="failedExecution !== null" class="button button-secondary" type="button" :disabled="busy" @click="retryAdapterOpen = true"><ArrowRightLeft :size="14" /> 换 CLI 重试</button>
+              <button v-if="activeExecution" class="detail-banner-stop" type="button" :disabled="busy" @click="action(() => api.stopCard(card.id))"><CircleStop :size="15" /> 停止</button>
+            </div>
+          </section>
 
           <div v-if="expanded" class="task-meta-toolbar">
             <label title="优先级">
@@ -907,92 +897,107 @@ onBeforeUnmount(() => {
 
           <p v-if="error" class="inline-error detail-error" role="alert">{{ error }}</p>
 
-          <div v-if="detail" ref="detailScroll" class="detail-scroll task-detail-scroll">
-            <DetailBody
-              ref="bodyView"
-              v-model:checklist-draft="newChecklistTitle"
-              :card-type="card.type"
-              :is-review-card="isReviewCard"
-              :todo-mode="todoMode"
-              :rendered-body="renderedBody"
-              :checklist="detail.checklist"
-              :tag-list="tagList"
-              :document-review-id="detail.documentReview?.id ?? null"
-              @update-editable="updateEditable"
-              @save-editable="saveEditableContent"
-              @toggle-todo="toggleTodoMode"
-              @capture-selection="captureBodySelection"
-              @toggle-checklist="toggleChecklist"
-              @rename-checklist="renameChecklist"
-              @delete-checklist="item => action(() => api.deleteChecklistItem(card.id, item.id))"
-              @submit-checklist="addChecklist()"
-              @open-document="emit('openDocument', $event)"
-            />
+          <!-- 原型的两栏：左侧主内容（唯一滚动区），右侧 140px 属性栏（自带滚动）。 -->
+          <div class="detail-layout">
+            <div v-if="detail" ref="detailScroll" class="detail-scroll task-detail-scroll">
+              <DetailBody
+                ref="bodyView"
+                v-model:checklist-draft="newChecklistTitle"
+                :card-type="card.type"
+                :is-review-card="isReviewCard"
+                :todo-mode="todoMode"
+                :rendered-body="renderedBody"
+                :checklist="detail.checklist"
+                :tag-list="tagList"
+                :document-review-id="detail.documentReview?.id ?? null"
+                @update-editable="updateEditable"
+                @save-editable="saveEditableContent"
+                @toggle-todo="toggleTodoMode"
+                @capture-selection="captureBodySelection"
+                @toggle-checklist="toggleChecklist"
+                @rename-checklist="renameChecklist"
+                @delete-checklist="item => action(() => api.deleteChecklistItem(card.id, item.id))"
+                @submit-checklist="addChecklist()"
+                @open-document="emit('openDocument', $event)"
+              />
 
-            <section v-if="card.type === 'memo'" class="memo-analysis-section">
-              <h3><Sparkles :size="14" /> AI 分析</h3>
-              <p v-if="detail?.card.memoAnalysis" class="memo-analysis-text">{{ detail.card.memoAnalysis }}</p>
-              <p v-else class="muted-copy">{{ failedExecution !== null ? '上次分析失败' : '尚未分析' }}——你的原始输入已保存，可随时分析。</p>
-              <button class="button button-secondary" type="button" :disabled="busy" @click="action(() => api.digestMemo(card.id))">
-                <Sparkles :size="14" /> {{ detail?.card.memoAnalysis ? '重新分析' : '立即分析' }}
-              </button>
-            </section>
-            <DetailSubtasks
-              ref="subtasksView"
-              v-model:draft="newSubtaskTitle"
-              :subtasks="detail.subtasks"
-              :create-open="subtaskCreateOpen"
-              @open="openSubtask"
-              @menu="openSubtaskMenu"
-              @submit="addSubtask"
-              @close-create="closeSubtaskCreate"
-            />
+              <DetailSubtasks
+                ref="subtasksView"
+                v-model:draft="newSubtaskTitle"
+                :subtasks="detail.subtasks"
+                :create-open="subtaskCreateOpen"
+                @open="openSubtask"
+                @menu="openSubtaskMenu"
+                @submit="addSubtask"
+                @close-create="closeSubtaskCreate"
+              />
 
-            <DetailComments
-              ref="commentsView"
-              v-model:draft="comment"
-              :comments="detail.comments"
-              :composer-open="commentComposerOpen"
-              :busy="busy"
-              @submit="addComment"
-              @insert-image="insertCommentImage"
-            />
+              <DetailComments
+                ref="commentsView"
+                v-model:draft="comment"
+                :comments="detail.comments"
+                :busy="busy"
+                @submit="addComment"
+              />
+            </div>
+            <div v-else class="detail-loading">正在读取卡片上下文</div>
 
-            <DetailActivity
-              :items="activityItems"
-              :preview="activityPreview"
-              :failed-execution="failedExecution"
-              :sandbox-issue="sandboxIssue"
-              :can-retry="canRetry"
-              :active-execution="activeExecution"
-              :busy="busy"
-              @toggle-all="toggleActivityPopover"
-              @retry="retryExecution"
-              @retry-adapter="retryAdapterOpen = true"
-              @stop="action(() => api.stopCard(card.id))"
-              @open-detail="openActivityDetail"
-            />
+            <DetailSidebar
+              v-if="detail"
+              :card="card"
+              :due-date="dueDate"
+              :priority="priority"
+              :flag-menu-open="flagMenuOpen"
+              :tags="tagList"
+              @due-date-change="handleDueDateChange"
+              @toggle-flag-menu="toggleFlagMenu"
+              @set-priority="setPriority"
+              @add-tag="openTagPicker"
+            >
+              <section v-if="card.type === 'memo'" class="memo-analysis-section">
+                <h3><Sparkles :size="14" /> AI 分析</h3>
+                <p v-if="detail?.card.memoAnalysis" class="memo-analysis-text">{{ detail.card.memoAnalysis }}</p>
+                <p v-else class="muted-copy">{{ failedExecution !== null ? '上次分析失败' : '尚未分析' }}——你的原始输入已保存，可随时分析。</p>
+                <button class="button button-secondary" type="button" :disabled="busy" @click="action(() => api.digestMemo(card.id))">
+                  <Sparkles :size="14" /> {{ detail?.card.memoAnalysis ? '重新分析' : '立即分析' }}
+                </button>
+              </section>
 
-            <DetailApproval
-              v-model:rejection="rejection"
-              :show-project-active="card.type === 'project' && props.projects !== undefined"
-              :is-operating-project="isOperatingProject"
-              :can-review="canReview"
-              :is-acceptance="detail.card.type === 'acceptance'"
-              :can-convert-requirement="canConvertRequirement"
-              :busy="busy"
-              @set-active="emit('setActive', card.projectId)"
-              @reject="reject"
-              @approve="action(() => api.approve(card.id))"
-              @convert-document="action(() => api.convertRequirementToDocument(card.id))"
-            />
+              <DetailApproval
+                v-model:rejection="rejection"
+                :show-project-active="card.type === 'project' && props.projects !== undefined"
+                :is-operating-project="isOperatingProject"
+                :can-review="canReview"
+                :is-acceptance="detail.card.type === 'acceptance'"
+                :can-convert-requirement="canConvertRequirement"
+                :busy="busy"
+                @set-active="emit('setActive', card.projectId)"
+                @reject="reject"
+                @approve="action(() => api.approve(card.id))"
+                @convert-document="action(() => api.convertRequirementToDocument(card.id))"
+              />
+
+              <DetailActivity
+                :items="activityItems"
+                :preview="activityPreview"
+                :failed-execution="failedExecution"
+                :sandbox-issue="sandboxIssue"
+                :can-retry="canRetry"
+                :active-execution="activeExecution"
+                :busy="busy"
+                @toggle-all="toggleActivityPopover"
+                @retry="retryExecution"
+                @retry-adapter="retryAdapterOpen = true"
+                @stop="action(() => api.stopCard(card.id))"
+                @open-detail="openActivityDetail"
+              />
+            </DetailSidebar>
           </div>
+
           <footer v-if="detail" class="ticktick-footer">
             <span class="ticktick-project">✦ {{ projectName ?? 'workspace' }}</span>
             <button type="button" title="跳到评论" aria-label="跳到评论" @click="openComments"><MessageSquarePlus :size="18" /></button>
-            <button ref="moreButton" type="button" title="更多操作" aria-label="更多操作" @click="toggleMoreMenu"><MoreHorizontal :size="18" /></button>
           </footer>
-          <div v-else class="detail-loading">正在读取卡片上下文</div>
         </Dialog.Content>
         <menu
           v-if="moreMenuOpen"
@@ -1008,7 +1013,6 @@ onBeforeUnmount(() => {
             {{ todoMode ? '转换为正文' : '转换为 Todo' }}
           </button>
           <button type="button" @click="openTagPicker"><Tags :size="17" /> 标签</button>
-          <button type="button" @click="attachToComment"><Paperclip :size="17" /> 上传附件</button>
           <span class="detail-menu-separator" />
           <button type="button" @click="goToActivity"><Activity :size="17" /> 任务动态</button>
           <button v-if="card.type !== 'project'" type="button" @click="duplicateCard"><CheckCircle2 :size="17" /> 创建副本</button>
@@ -1121,7 +1125,7 @@ onBeforeUnmount(() => {
         @pointerdown.stop
       >
         <header>
-          <strong>{{ activityDetail.title }}</strong>
+          <strong>{{ activityDetail.actor }} · {{ activityDetail.action }}</strong>
           <span v-if="activityDetail.status" class="activity-status" :data-status="activityDetail.status">{{ EXECUTION_STATUS_LABELS[activityDetail.status] ?? activityDetail.status }}</span>
           <button type="button" aria-label="关闭输出" title="关闭" @click="activityDetail = null"><X :size="15" /></button>
         </header>
