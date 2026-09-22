@@ -38,8 +38,16 @@ export interface AgentContext {
 
 export type AgentEvent =
   | { readonly type: 'session'; readonly sessionId: string }
-  | { readonly type: 'stdout' | 'stderr'; readonly text: string }
+  | { readonly type: 'stdout' | 'stderr'; readonly text: string; readonly stream?: AgentStreamKind }
   | { readonly type: 'status'; readonly status: 'running' | 'completed' | 'failed' | 'cancelled' }
+
+/**
+ * stdout 的频道。`answer` 是给用户看的正文，`reasoning` 是模型的思考过程
+ * （Claude/Command Code 的 thinking 块、Kimi 的过程旁白）。省略时按 answer
+ * 处理，因此旧适配器不改也能继续工作；只有显式标记 reasoning 的片段会被
+ * 前端折叠进「思考」区块，并排除在执行摘要之外。
+ */
+export type AgentStreamKind = 'answer' | 'reasoning'
 
 export interface AgentResult {
   readonly summary: string

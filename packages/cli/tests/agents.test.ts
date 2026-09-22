@@ -147,15 +147,43 @@ describe('CLI Agent adapters', () => {
 
     const run = await adapter.run(task, fixture.directory, context, () => {})
     expect(JSON.parse((await run.completed).summary)).toEqual([
-      '-p', 'stable prompt', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits',
+      '-p', 'stable prompt', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'acceptEdits',
     ])
 
     const resumed = await adapter.resume('claude-session', task, fixture.directory, context, () => {})
     expect(JSON.parse((await resumed.completed).summary)).toEqual([
-      '-p', 'stable prompt', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits',
+      '-p', 'stable prompt', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'acceptEdits',
       '--resume', 'claude-session',
     ])
     await adapter.stop()
+  })
+
+  it('streams Claude partial messages, tags thinking, and drops echoed frames', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-claude-partial-'))
+    directories.push(directory)
+    const filename = join(directory, 'claude-partial-fixture.mjs')
+    writeFileSync(filename, [
+      '#!/usr/bin/env node',
+      'console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "weighing " } } }))',
+      'console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "options" } } }))',
+      'console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "done" } } }))',
+      'console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "!" } } }))',
+      'console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "thinking", thinking: "weighing options" }, { type: "text", text: "done!" }] } }))',
+      'console.log(JSON.stringify({ type: "result", subtype: "success", session_id: "claude-session", result: "done!" }))',
+      '',
+    ].join('\n'), 'utf8')
+    chmodSync(filename, 0o755)
+    const adapter = new ClaudeCodeAdapter({ executable: filename })
+    const events: AgentEvent[] = []
+
+    const run = await adapter.run(task, directory, context, event => events.push(event))
+    const result = await run.completed
+    // 增量已经覆盖了完整答复：assistant 回显与 result 回显都不得再进摘要。
+    expect(result.summary).toBe('done!')
+    expect(events).toContainEqual({ type: 'session', sessionId: 'claude-session' })
+    const stdout = events.filter(event => event.type === 'stdout') as readonly { text: string; stream?: string }[]
+    expect(stdout.map(event => event.stream)).toEqual(['reasoning', 'reasoning', undefined, undefined])
+    expect(stdout.filter(event => event.stream === 'reasoning').map(event => event.text).join('')).toBe('weighing options')
   })
 
   it('emits only assistant text from Codex JSONL and hides command protocol events', async () => {
@@ -253,13 +281,18 @@ describe('CLI Agent adapters', () => {
     await readOnly.stop()
   })
 
-  it('maps Command Code permission modes and reads the final result line', async () => {
+  it('streams Command Code deltas, tags thinking, and never re-emits echoed frames', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-cmd-'))
     directories.push(directory)
     const filename = join(directory, 'command-code-fixture.mjs')
     writeFileSync(filename, [
       '#!/usr/bin/env node',
-      'console.log(JSON.stringify({ type: "event", event: { type: "tool_running", toolCallId: "t1", toolName: "read_file" } }))',
+      'console.log(JSON.stringify({ type: "event", event: { type: "thinking_start" } }))',
+      'console.log(JSON.stringify({ type: "event", event: { type: "thinking_delta", delta: "checking " } }))',
+      'console.log(JSON.stringify({ type: "event", event: { type: "thinking_delta", delta: "the args" } }))',
+      'console.log(JSON.stringify({ type: "event", event: { type: "thinking_end", text: "checking the args" } }))',
+      'console.log(JSON.stringify({ type: "event", event: { type: "text_delta", delta: JSON.stringify(process.argv.slice(2)) } }))',
+      'console.log(JSON.stringify({ type: "event", event: { type: "message_update", content: [{ type: "text", text: JSON.stringify(process.argv.slice(2)) }] } }))',
       'console.log(JSON.stringify({ type: "result", subtype: "success", sessionId: "cmd-session", stopReason: "end_turn", finalText: JSON.stringify(process.argv.slice(2)) }))',
       '',
     ].join('\n'), 'utf8')
@@ -269,9 +302,16 @@ describe('CLI Agent adapters', () => {
 
     const run = await adapter.run(task, directory, context, event => events.push(event))
     const result = await run.completed
+    // 摘要只由正文增量拼成：result.finalText 与 message_update 都是回显，不能重复计入。
     expect(JSON.parse(result.summary)).toEqual(['-p', 'stable prompt', '--output-format', 'json', '--permission-mode', 'auto-accept'])
     expect(events).toContainEqual({ type: 'session', sessionId: 'cmd-session' })
-    expect(events.filter(event => event.type === 'stdout')).toHaveLength(1)
+    const stdout = events.filter(event => event.type === 'stdout') as readonly { text: string; stream?: string }[]
+    expect(stdout.map(event => event.stream)).toEqual(['reasoning', 'reasoning', undefined])
+    // 思考与正文各走一条频道：思考不进摘要（见上面的 summary 断言），正文拼起来才是完整回答。
+    expect(stdout.filter(event => event.stream === 'reasoning').map(event => event.text).join('')).toBe('checking the args')
+    expect(JSON.parse(stdout.filter(event => event.stream !== 'reasoning').map(event => event.text).join(''))).toEqual([
+      '-p', 'stable prompt', '--output-format', 'json', '--permission-mode', 'auto-accept',
+    ])
 
     const yolo = new CommandCodeAdapter({ executable: filename, permissionMode: 'yolo' })
     const yoloRun = await yolo.run(task, directory, context, () => {})

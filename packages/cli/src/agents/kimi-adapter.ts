@@ -1,5 +1,5 @@
 import type { AgentContext, AgentTask } from '@zephyr-kanban/core'
-import { jsonSessionId, ProcessAgentAdapter } from './process-adapter.js'
+import { jsonSessionId, ProcessAgentAdapter, type AgentOutputFragment } from './process-adapter.js'
 
 export interface KimiAdapterOptions {
   readonly executable?: string
@@ -50,12 +50,12 @@ export class KimiAdapter extends ProcessAgentAdapter {
     return match?.[1] ?? null
   }
 
-  protected override parseStdoutText(line: string): readonly string[] | null {
+  protected override parseStdoutFragments(line: string): readonly AgentOutputFragment[] | null {
     try {
       const value = JSON.parse(line) as Record<string, unknown>
       // 只展示 assistant 正文；tool 消息（工具回显）不进输出流。
       if (value.role === 'assistant' && typeof value.content === 'string' && value.content.trim() !== '') {
-        return [value.content]
+        return [{ text: value.content }]
       }
       return []
     } catch {

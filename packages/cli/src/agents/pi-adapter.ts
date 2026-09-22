@@ -1,5 +1,5 @@
 import type { AgentContext, AgentTask } from '@zephyr-kanban/core'
-import { jsonSessionId, ProcessAgentAdapter } from './process-adapter.js'
+import { jsonSessionId, ProcessAgentAdapter, type AgentOutputFragment } from './process-adapter.js'
 
 export interface PiAdapterOptions {
   readonly executable?: string
@@ -52,7 +52,7 @@ export class PiAdapter extends ProcessAgentAdapter {
     return jsonSessionId(line)
   }
 
-  protected override parseStdoutText(line: string): readonly string[] | null {
+  protected override parseStdoutFragments(line: string): readonly AgentOutputFragment[] | null {
     try {
       const value = JSON.parse(line) as Record<string, unknown>
       // 文本增量嵌套在 message_update.assistantMessageEvent（text_delta）。
@@ -60,7 +60,7 @@ export class PiAdapter extends ProcessAgentAdapter {
       if (value.type === 'message_update') {
         const event = value.assistantMessageEvent as Record<string, unknown> | null | undefined
         if (event?.type === 'text_delta' && typeof event.delta === 'string' && event.delta !== '') {
-          return [event.delta]
+          return [{ text: event.delta, granularity: 'delta' }]
         }
       }
       return []

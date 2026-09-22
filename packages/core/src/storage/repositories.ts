@@ -339,7 +339,7 @@ export class SqliteKanbanRepository implements KanbanRepository {
     return this.getRequirementSession(id)!
   }
   addRequirementSessionMessage(message: RequirementSessionMessage): RequirementSessionMessage {
-    this.database.prepare('INSERT INTO requirement_session_messages (id,session_id,role,content,created_at) VALUES (?,?,?,?,?)').run(message.id, message.sessionId, message.role, message.content, message.createdAt)
+    this.database.prepare('INSERT INTO requirement_session_messages (id,session_id,role,content,channel,created_at) VALUES (?,?,?,?,?,?)').run(message.id, message.sessionId, message.role, message.content, message.channel, message.createdAt)
     this.database.prepare('UPDATE requirement_sessions SET updated_at=? WHERE id=?').run(message.createdAt, message.sessionId)
     return message
   }
@@ -349,11 +349,11 @@ export class SqliteKanbanRepository implements KanbanRepository {
     if (result.changes === 0) return null
     this.database.prepare('UPDATE requirement_sessions SET updated_at=? WHERE id=?').run(updatedAt, sessionId)
     const row = this.database.prepare('SELECT * FROM requirement_session_messages WHERE id=?').get(messageId) as any
-    return { id: row.id, sessionId: row.session_id, role: row.role, content: row.content, createdAt: row.created_at }
+    return { id: row.id, sessionId: row.session_id, role: row.role, content: row.content, channel: row.channel ?? null, createdAt: row.created_at }
   }
   listRequirementSessionMessages(sessionId: string): readonly RequirementSessionMessage[] {
     const rows = this.database.prepare('SELECT * FROM requirement_session_messages WHERE session_id=? ORDER BY created_at,id').all(sessionId) as any[]
-    return rows.map(row => ({ id: row.id, sessionId: row.session_id, role: row.role, content: row.content, createdAt: row.created_at }))
+    return rows.map(row => ({ id: row.id, sessionId: row.session_id, role: row.role, content: row.content, channel: row.channel ?? null, createdAt: row.created_at }))
   }
 
   insertProject(project: NewProjectRecord): Project {

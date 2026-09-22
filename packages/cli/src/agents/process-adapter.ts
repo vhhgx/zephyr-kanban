@@ -6,6 +6,7 @@ import type {
   AgentEventHandler,
   AgentResult,
   AgentSessionHandle,
+  AgentStreamKind,
   AgentTask,
 } from '@zephyr-kanban/core'
 
@@ -14,6 +15,18 @@ interface CommandInvocation {
   readonly args: readonly string[]
   readonly stdin?: string
   readonly env?: Readonly<Record<string, string>>
+}
+
+/** 一行 stdout 解析出的一段可展示输出。 */
+export interface AgentOutputFragment {
+  readonly text: string
+  /** 省略即 answer。只有显式标记 reasoning 的片段会被前端折叠进「思考」。 */
+  readonly stream?: AgentStreamKind
+  /**
+   * 片段粒度。'delta' 是增量片段，与相邻片段直接拼接；'message' 是一条完整
+   * 消息，与相邻片段之间补换行（等价于改造前的 join('\n')）。默认 'message'。
+   */
+  readonly granularity?: 'delta' | 'message'
 }
 
 export abstract class ProcessAgentAdapter implements AgentAdapter {
@@ -33,12 +46,12 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
   prepare?(cwd: string): void
 
   /**
-   * 从一行 stdout 中提取要展示给用户的文本增量。
+   * 从一行 stdout 中提取要展示给用户的输出增量。
    * 返回 null 表示该行不是结构化输出（按原始文本展示）；返回 [] 表示
    * 该行是无需展示的结构化事件。子类可覆写以适配各自的 JSONL 方言。
    */
-  protected parseStdoutText(line: string): readonly string[] | null {
-    return jsonTextFragments(line)
+  protected parseStdoutFragments(line: string): readonly AgentOutputFragment[] | null {
+    return jsonTextFragments(line)?.map(text => ({ text })) ?? null
   }
 
   async run(
@@ -102,7 +115,9 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
 
     const stdout: string[] = []
     const stderr: string[] = []
-    const semanticOutput: string[] = []
+    // 摘要只保留正文（answer）：思考片段单独发往前端，不参与 summary，
+    // 否则卡片上的执行结论会被推理过程淹没。
+    let answerText = ''
     let lineBuffer = ''
     let sawStructuredStdout = false
     let stalled = false
@@ -134,18 +149,23 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       this.processes.set(discovered, child)
       onEvent({ type: 'session', sessionId: discovered })
     }
+    const publishFragment = (fragment: AgentOutputFragment): void => {
+      if (fragment.stream === 'reasoning') {
+        onEvent({ type: 'stdout', text: fragment.text, stream: 'reasoning' })
+        return
+      }
+      answerText = capText(joinAnswer(answerText, fragment.text, fragment.granularity ?? 'message'))
+      onEvent({ type: 'stdout', text: fragment.text })
+    }
     const publishStdoutLine = (line: string): void => {
-      const parsed = this.parseStdoutText(line)
+      const parsed = this.parseStdoutFragments(line)
       if (parsed === null) {
         if (line.trim() === '') return
-        capture(semanticOutput, line)
+        answerText = capText(joinAnswer(answerText, line, 'message'))
         onEvent({ type: 'stdout', text: line + '\n' })
       } else {
         sawStructuredStdout = true
-        for (const text of parsed) {
-          capture(semanticOutput, text)
-          onEvent({ type: 'stdout', text })
-        }
+        for (const fragment of parsed) publishFragment(fragment)
         // Codex emits turn.completed but can keep the process alive while an
         // optional MCP worker is shutting down. End the one-shot invocation
         // after the final response has been published instead of waiting for
@@ -184,8 +204,8 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
         for (const [key, value] of this.processes) if (value === child) this.processes.delete(key)
         if (lineBuffer !== '') publishStdoutLine(lineBuffer)
         if (stderrLineBuffer !== '') discoverSession(stderrLineBuffer)
-        const output = (semanticOutput.length > 0
-          ? semanticOutput.join('\n')
+        const output = (answerText.trim() !== ''
+          ? answerText
           : sawStructuredStdout ? '' : stdout.join('')).trim()
         const errorOutput = sanitizeStderr(stderr.join(''))
         const baseSummary = output || errorOutput || (signal === null ? 'Agent process finished without output' : `Agent stopped by ${signal}`)
@@ -208,6 +228,20 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       completed,
     }
   }
+}
+
+/** 摘要缓冲区上限，与 stdout/stderr 的 capture 保持一致。 */
+function capText(value: string): string {
+  return value.length > 262_144 ? value.slice(-262_144) : value
+}
+
+/**
+ * 把新片段并入摘要文本。delta 片段直接拼接（模型的换行原样保留），
+ * message 片段之间补换行，等价于改造前的 join('\n')。
+ */
+function joinAnswer(current: string, text: string, granularity: 'delta' | 'message'): string {
+  if (granularity === 'delta' || current === '' || current.endsWith('\n')) return current + text
+  return `${current}\n${text}`
 }
 
 function sanitizeStderr(value: string): string {
@@ -256,7 +290,11 @@ export function jsonTextFragments(line: string): readonly string[] | null {
         return
       }
       if (typeof candidate !== 'object' || candidate === null) return
-      for (const [childKey, child] of Object.entries(candidate)) visit(child, childKey)
+      const record = candidate as Record<string, unknown>
+      // 工具调用与工具回显不是助手正文。误收会把被读取的整个文件内容
+      // （例如一份 SKILL.md）当作回答灌进执行摘要。
+      if (record.type === 'tool_result' || record.type === 'tool_use') return
+      for (const [childKey, child] of Object.entries(record)) visit(child, childKey)
     }
     visit(value)
     return [...new Set(found)]

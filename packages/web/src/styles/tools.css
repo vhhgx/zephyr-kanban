@@ -1,7 +1,8 @@
 /* tools.css — 底部执行坞、工具窗口、知识库右侧抽屉、终端面板。
    由原 main.css 第 2677–3389 行原样切出。
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
-/* 底部执行坞：多开终端 / Agent GUI 与已开窗口恢复，桌面常驻、移动端由浮层接管。 */
+/* 底部执行坞：多开终端 / Agent GUI 与已开窗口恢复，桌面常驻、移动端由浮层接管。
+   取原型 .dock：44px 高、磨砂玻璃（半透明白 + blur 20）、5% 发丝上边线。 */
 .tools-dock {
   position: fixed;
   z-index: var(--z-dock);
@@ -9,39 +10,42 @@
   bottom: 0;
   left: 0;
   display: flex;
-  min-height: 42px;
+  min-height: 44px;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   padding: 0 14px;
-  border-top: 1px solid #e7ebe5;
-  background: rgb(251 252 250 / 94%);
+  border-top: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px);
 }
 
 .dock-launcher {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
+/* 坞内启动胶囊：原型 .dock-pill —— 3% 中性底 + 发丝描边 + 8px 圆角，悬停转纯白。 */
 .dock-launch {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 28px;
-  padding: 0 11px;
-  border: 1px solid #e3e8e2;
-  border-radius: 999px;
-  background: var(--paper);
-  color: #4d574f;
-  font-size: 11px;
-  font-weight: 600;
+  padding: 0 12px;
+  border: 1px solid rgb(0 0 0 / 4%);
+  border-radius: 8px;
+  background: rgb(0 0 0 / 3%);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 200ms ease, background 200ms ease;
+  transition: border-color 200ms ease, background 200ms ease, color 200ms ease;
 }
 
 .dock-launch:hover {
-  border-color: #b9c9bd;
-  background: #f2f7f3;
+  border-color: var(--glass-border);
+  background: var(--paper);
+  color: var(--ink);
 }
 
 .dock-launch:active {
@@ -126,8 +130,73 @@
   line-height: 22px;
 }
 
-.detail-header,
-.terminal-panel > header {
+/* 浮动工具窗（终端 / Agent GUI）：不再是右贴边的整高抽屉，而是浮在坞上方的卡片。
+   几何（right / width / height）由 BoardView 的内联样式下发；这里只负责外观与回落默认值。
+   取原型 .floating-panel：12px 圆角、0 16px 48px 阴影、slideUp 入场。 */
+.tool-window {
+  top: auto;
+  right: 24px;
+  bottom: 60px;
+  height: auto;
+  max-height: 85vh;
+  border-radius: 12px;
+  animation: tool-slide-up 200ms ease-out;
+}
+
+@keyframes tool-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+}
+
+/* 边缘拖拽把手（仅桌面平铺态渲染）：透明，悬停时亮一条 accent。 */
+.tool-resize {
+  position: absolute;
+  z-index: 3;
+  display: block;
+  touch-action: none;
+  transition: background 160ms ease;
+}
+
+.tool-resize:hover {
+  background: var(--accent);
+}
+
+.tool-resize[data-edge='n'],
+.tool-resize[data-edge='s'] {
+  right: 12px;
+  left: 12px;
+  height: 5px;
+}
+
+.tool-resize[data-edge='n'] { top: 0; cursor: ns-resize; }
+.tool-resize[data-edge='s'] { bottom: 0; cursor: ns-resize; }
+
+.tool-resize[data-edge='w'],
+.tool-resize[data-edge='e'] {
+  top: 12px;
+  bottom: 12px;
+  width: 5px;
+}
+
+.tool-resize[data-edge='w'] { left: 0; cursor: ew-resize; }
+.tool-resize[data-edge='e'] { right: 0; cursor: ew-resize; }
+
+.tool-resize[data-edge='nw'],
+.tool-resize[data-edge='ne'],
+.tool-resize[data-edge='sw'],
+.tool-resize[data-edge='se'] {
+  width: 12px;
+  height: 12px;
+}
+
+.tool-resize[data-edge='nw'] { top: 0; left: 0; cursor: nwse-resize; }
+.tool-resize[data-edge='ne'] { top: 0; right: 0; cursor: nesw-resize; }
+.tool-resize[data-edge='sw'] { bottom: 0; left: 0; cursor: nesw-resize; }
+.tool-resize[data-edge='se'] { bottom: 0; right: 0; cursor: nwse-resize; }
+
+.detail-header {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -420,146 +489,348 @@
   overflow-y: auto;
 }
 
+/* 悬浮终端卡片：原型 .floating-panel.terminal-panel —— 36px 深色标题条 + 16px 留白的 xterm 体。
+   宽高由内联样式给出（默认 680×400、最小 420×240、高度 ≤ 85vh），这里只留不溢出视口的兜底。 */
 .terminal-panel {
   display: grid;
-  grid-template-rows: 70px minmax(0, 1fr);
-  width: min(760px, calc(100vw - 260px));
-  height: 100dvh;
+  grid-template-rows: 36px minmax(0, 1fr);
+  width: 680px;
+  height: 400px;
   overflow: hidden;
-  border: 1px solid #343b36;
-  border-right: 0;
-  border-radius: 0;
-  background: #121613;
-  box-shadow: 0 24px 64px rgb(9 13 10 / 34%);
-  min-width: 520px;
-  min-height: 0;
-  max-width: calc(100vw - 220px);
-  max-height: 100dvh;
-  resize: horizontal;
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 12px;
+  background: rgb(17 17 17 / 90%);
+  backdrop-filter: blur(24px);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 15%);
+  max-width: calc(100vw - 48px);
+  max-height: 85vh;
 }
 
-.terminal-panel .panel-title strong {
+.terminal-panel > header.term-header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid rgb(255 255 255 / 10%);
+  background: rgb(0 0 0 / 30%);
+  color: rgb(255 255 255 / 60%);
+  font-size: 12px;
+}
+
+.term-heading {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.term-title {
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
-  color: #eef3ef;
-  font-size: 13px;
-  font-weight: 700;
+  color: rgb(255 255 255 / 60%);
+  font-size: 12px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.terminal-panel .panel-title > div {
-  display: grid;
-  grid-template-rows: auto 25px auto;
-  align-items: center;
-  min-width: 0;
+/* 终端标题条里的控件沿用深色风格，但收进 36px 高度。 */
+.terminal-panel > header.term-header .icon-button,
+.terminal-panel > header.term-header .window-minimize {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 15px;
 }
 
-/* 终端面板项目切换：AppSelect 根 div 承载 class，触发器沿用终端深色风格。 */
+.terminal-panel > header.term-header .terminal-actions {
+  flex: none;
+  gap: 2px;
+}
+
+/* 终端面板项目切换：AppSelect 根 div 承载 class，触发器沿用终端深色风格。
+   min-width: 0 + flex-shrink 让标题条在最小宽度（420px）下把选择器收窄而不是把右侧按钮挤出面板。 */
 .tool-project-select {
   min-width: 0;
-  max-width: min(560px, 58vw);
+  flex: 0 1 auto;
+  max-width: min(320px, 40vw);
   width: auto;
 }
 
 .tool-project-select .app-select-trigger {
-  min-height: 25px;
-  height: 25px;
-  padding: 0 8px 0 10px;
-  border: 1px solid #3b463f;
-  border-radius: 3px;
-  background: #151a17;
-  color: #edf2ee;
+  min-height: 22px;
+  height: 22px;
+  padding: 0 7px 0 9px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 6px;
+  background: rgb(255 255 255 / 6%);
+  color: rgb(255 255 255 / 82%);
   font: 10px/1 'IBM Plex Mono', monospace;
 }
 
-.tool-project-select .app-select-caret { color: #7d8a81; }
+.tool-project-select .app-select-caret { color: rgb(255 255 255 / 40%); }
+
+.tool-path {
+  min-width: 40px;
+  flex: 1 1 auto;
+  color: rgb(255 255 255 / 34%);
+  font: 10px/14px 'IBM Plex Mono', monospace;
+}
 
 .tool-path,
 .agent-cwd {
   overflow: hidden;
-  color: #87928a;
-  font: 9px/14px 'IBM Plex Mono', monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* xterm 宿主：原型 .term-body 的 16px 内边距（dialogs.css 里的 10/6/6/12 在这里被收口）。 */
+.terminal-panel .terminal-host {
+  padding: 16px;
+  overflow: hidden;
+}
+
+/* 悬浮 Agent GUI 卡片：原型 .floating-panel.agent-panel —— 48px 标题条 + 气泡正文 + 胶囊输入条。 */
 .agent-panel {
   display: flex;
   flex-direction: column;
-  width: min(760px, calc(100vw - 260px));
-  height: 100dvh;
+  width: 500px;
+  height: 560px;
   overflow: hidden;
-  border: 1px solid var(--line-strong);
-  border-right: 0;
-  border-radius: 0;
-  background: #fff;
-  box-shadow: -18px 0 48px rgb(15 21 17 / 16%);
-  min-width: 520px;
-  min-height: 0;
-  max-width: calc(100vw - 220px);
-  max-height: 100dvh;
-  resize: horizontal;
+  border: 1px solid rgb(0 0 0 / 8%);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 95%);
+  backdrop-filter: blur(32px);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 15%);
+  max-width: calc(100vw - 48px);
+  max-height: 85vh;
 }
-.agent-cwd { padding: 8px 24px; border-bottom: 1px solid #f0f2ef; background: #fbfcfb; color: #68716a; }
-.agent-header h2 { display: flex; align-items: center; gap: 7px; margin: 2px 0 0; font-size: 17px; }
-.agent-chat-header { padding: 0 22px; border-bottom: 1px solid #eef1ee; background: #fff; }
-.agent-chat-header .window-actions { align-self: center; }
-.agent-chat-heading { display: flex; align-items: center; gap: 10px; color: #18221b; }
-.agent-chat-heading > div { display: grid; gap: 2px; }
-.agent-chat-heading strong { font-size: 15px; letter-spacing: -0.01em; }
-.agent-chat-heading span { color: #7a847c; font: 10px/14px 'IBM Plex Mono', monospace; }
-.agent-error { padding: 8px 22px; }
-.agent-stream { display: flex; flex: 1; min-height: 0; margin: 0; overflow: hidden; background: #fff; color: #202820; }
-.agent-stream-body { display: flex; flex: 1; min-height: 0; max-width: 760px; margin: 0 auto; flex-direction: column; gap: 20px; padding: 26px 28px 18px; overflow-y: auto; overflow-x: hidden; }
-.agent-message { display: grid; max-width: 86%; gap: 6px; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: #202820; }
-.agent-message-head { display: flex; align-items: center; gap: 8px; }
-.agent-avatar { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(140deg, #e7efe9, #d5e3d8); color: #4d6a58; }
-.agent-name { color: #7a847c; font: 10px/14px 'IBM Plex Mono', monospace; letter-spacing: 0.02em; }
-.agent-bubble { display: grid; gap: 8px; padding: 11px 15px; border: 1px solid #ecefec; border-radius: 4px 16px 16px 16px; background: #f7f9f7; }
-.agent-message > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.75 Manrope, system-ui, sans-serif; }
-.agent-bubble > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.7 Manrope, system-ui, sans-serif; }
-.agent-message .vp-doc { max-width: none; color: inherit; font-size: 14px; line-height: 1.7; }
-.agent-message[data-role='assistant'] { align-self: flex-start; }
-.agent-message[data-role='user'] { align-self: flex-end; max-width: 76%; padding: 10px 15px; border-radius: 18px 18px 5px 18px; background: #e4ece5; }
-.agent-message[data-role='user'] > p { font-size: 14px; line-height: 1.65; }
-.agent-message[data-role='system'] { max-width: 90%; align-self: center; padding: 3px 8px; color: #7c897f; text-align: center; }
-.agent-message[data-role='error'] { align-self: flex-start; color: #a14438; }
+
+.agent-panel > .agent-header {
+  display: flex;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 48px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid rgb(0 0 0 / 5%);
+}
+
+.agent-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.agent-heading strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-heading small {
+  flex: none;
+  color: var(--ink-ter);
+  font: 10px/14px 'IBM Plex Mono', monospace;
+}
+
+.agent-panel .agent-header .icon-button {
+  width: 28px;
+  height: 28px;
+}
+
+.agent-panel .agent-header .window-minimize {
+  width: 28px;
+  height: 28px;
+  font-size: 15px;
+}
+
+/* 头部下方的紧凑控制行：项目 / 会话 / Agent / 权限 + 文档选择 + cwd 读数。 */
+.agent-panel .agent-controls {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid rgb(0 0 0 / 4%);
+}
+
+.agent-panel .agent-cwd {
+  min-width: 80px;
+  flex: 1 1 120px;
+  color: var(--ink-ter);
+  font: 10px/14px 'IBM Plex Mono', monospace;
+  text-align: right;
+}
+
+/* 文档选择浮层原本向上弹（锚在底部工具条上）；控制行搬到头部后改成向下弹。 */
+.agent-panel .document-picker-popover {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.agent-error { padding: 8px 16px; }
+.agent-stream { display: flex; flex: 1; min-height: 0; margin: 0; overflow: hidden; background: transparent; color: var(--ink); }
+.agent-stream-body { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 12px; padding: 16px; overflow-y: auto; overflow-x: hidden; }
+
+/* 聊天气泡（原型 .chat-row / .chat-bubble）：用户靠右 accent 实底、Agent 靠左浅灰底，
+   靠对齐与配色区分作者，因此不再渲染头像与名字。 */
+.agent-message { display: flex; min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; }
+.agent-message[data-role='assistant'] { justify-content: flex-start; }
+.agent-message[data-role='user'] { justify-content: flex-end; }
+.agent-message .chat-bubble {
+  display: grid;
+  /* flex 项默认 min-width:auto：宽 Markdown（代码块 / 表格 / 图片）会把气泡顶出 85% 上限，必须允许压缩。 */
+  min-width: 0;
+  max-width: 85%;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.agent-message[data-role='assistant'] .chat-bubble {
+  border-top-left-radius: 2px;
+  background: rgb(0 0 0 / 4%);
+  color: var(--ink);
+}
+.agent-message[data-role='user'] .chat-bubble {
+  border-top-right-radius: 2px;
+  background: var(--accent);
+  color: #fff;
+}
+.agent-message .chat-bubble > p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.5 'Inter Variable', system-ui, sans-serif; }
+/* 助手气泡的 Markdown 容器是 markstream 的 .markstream-vue（旧 .vp-doc 分支已废弃）：
+   它的字号 / 行高 / 内含规则在 styles/markstream.css 里，与 --doc-* 契约同一处维护。 */
 .agent-message.dimmed { opacity: .38; }
+/* 思考区块：不进气泡，走一条更轻的左侧竖线。它表达的是「模型的草稿」，
+   所以刻意比正文低一档对比度，并且默认折叠（开合由 isThoughtOpen 决定）。 */
+.agent-thought { display: grid; min-width: 0; max-width: 85%; gap: 4px; }
+.agent-thought-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 2px 8px 2px 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-ter);
+  font: 500 11px/1.6 'Inter Variable', system-ui, sans-serif;
+  cursor: pointer;
+  transition: background .2s ease, color .2s ease;
+}
+.agent-thought-toggle:hover { background: rgb(0 0 0 / 4%); color: var(--ink-muted); }
+.agent-thought-chevron { flex: none; transition: transform .18s ease; }
+.agent-thought-toggle[aria-expanded='true'] .agent-thought-chevron { transform: rotate(90deg); }
+.agent-thought-body {
+  min-width: 0;
+  padding: 2px 0 2px 11px;
+  border-left: 2px solid rgb(0 0 0 / 8%);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.agent-message[data-channel='reasoning'] { justify-content: flex-start; }
+/* 流内运行标记（复用 .chat-bubble 外形）：脉冲点 + 文案，钉在流末尾直到本轮结束。 */
+.agent-message.agent-running .chat-bubble { display: flex; align-items: center; gap: 8px; color: var(--ink-muted); }
+.agent-running-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: agent-pulse 1.2s ease-in-out infinite; }
 .memory-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.memory-chips span { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border: 1px solid #e7e4d6; border-radius: 999px; background: #f6f4ec; color: #857d5f; font-size: 11px; }
-.agent-stream-empty { display: grid; justify-items: center; gap: 6px; margin: auto; padding: 40px 20px; color: #859088; text-align: center; }
-.agent-stream-empty strong { color: #4d5a51; font-size: 14px; font-weight: 600; }
+.memory-chips span { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border: 1px solid rgba(var(--rgb-mem), .28); border-radius: 999px; background: rgba(var(--rgb-mem), .08); color: #85560d; font-size: 11px; }
+.agent-stream-empty { display: grid; justify-items: center; gap: 6px; margin: auto; padding: 40px 20px; color: var(--ink-ter); text-align: center; }
+.agent-stream-empty strong { color: var(--ink-muted); font-size: 14px; font-weight: 600; }
 .agent-stream-empty span { max-width: 300px; font-size: 12px; line-height: 1.6; }
-.agent-composer { display: grid; gap: 9px; flex: none; width: min(760px, 100%); margin: 0 auto; padding: 0 28px 10px; background: linear-gradient(to top, #fff 78%, rgb(255 255 255 / 0%)); }
+/* 底部：原型 .ag-footer —— 胶囊输入条 + 28×28 深色圆形发送键，需求动作按钮并排其下。 */
+.agent-composer {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid rgb(0 0 0 / 5%);
+  background: rgb(250 250 250 / 92%);
+}
+.agent-input-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 16px;
+  border: 1px solid rgb(0 0 0 / 10%);
+  border-radius: 20px;
+  background: #fff;
+}
+.agent-input-box textarea {
+  min-width: 0;
+  flex: 1;
+  min-height: 40px;
+  max-height: 132px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 13px/20px 'Inter Variable', system-ui, sans-serif;
+  resize: none;
+  outline: none;
+}
+/* 描边与聚焦环一律由外层 .agent-input-box 承担：内层 textarea 在任何状态下都
+   不画自己的边框或阴影，否则 base.css 的全局 textarea:focus 会再叠一圈翡翠绿。 */
+.agent-input-box textarea:hover,
+.agent-input-box textarea:focus,
+.agent-input-box textarea:focus-visible {
+  border: 0;
+  box-shadow: none;
+  outline: none;
+}
+.agent-input-box textarea::placeholder {
+  color: var(--ink-ter);
+}
+.agent-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 4px; }
 .composer-controls { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.composer-controls .agent-inline-select { display: inline-flex; align-items: center; gap: 6px; color: #7a847c; font-size: 10px; }
+.composer-controls .agent-inline-select { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-ter); font-size: 10px; }
 .composer-controls .agent-inline-select .app-select { width: auto; }
-.composer-controls .agent-inline-select .app-select-trigger { width: auto; min-height: 29px; height: 29px; padding: 0 8px 0 10px; border: 1px solid transparent; border-radius: 999px; background-color: #f2f5f2; color: #3c463f; font-size: 11px; transition: border-color .2s ease, background .2s ease; }
-.composer-controls .agent-inline-select .app-select-trigger:hover { border-color: #d6ded7; box-shadow: none; }
+.composer-controls .agent-inline-select .app-select-trigger { width: auto; max-width: 160px; min-height: 26px; height: 26px; padding: 0 8px 0 10px; border: 1px solid transparent; border-radius: 999px; background-color: rgb(0 0 0 / 4%); color: var(--ink-muted); font-size: 11px; transition: border-color .2s ease, background .2s ease; }
+.composer-controls .agent-inline-select .app-select-trigger:hover { border-color: var(--line-strong); box-shadow: none; }
 .composer-controls .agent-inline-select .app-select-trigger:focus-visible,
 .composer-controls .agent-inline-select .app-select.open .app-select-trigger { border-color: var(--accent); box-shadow: none; outline: none; }
+/* 共用控件（知识库面板也用）：保持原样，Agent 面板内不再覆写。 */
 .composer-ghost { display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: #5c6a60; font-size: 11px; font-weight: 500; transition: background .2s ease; }
 .composer-ghost:hover { background: #eef2ee; }
 .composer-ghost:active { transform: translateY(1px); }
-.composer-box { border: 1px solid #dfe4df; border-radius: 22px; background: #fff; box-shadow: 0 6px 22px rgb(24 34 27 / 9%); transition: border-color .2s ease, box-shadow .2s ease; }
-.composer-box:focus-within { border-color: #b9c9bd; box-shadow: 0 8px 26px rgb(24 34 27 / 13%); }
-.composer-box textarea { display: block; width: 100%; min-height: 46px; max-height: 200px; padding: 13px 18px 4px; border: 0; background: transparent; font: 14px/1.6 Manrope, system-ui, sans-serif; resize: none; outline: none; }
-.composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 9px 9px 18px; }
-.composer-hint { overflow: hidden; color: #93a099; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.composer-actions { display: flex; flex: none; align-items: center; gap: 7px; }
-.composer-send { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; transition: filter .2s ease, transform .15s ease; }
-.composer-send:hover { filter: brightness(1.06); }
-.composer-send:active { transform: scale(0.94); }
-.composer-send:disabled { background: #d7ded8; color: #fff; cursor: not-allowed; }
-.composer-send.is-stop { background: #b05a4c; }
+.agent-send { display: grid; flex: none; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 14px; background: var(--ink); color: #fff; transition: filter .2s ease, transform .15s ease; }
+.agent-send:hover:not(:disabled) { filter: brightness(1.2); }
+.agent-send:active:not(:disabled) { transform: scale(0.94); }
+.agent-send:disabled { background: rgb(0 0 0 / 12%); cursor: not-allowed; }
+.agent-send.is-stop { background: var(--danger); }
+.composer-hint { overflow: hidden; color: var(--ink-ter); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.composer-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 .execution-indicator { display: flex; align-items: center; gap: 6px; color: #356747; font-size: 11px; }
 .execution-indicator > span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: agent-pulse 1.2s ease-in-out infinite; }
 @keyframes agent-pulse { 50% { opacity: .25; } }
-.agent-history { min-height: 0; max-height: 116px; padding: 0 24px 10px; overflow: auto; border-top: 1px solid #f0f2ef; background: #fbfcfb; }
+.agent-panel .agent-history-toggle { flex: none; padding: 0 12px 6px; }
+.agent-history { min-height: 0; max-height: 116px; padding: 0 14px 10px; overflow: auto; border-top: 1px solid var(--line); }
 .agent-history h3 { margin: 8px 0 6px; display: flex; gap: 6px; align-items: center; font-size: 11px; }
 .agent-history h3 button { margin-left: auto; color: var(--ink-muted); }
 .agent-history li { display: grid; grid-template-columns: 72px 70px minmax(0, 1fr) auto; gap: 8px; padding: 5px 7px; border-top: 1px solid var(--line); font: 9px/15px 'IBM Plex Mono', monospace; }
-.agent-history li.selected { background: #e8efe9; }
+.agent-history li.selected { background: rgb(0 0 0 / 3%); }
 .agent-history li > span { text-transform: uppercase; }
 
 .document-positioner { position: fixed; z-index: var(--z-document); inset: 0; pointer-events: none; }
@@ -614,44 +885,3 @@
 .selection-comment header { display: flex; align-items: center; gap: 6px; margin-bottom: 9px; }
 .selection-comment header button { margin-left: auto; }
 .selection-comment textarea { width: 100%; margin-bottom: 8px; padding: 8px; border: 1px solid var(--line-strong); border-radius: 4px; resize: vertical; }
-
-.dialog-content.project-wizard {
-  width: min(620px, calc(100vw - 24px));
-  height: min(780px, calc(100dvh - 28px));
-  display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
-  overflow: hidden;
-  border: 1px solid #e7ebe6;
-  border-radius: 16px;
-  box-shadow: 0 28px 72px rgb(18 25 20 / 24%), 0 6px 20px rgb(18 25 20 / 10%);
-}
-.wizard-single { display: grid; min-height: 0; align-content: start; gap: 22px; padding: 18px 22px; overflow-y: auto; }
-.wizard-section { display: grid; align-content: start; gap: 9px; }
-.wizard-section + .wizard-section { padding-top: 18px; border-top: 1px solid #f2f4f0; }
-.wizard-selected-path { display: block; overflow: hidden; padding: 9px 12px; border: 1px solid #eef0ec; border-radius: 9px; background: #f8faf7; color: #667068; font: 11px/16px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
-.rule-hint { margin: 2px 0 0; padding: 10px 12px; border: 1px solid #f0f2ee; border-radius: 9px; background: #fafbf9; color: var(--ink-muted); font-size: 10px; line-height: 17px; }
-.wizard-error { padding: 8px 22px; border-bottom: 1px solid #f0f2ef; }
-.wizard-stage { margin: 0; padding: 9px 22px; border-bottom: 1px solid #f0f2ef; background: #f2f8f4; color: var(--accent-dark); font-size: 11px; font-weight: 750; }
-.wizard-retry-hint { display: block; margin-top: 4px; color: var(--ink-muted); font-size: 10px; font-weight: 500; }
-.directory-address { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
-.directory-address input,
-.wizard-section input:not([type='checkbox']):not([type='radio']) { min-width: 0; height: 38px; padding: 0 26px 0 11px; border: 1px solid #dfe4df; border-radius: 9px; background-color: #ffffff; }
-.directory-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; }
-.directory-shortcuts button { padding: 5px 11px; border: 1px solid #e3e8e2; border-radius: 999px; background: var(--paper); color: #55605a; font-size: 10px; transition: border-color 160ms ease, background 160ms ease; }
-.directory-shortcuts button:hover { border-color: #b9c9bd; background: #f2f7f3; color: #35624a; }
-.directory-list { min-height: 0; max-height: 236px; margin: 0; padding: 4px; overflow: auto; border: 1px solid #e7ebe6; border-radius: 10px; background: #fbfcfa; box-shadow: inset 0 1px 3px rgb(24 34 27 / 4%); list-style: none; }
-.directory-list li { display: grid; grid-template-columns: minmax(0, 1fr) 38px; border-radius: 8px; transition: background 150ms ease; }
-.directory-list li + li { margin-top: 1px; }
-.directory-list li:hover { background: #f3f7f4; }
-.directory-list li.selected { background: #e6f3ea; box-shadow: inset 2px 0 0 var(--accent); }
-.directory-list li.selected .directory-select { color: var(--accent-dark); font-weight: 650; }
-.directory-list button { min-height: 40px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); }
-.directory-select { display: flex; align-items: center; gap: 9px; padding: 0 10px; text-align: left; }
-.directory-select svg { flex: none; width: 30px; height: 30px; padding: 6px; border-radius: 8px; background: #eef4ef; color: #3d7a58; box-sizing: border-box; }
-.directory-list li.selected .directory-select svg { background: #d7e9de; color: var(--accent-dark); }
-.directory-open { color: #9aa49c !important; }
-.directory-list li:hover .directory-open { color: var(--accent-dark) !important; }
-.directory-open:hover { background: #eaf1ec !important; color: #4d574f !important; }
-.wizard-footer { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid #f0f2ef; background: #fbfcfa; }
-.wizard-footer .button { min-height: 40px; border-radius: 10px; }
-.wizard-footer code { margin-right: auto; overflow: hidden; color: var(--ink-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,0 +1,355 @@
+/*
+ * markstream-vue 主题层：把 .vp-doc 的 --doc-* 契约搬到流式渲染器上。
+ *
+ * 文档渲染（文档审阅 / 知识库 / 卡片正文）仍走服务端管线 + article.css；
+ * 只有 Agent 控制台的流式正文跑 markstream，本文件负责让它长得和文档一致。
+ *
+ * 分三层，顺序即级联顺序：
+ *   1. 变量映射：--doc-* → markstream 的公开变量（优先变量，不碰内部类）；
+ *   2. 补齐层：变量表达不了的部分（整条 border 简写、字体族、字距、强调样式…）；
+ *   3. 气泡内含：Agent 气泡里的宽内容收敛（旧 .agent-message .vp-doc 规则的替代）。
+ *
+ * 颜色为什么走库的二级变量（--link-color / --code-* 等）而不是 --ms-*：
+ * --ms-* 的颜色是 hsl() 三元组（--ms-foreground: 0 0% 10%，用法 hsl(var(--ms-foreground))），
+ * 而 --doc-* 是完整颜色值，CSS 里没有 hex → 三元组的转换。库自己那层二级颜色变量
+ * （同样声明在 .markstream-vue 上、同样可覆写）接受完整颜色值，因此颜色统一从这里进。
+ */
+
+/* ── 1. 变量映射 ─────────────────────────────────────────────────────── */
+.markstream-vue {
+  /* 正文排版 */
+  --ms-font-sans: var(--doc-font, 'Manrope Variable', system-ui, sans-serif);
+  --ms-font-mono: var(--doc-code-font, 'IBM Plex Mono', monospace);
+  --ms-text-body: var(--doc-font-size, 14px);
+  --ms-leading-body: var(--doc-line-height, 1.85);
+
+  /* 标题字号 / 字重 / 行高。
+     article.css 没有 h5 / h6 规则，文档侧落到 vitepress 的预置样式（16px / 24px / 600 /
+     正文字体），这里照抄同一结果——同一份 Markdown 在两边必须一样，而不是把浏览器默认值
+     写成标题契约。 */
+  --ms-text-h1: var(--doc-h1-size, 1.9em);
+  --ms-text-h2: var(--doc-h2-size, 1.4em);
+  --ms-text-h3: var(--doc-h3-size, 1.16em);
+  --ms-text-h4: var(--doc-h4-size, 1.02em);
+  --ms-text-h5: 16px;
+  --ms-text-h6: 16px;
+  --ms-weight-h1: var(--doc-heading-weight, 650);
+  --ms-weight-h2: var(--doc-heading-weight, 650);
+  --ms-weight-h3: var(--doc-heading-weight, 650);
+  --ms-weight-h4: var(--doc-heading-weight, 650);
+  --ms-leading-h1: var(--doc-heading-line-height, 1.32);
+  --ms-leading-h2: var(--doc-heading-line-height, 1.32);
+  --ms-leading-h3: var(--doc-heading-line-height, 1.32);
+
+  /* 块间距：有 --doc-* 变量的用变量，其余按 article.css 的字面量照搬。
+     article.css 的 .vp-doc > * + * 只给相邻块的「下边距」一个 1.05em（选择器是 0,1,0），
+     子元素自己的 margin 规则（h2/h3/h4、引用块、表格…）会把它盖掉；这里的 flow-* 是
+     每个块自己的上/下外边距，折叠后的间距与文档一致。
+     标题的下边距：article.css 没有写，文档侧由 vp-doc.css 给（h2 16px、h3/h4 0）。 */
+  --ms-flow-paragraph-y: var(--doc-block-gap, 1.05em);
+  --ms-flow-heading-1-mt: 0;
+  --ms-flow-heading-1-mb: 1.1em;
+  --ms-flow-heading-2-mt: 2.1em;
+  --ms-flow-heading-2-mb: 16px;
+  --ms-flow-heading-3-mt: 1.7em;
+  --ms-flow-heading-3-mb: 0;
+  --ms-flow-heading-4-mt: 1.4em;
+  --ms-flow-heading-4-mb: 0;
+  --ms-flow-heading-5-mt: var(--doc-block-gap, 1.05em);
+  --ms-flow-heading-5-mb: 0;
+  --ms-flow-heading-6-mt: var(--doc-block-gap, 1.05em);
+  --ms-flow-heading-6-mb: 0;
+  --ms-flow-list-y: var(--doc-block-gap, 1.05em);
+  --ms-flow-list-item-y: var(--doc-li-gap, 0.35em);
+  --ms-flow-list-indent: var(--doc-list-indent, 1.35em);
+  --ms-flow-table-y: 1.5em;
+  --ms-flow-table-cell: var(--doc-cell-padding, 8px 10px);
+  --ms-flow-blockquote-y: 1.4em;
+  --ms-flow-hr-y: 2.4em;
+
+  /* 图片：库默认 24rem 上限（气泡里比气泡还宽），文档是 100% 自适应。
+     只收上限；min-width / min-height 留给库默认——那是「图还没加载」时的占位尺寸，
+     加载完成后库自己会加 .has-natural-size 把最小值收回 0。 */
+  --ms-size-image-max-width: 100%;
+
+  /* 颜色（二级变量层，接受完整颜色值） */
+  --link-color: var(--doc-link-color, var(--doc-accent-dark, var(--accent-dark, #12613e)));
+  --inline-code-bg: var(--doc-code-bg, #f1f3f0);
+  --inline-code-fg: var(--doc-code-color, #2c3a33);
+  --blockquote-fg: var(--doc-quote-color, #4a5459);
+  --code-bg: var(--doc-pre-bg, #fbfcfa);
+  --code-fg: var(--doc-pre-code-color, #26302a);
+  /* 列表符号：库默认是 50% 灰，文档跟随正文色 */
+  --list-marker: var(--doc-color, #23282b);
+  --list-counter-marker: var(--doc-color, #23282b);
+  /* 表头底色：文档表头只有一条 2px 下边框，没有底色 */
+  --table-header-bg: transparent;
+}
+
+/* ── 2. 补齐层：变量表达不了的 ──────────────────────────────────────── */
+/* 库把 .markstream-vue 同时挂在每个嵌套渲染器（引用块 / 列表项 / 表格单元格里的
+   内层 markdown-renderer）上；正文色只在最外层设，内层要留给祖先（例如引用块的
+   --blockquote-fg）去继承，否则内层会把引用块的文字色顶掉。 */
+.markstream-vue:not(.markstream-vue .markstream-vue) {
+  color: var(--doc-color, #23282b);
+  letter-spacing: var(--doc-letter-spacing, 0.002em);
+}
+
+/* 标题字体族 / 颜色 / 字距在库的变量层没有对应项；h4 比 h1~h3 略浅、h4~h6 没有行高变量。 */
+.markstream-vue .heading-node {
+  font-family: var(--doc-heading-font, Georgia, 'Times New Roman', 'Songti SC', serif);
+  color: var(--doc-heading-color, #1b2023);
+  letter-spacing: var(--doc-heading-letter-spacing, -0.01em);
+}
+
+.markstream-vue .heading-4 {
+  color: var(--doc-h4-color, #3c4549);
+  line-height: var(--doc-heading-line-height, 1.32);
+}
+
+/* 标题：h5 / h6 与文档侧一样退回正文字体（article.css 没有 h5 / h6 规则）。 */
+.markstream-vue .heading-5,
+.markstream-vue .heading-6 {
+  color: inherit;
+  font-family: inherit;
+  font-weight: 600;
+  letter-spacing: normal;
+  line-height: 24px;
+}
+
+/* h1 整条下横线、h2 短横线：--doc-h1-rule / --doc-h2-rule 是完整 border 简写，
+   而库的对应位置只接受颜色，简写塞不进去，只能落到规则上。 */
+.markstream-vue .heading-1 {
+  padding-bottom: 0.5em;
+  border-bottom: var(--doc-h1-rule, 2px solid #23282b);
+}
+
+.markstream-vue .heading-2::after {
+  display: block;
+  width: var(--doc-h2-rule-width, 2.2rem);
+  margin-top: 0.4em;
+  border-bottom: var(--doc-h2-rule, 2px solid var(--doc-accent, var(--accent, #1f8b5b)));
+  content: '';
+}
+
+/* 链接：库默认无下划线、悬停才加；文档是常驻下划线 + 半透明下划线色 + 500 字重
+   （字重来自 vp-doc.css，article.css 没写，但文档确实是这么渲染的）。 */
+.markstream-vue .link-node {
+  text-decoration: underline;
+  text-decoration-color: var(--doc-link-decoration-color, rgb(31 139 91 / 35%));
+  text-underline-offset: var(--doc-link-underline-offset, 3px);
+  font-weight: 500;
+}
+
+.markstream-vue .link-node:hover {
+  text-decoration-color: var(--doc-link-hover-color, var(--doc-accent, var(--accent, #1f8b5b)));
+}
+
+/* 引用块：padding 是完整简写、左边框是完整简写、斜体是固定值。
+   引用块里的段落嵌在内层 renderer 里，够不到直接的子选择器，按 node-slot 定位；
+   段落上下的留白文档侧是浏览器默认的 1em（article.css 没写）。 */
+.markstream-vue .blockquote {
+  padding: var(--doc-quote-padding, 0.2em 0 0.2em 1.15em);
+  border-left: var(--doc-quote-border, 3px solid var(--doc-accent, var(--accent, #1f8b5b)));
+  font-style: var(--doc-quote-style, italic);
+  margin-inline: 0;
+}
+
+.markstream-vue .blockquote .paragraph-node {
+  margin-block: 1em;
+}
+
+.markstream-vue .blockquote .node-slot:first-child .paragraph-node {
+  margin-top: 0;
+}
+
+.markstream-vue .blockquote .node-slot:last-child .paragraph-node {
+  margin-bottom: 0;
+}
+
+/* 行内代码：圆角 / 内边距 / 字号在库里是写死的。 */
+.markstream-vue .inline-code {
+  padding: 0.15em 0.4em;
+  border-radius: var(--doc-code-radius, 4px);
+  font-size: var(--doc-code-size, 0.88em);
+}
+
+/* 代码块：库自带的 <pre> 带一堆内联样式（主题底色 / SF Mono / 12px / max-height），
+   样式表改不动，所以 code_block 由我们自己的节点渲染（见 MarkstreamCodeBlock.vue）：
+   这里只按 --doc-pre-* 落样式。pre 自身的文字色不设，交给 pre code（文档也是这么分的）。 */
+.markstream-vue pre {
+  margin: 1.4em 0;
+  padding: var(--doc-pre-padding, 14px 16px);
+  overflow-x: auto;
+  /* 代码行按文档的处理：不折行、横向滚动（气泡根的 overflow-wrap: anywhere 不跟随进来）。 */
+  overflow-wrap: normal;
+  border: var(--doc-pre-border, 1px solid #e3e7e3);
+  border-radius: var(--doc-pre-radius, 10px);
+  background: var(--doc-pre-bg, #fbfcfa);
+  line-height: var(--doc-pre-line-height, 1.65);
+}
+
+.markstream-vue pre code {
+  padding: 0;
+  border-radius: var(--doc-code-radius, 4px);
+  background: none;
+  color: var(--doc-pre-code-color, #26302a);
+  font-family: var(--doc-code-font, 'IBM Plex Mono', monospace);
+  font-size: var(--doc-pre-code-size, 0.86em);
+}
+
+.markstream-vue strong,
+.markstream-vue .strong-node {
+  color: var(--doc-strong-color, #1b2023);
+  font-weight: var(--doc-strong-weight, 720);
+}
+
+/* 表格：库用 fixed 布局 + separate 边框 + 圆角 + 阴影 + 表头底色，
+   文档是 auto 布局 + collapse + 2px 表头下框 + 1px 单元格下框 + 斑马纹。 */
+.markstream-vue .table-node {
+  width: 100%;
+  table-layout: auto;
+  overflow: visible;
+  border: 0;
+  border-collapse: collapse;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font-size: var(--doc-table-size, 0.95em);
+}
+
+.markstream-vue .table-node th,
+.markstream-vue .table-node td {
+  /* 单元格下边框按文档走；库默认的 overflow-wrap: break-word 留着（气泡里更抗顶宽）。 */
+  border-right: 0;
+  border-bottom: var(--doc-td-rule, 1px solid #e7ebe6);
+}
+
+.markstream-vue .table-node tbody td {
+  padding: var(--doc-cell-padding, 8px 10px);
+  vertical-align: top;
+}
+
+.markstream-vue .table-node thead th {
+  padding: var(--doc-cell-padding, 8px 10px);
+  border-bottom: var(--doc-th-rule, 2px solid #23282b);
+  background-color: transparent;
+  color: var(--doc-th-color, #1b2023);
+  font-weight: var(--doc-th-weight, 700);
+  text-align: left;
+}
+
+.markstream-vue .table-node tbody tr:nth-child(even) {
+  background-color: var(--doc-row-alt-bg, #fafbf9);
+}
+
+.markstream-vue .table-node tbody tr:hover {
+  background-color: var(--doc-row-alt-bg, #fafbf9);
+}
+
+/* 表格外层滚动容器：库预留了常驻滚动条槽（无溢出时也吃掉 10px），文档没有。 */
+.markstream-vue .table-node-wrapper {
+  scrollbar-gutter: auto;
+}
+
+/* 列表项：库给每项都加了上/下外边距与 6px 左内边距，文档只有「兄弟项之间」一条上间距。 */
+.markstream-vue .list-item {
+  padding-left: 0;
+  margin-block: 0;
+}
+
+.markstream-vue .list-item + .list-item {
+  margin-top: var(--ms-flow-list-item-y);
+}
+
+/* 嵌套列表在文档侧贴紧父项（.vp-doc li > ul 只留 8px 上间距），不跟外层列表同一个 flow 值。 */
+.markstream-vue .list-item .list-node {
+  margin-block: 8px 0;
+}
+
+/* 分隔线：--doc-hr-rule 同样是完整简写。 */
+.markstream-vue .hr-node {
+  border: 0;
+  border-top: var(--doc-hr-rule, 1px solid #e3e7e3);
+}
+
+/* 图片：库把上限放在 inline-block 的 .image-node-container 上，而图片自身是 max-width: 100%——
+   百分比上限落在 shrink-to-fit 容器上会算成 0。改成 block 容器（文档侧 img 也是 display: block），
+   上限就落在段落宽度上，图片按 100% 自适应；气泡里再单独收紧一次。 */
+.markstream-vue .image-node-container {
+  display: block;
+  max-width: 100%;
+}
+
+.markstream-vue .image-node__img {
+  max-width: 100%;
+  border-radius: var(--doc-img-radius, 8px);
+}
+
+/* 任务清单复选框：库自绘 SVG，文档是只读 input（.vp-doc .task-checkbox）。
+   间距 / 对齐 / 勾选色都按文档那一套走。 */
+.markstream-vue .checkbox-node {
+  margin-right: var(--doc-checkbox-gap, 7px);
+  vertical-align: -2px;
+}
+
+/* 库的图标固定 16px；文档的方框是 13px，这里按 1em 跟字号走。 */
+.markstream-vue .checkbox-icon {
+  width: 1em;
+  height: 1em;
+}
+
+.markstream-vue .checkbox-unchecked {
+  color: var(--doc-quote-color, #4a5459);
+}
+
+.markstream-vue .checkbox-checked {
+  color: var(--doc-accent, var(--accent, #1f8b5b));
+}
+
+/* 库把「带复选框的列表项」整行左移一格补齐被去掉的项目符号；文档不做这个补偿
+   （.vp-doc li.task-list-item 只去掉符号），所以这里收回 0。
+   已勾选项的置灰 + 删除线同样照文档（detail.css 的 .is-checked）走。 */
+.markstream-vue li:has(.checkbox-node) {
+  margin-left: 0;
+}
+
+.markstream-vue li:has(.checkbox-checked) {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+/* ── 3. Agent 气泡内含（替代原 .agent-message .vp-doc 的收敛规则） ────── */
+/* 气泡里是紧凑排版：字号 / 行高沿用面板既有取值，不跟随文档的 14px / 1.85。
+   color: inherit 同样只在最外层生效（见上面的 :not 说明），气泡配色由气泡自己决定。 */
+.agent-panel .markstream-vue:not(.markstream-vue .markstream-vue) {
+  --ms-text-body: 13px;
+  --ms-leading-body: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+
+/* 宽内容在气泡内部消化：代码块 / 表格横向滚动，图片缩到气泡宽度，任何一项都不得把气泡顶宽。 */
+.agent-panel .markstream-vue pre,
+.agent-panel .markstream-vue .table-node-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.agent-panel .markstream-vue .image-node__img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* 思考区块：契约与正文气泡共用，只压一档字号；折叠时不占用高度。 */
+.agent-panel .agent-thought-body .markstream-vue:not(.markstream-vue .markstream-vue) {
+  --ms-text-body: 12px;
+  --ms-leading-body: 1.55;
+  --ms-text-h1: 15px;
+  --ms-text-h2: 14px;
+  --ms-text-h3: 13px;
+  --ms-text-h4: 12.5px;
+  color: inherit;
+}

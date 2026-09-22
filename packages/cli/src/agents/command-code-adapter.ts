@@ -2,7 +2,7 @@ import type { AgentContext, AgentTask } from '@zephyr-kanban/core'
 import { WORKTREES_SUBDIR, ZEPHYR_DIR } from '@zephyr-kanban/core/domain/git'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { jsonSessionId, ProcessAgentAdapter } from './process-adapter.js'
+import { jsonSessionId, ProcessAgentAdapter, type AgentOutputFragment } from './process-adapter.js'
 
 /**
  * 只读审查常用的命令白名单。command-code 的 dont-ask 是 fail-closed：
@@ -83,17 +83,31 @@ export class CommandCodeAdapter extends ProcessAgentAdapter {
     writeFileSync(file, `${JSON.stringify({ permissions: { allow: REVIEW_ALLOW_RULES } }, null, 2)}\n`, 'utf8')
   }
 
-  protected override parseStdoutText(line: string): readonly string[] | null {
+  /**
+   * `cmd --output-format json` 是 NDJSON 事件流：思考与正文各自成对的增量子帧，
+   * 末尾再补一行 result 汇总。只消费增量帧；result 交给摘要逻辑，
+   * 若在此重复发出会让同一段回答渲染两遍。
+   *
+   * 帧词汇（实测 cmd v1.58.1）：
+   *   thinking_start → thinking_delta* → thinking_end
+   *   text_delta*（正文）→ message_update/message_end（累积内容回显，须忽略）
+   */
+  protected override parseStdoutFragments(line: string): readonly AgentOutputFragment[] | null {
+    let value: Record<string, unknown>
     try {
-      const value = JSON.parse(line) as Record<string, unknown>
-      // 事件帧（tool_running 等）的增量格式官方未完整公开，只展示最终答复。
-      if (value.type === 'result' && typeof value.finalText === 'string' && value.finalText.trim() !== '') {
-        return [value.finalText]
-      }
-      return []
+      value = JSON.parse(line) as Record<string, unknown>
     } catch {
       return null
     }
+    if (value.type !== 'event') return []
+    const event = typeof value.event === 'object' && value.event !== null
+      ? value.event as Record<string, unknown>
+      : null
+    const delta = typeof event?.delta === 'string' ? event.delta : ''
+    if (delta === '') return []
+    if (event?.type === 'thinking_delta') return [{ text: delta, stream: 'reasoning', granularity: 'delta' }]
+    if (event?.type === 'text_delta') return [{ text: delta, granularity: 'delta' }]
+    return []
   }
 
   private permissionArgs(task: AgentTask): readonly string[] {

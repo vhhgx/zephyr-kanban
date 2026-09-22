@@ -194,11 +194,11 @@ export const api = {
   async createRequirementSession(projectId: string | null, title = ''): Promise<RequirementSession> {
     return (await request<{ session: RequirementSession }>('/api/v1/requirement-sessions', { method: 'POST', body: JSON.stringify({ projectId, title }) })).session
   },
-  async requirementSession(id: string): Promise<{ session: RequirementSession; messages: readonly { id:string; sessionId:string; role:string; content:string; createdAt:number }[] }> {
+  async requirementSession(id: string): Promise<{ session: RequirementSession; messages: readonly { id:string; sessionId:string; role:string; content:string; channel?:'answer'|'reasoning'|null; createdAt:number }[] }> {
     return await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}`)
   },
-  async addRequirementMessage(id: string, role: 'user'|'assistant'|'system', content: string): Promise<{ id: string }> {
-    return (await request<{ message: { id: string } }>(`/api/v1/requirement-sessions/${encodeURIComponent(id)}/messages`, { method:'POST', body: JSON.stringify({ role, content }) })).message
+  async addRequirementMessage(id: string, role: 'user'|'assistant'|'system', content: string, channel?: 'answer'|'reasoning'): Promise<{ id: string }> {
+    return (await request<{ message: { id: string } }>(`/api/v1/requirement-sessions/${encodeURIComponent(id)}/messages`, { method:'POST', body: JSON.stringify({ role, content, ...(channel === undefined ? {} : { channel }) }) })).message
   },
   async updateRequirementMessage(id: string, messageId: string, content: string): Promise<void> {
     await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`, { method:'PATCH', body: JSON.stringify({ content }) })

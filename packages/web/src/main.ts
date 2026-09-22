@@ -1,16 +1,20 @@
-import '@fontsource-variable/manrope'
+import '@fontsource-variable/inter'
 import '@fontsource/ibm-plex-mono/500.css'
 import '@xterm/xterm/css/xterm.css'
 import 'vitepress/dist/client/theme-default/styles/base.css'
 import 'vitepress/dist/client/theme-default/styles/components/vp-doc.css'
+// 流式渲染器（Agent 控制台用）的样式必须在我们的分区样式之前加载，否则主题层压不住它。
+import 'markstream-vue/index.css'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router/index.ts'
 import './styles/article.css'
+// markstream 的主题层：把 --doc-* 契约搬到流式渲染器上，紧跟 article.css。
+import './styles/markstream.css'
 // 分区样式表：import 顺序即级联顺序，不可调整。
-// 每个文件都是原 main.css 的连续切片（见各文件头部注释的行号区间），
-// 顺序调整或跨文件搬动规则都会改变渲染结果。
+// 这些文件最初由 main.css 按连续行区间切出（见各文件头部注释的行号区间），
+// 之后各自独立演进；顺序调整或跨文件搬动规则仍会改变渲染结果。
 import './styles/tokens.css'
 import './styles/base.css'
 import './styles/shell.css'
