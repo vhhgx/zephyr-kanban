@@ -1,5 +1,6 @@
-/* responsive.css — 响应式断点收尾与顶栏操作项目 chip。
-   由原 main.css 第 4348–4477 行原样切出。
+/* responsive.css — 响应式断点收尾（620 / 880 / 1100）与关键帧。
+   由原 main.css 第 4348–4477 行原样切出；混在本文件里的非响应式卡片规则
+   （卡片 h3 / 摘要 / 页脚、进度条、项目徽标与路径行）属误置，主题改造时搬去 shell.css。
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
 /* Responsive workbench polish: keep actions discoverable without stealing board space. */
 .detail-panel {
@@ -10,9 +11,6 @@
 .eyebrow { color: #5e6a61; }
 .dialog-positioner.knowledge-positioner { z-index: var(--z-knowledge); }
 .dialog-positioner.notification-positioner { z-index: var(--z-notification); }
-.board-card h3 { font-size: 14px; line-height: 20px; }
-.card-summary { color: #5f6b62; font-size: 12px; line-height: 18px; }
-.card-footer-muted { color: #7a867d; }
 
 .button:active,
 .icon-button:active,
@@ -91,8 +89,6 @@
     transform: translateY(24px);
   }
 }
-.feature-progress { display:flex; flex-wrap:wrap; gap:6px 10px; margin-top:8px; font-size:11px; color:var(--muted); }
-.feature-progress strong { color:var(--accent); font-weight:600; }
 .selected-document { max-width:220px; overflow:hidden; color:var(--ink-muted); font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
 .document-picker-popover { position:absolute; z-index:12; bottom:calc(100% + 8px); left:0; display:grid; gap:5px; width:min(360px, calc(100vw - 40px)); max-height:280px; padding:10px; overflow:auto; border:1px solid var(--line-strong); border-radius:10px; background:var(--paper); box-shadow:0 12px 30px rgb(24 34 27 / 18%); }
 .document-picker-popover > input { height:32px; padding:0 9px; border:1px solid var(--line-strong); border-radius:6px; }
@@ -102,30 +98,4 @@
 .agent-history-toggle { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 22px 8px; }
 .agent-history li { cursor:pointer; }
 .agent-history li:hover, .agent-history li.selected { background:var(--wash); }
-
-/* 顶栏极简操作项目 chip:替代切换器,点击弹项目菜单。 *//* 项目卡上的「操作中」徽标与路径行。 */
-.active-project-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: #e6f3ea;
-  color: #2f7a4d;
-  font-size: 9px;
-  font-weight: 700;
-}
-
-.board-card[data-type='project'] .active-project-badge { background: rgb(96 202 140 / 18%); color: #8fe0b4; }
-
-.project-path-line {
-  margin: 4px 0 0;
-  overflow: hidden;
-  color: #8b938c;
-  font: 9px/14px 'IBM Plex Mono', monospace;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.board-card[data-type='project'] .project-path-line { color: #9fb3a6; }
 

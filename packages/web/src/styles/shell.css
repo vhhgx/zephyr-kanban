@@ -1,7 +1,23 @@
 /* shell.css — 顶栏、状态胶囊、执行队列浮窗、看板网格、列与卡片外观。
    由原 main.css 第 145–1140 行原样切出。
+   共享按钮原语已搬去 base.css；卡片类型配色与项目卡外观由 dialogs.css 搬入本文件。
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
-/* 单一顶栏：品牌、项目、状态胶囊、窗口、面板开关与动作全部收敛于此。 */
+/* 应用外壳：整页画布。氛围光是两层极淡的径向渐变，框架层与卡片浮在它上面。
+   原先这条规则在 base.css，属误置，随本次主题改造搬到这里。 */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  background-color: var(--canvas);
+  background-image:
+    radial-gradient(circle at 10% 20%, rgb(139 92 246 / 3%) 0%, transparent 40%),
+    radial-gradient(circle at 90% 80%, rgb(16 185 129 / 2%) 0%, transparent 40%);
+}
+
+/* 单一顶栏：品牌、项目、状态胶囊、窗口、面板开关与动作全部收敛于此。
+   框架层用磨砂玻璃（原型 .topbar）：半透明白 + blur + 发丝下边线。
+   玻璃只属于框架层（顶栏/底部坞/浮层），卡片一律不加 backdrop-filter。 */
 .topbar {
   display: flex;
   flex: none;
@@ -9,8 +25,13 @@
   gap: 10px;
   min-height: 52px;
   padding: 0 14px;
-  border-bottom: 1px solid #e7ebe5;
-  background: #fbfcfa;
+  border-bottom: 1px solid rgb(0 0 0 / 6%);
+  background: rgb(255 255 255 / 40%);
+  backdrop-filter: blur(24px);
+  /* 原型只有一条发丝下边线。但白色玻璃无论多不透，盖在近白画布上都是同一个亮度
+     （40% → 250、70% → 252、100% → 255），所以光靠它读不出层次。用一道极紧的下投影
+     代替：够辨识，又不至于把顶栏压得拥挤；删掉这一行即回到原型原样。 */
+  box-shadow: 0 1px 3px rgb(0 0 0 / 4%);
 }
 
 .topbar-brand {
@@ -23,7 +44,7 @@
 
 .topbar-brand strong {
   font-size: 14px;
-  font-weight: 760;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 
@@ -34,10 +55,10 @@
   width: 26px;
   height: 26px;
   place-items: center;
-  border: 1px solid #dde4dd;
-  border-radius: 7px;
-  background: linear-gradient(140deg, #eaf2ec, #d9e7dc);
-  color: #35785a;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 70%);
+  color: var(--ink);
 }
 
 .empty-mark {
@@ -52,15 +73,16 @@
   margin: 0;
 }
 
+/* 状态胶囊：原型的 .tb-capsule —— 3% 中性底 + 同色描边 + 12px 圆角。 */
 .status-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 26px;
   padding: 0 10px;
-  border: 1px solid #e7ebe5;
-  border-radius: 999px;
-  background: var(--paper);
+  border: 1px solid rgb(0 0 0 / 3%);
+  border-radius: 12px;
+  background: rgb(0 0 0 / 3%);
   color: var(--ink-muted);
 }
 
@@ -68,25 +90,25 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .status-chip dd {
   margin: 0;
-  color: #303631;
+  color: var(--ink);
   font: 11px/1 'IBM Plex Mono', monospace;
 }
 
-/* 「执行中」胶囊同时是执行队列浮窗的触发按钮。 */
+/* 「执行中」胶囊同时是执行队列浮窗的触发按钮：染上执行中那支类型色。 */
 .status-chip.is-queue {
-  border-color: #dce8df;
-  background: #eef4ef;
+  border-color: rgba(var(--rgb-fea), .18);
+  background: rgba(var(--rgb-fea), .08);
   cursor: pointer;
   transition: background 200ms ease;
 }
 
 .status-chip.is-queue:hover {
-  background: #e0ece4;
+  background: rgba(var(--rgb-fea), .16);
 }
 
 .status-chip.is-queue dd em {
@@ -100,6 +122,8 @@
   min-width: 8px;
 }
 
+/* 已打开窗口的恢复胶囊（渲染在底部坞里，样式跟坞走）。取原型 .dock-pill 的两态：
+   活动 = 白底 + 2px 阴影，最小化 = 中性底 + 灰字。 */
 .window-pills {
   display: flex;
   align-items: center;
@@ -112,22 +136,31 @@
   gap: 5px;
   height: 26px;
   padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: #e6efe9;
-  color: #35624a;
-  font: 10px/1 'IBM Plex Mono', monospace;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 4%);
+  font: 11px/1 'IBM Plex Mono', monospace;
   cursor: pointer;
-  transition: background 200ms ease;
+  transition: box-shadow 200ms ease, background 200ms ease;
 }
 
 .window-pills button:hover {
-  background: #d8e6dc;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 8%);
+}
+
+/* 已上墙（未最小化）的窗口：accent 发丝描边，跟坞里的启动胶囊区分开。 */
+.window-pills button.shown {
+  border-color: rgba(var(--rgb-fea), .28);
+  box-shadow: 0 2px 8px rgba(var(--rgb-fea), .12);
 }
 
 .window-pills button.minimized {
-  background: #f0f2ef;
-  color: #8a948d;
+  border-color: transparent;
+  background: rgb(0 0 0 / 3%);
+  color: var(--ink-ter);
+  box-shadow: none;
 }
 
 .topbar-tools {
@@ -136,25 +169,27 @@
   align-items: center;
   gap: 2px;
   padding-left: 8px;
-  border-left: 1px solid #e7ebe5;
+  border-left: 1px solid var(--line);
 }
 
+/* 工具按钮：原型 .tb-icon —— 32×32、8px 圆角、半透明白底 + 发丝描边，悬停转纯白。 */
 .tool-button {
   display: grid;
   place-items: center;
   width: 32px;
   height: 32px;
-  border: 0;
+  border: 1px solid var(--glass-border);
   border-radius: 8px;
-  background: transparent;
-  color: #5c655e;
+  background: rgb(255 255 255 / 50%);
+  color: var(--ink-muted);
   cursor: pointer;
-  transition: background 180ms ease, color 180ms ease;
+  transition: background 180ms ease, border-color 180ms ease, color 180ms ease;
 }
 
 .tool-button:hover {
-  background: #edf1ec;
-  color: #2c332e;
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--ink);
 }
 
 .tool-button:active {
@@ -184,63 +219,14 @@
   min-height: 0;
 }
 
-.button,
-.icon-button {
-  border: 1px solid transparent;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background 220ms cubic-bezier(.32,.72,0,1), border-color 220ms cubic-bezier(.32,.72,0,1), color 220ms cubic-bezier(.32,.72,0,1), transform 220ms cubic-bezier(.32,.72,0,1);
-}
-
-.button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 38px;
-  padding: 0 12px;
-  font-size: 12px;
-  font-weight: 720;
-  white-space: nowrap;
-}
-
-.button-primary {
-  border-color: #176f49;
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.button-secondary {
-  border-color: var(--line-strong);
-  background: var(--paper);
-  color: #4d554f;
-}
-
-.button:disabled {
-  cursor: not-allowed;
-  opacity: .55;
-}
-
-.icon-button {
-  display: grid;
-  flex: 0 0 auto;
-  width: 38px;
-  height: 38px;
-  place-items: center;
-  padding: 0;
-  border-color: var(--line);
-  background: var(--paper);
-  color: #5c655e;
-}
-
 .board-stage {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  /* 给底部执行坞留出空间，避免最后一行卡片被遮。 */
-  padding-bottom: 42px;
+  /* 给底部执行坞（44px）留出空间，避免最后一行卡片被遮。 */
+  padding-bottom: 44px;
 }
 
 /* 执行队列浮窗 */
@@ -382,7 +368,7 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-color: #b8beb8 transparent;
+  scrollbar-color: rgb(0 0 0 / 16%) transparent;
   scrollbar-width: thin;
 }
 
@@ -396,13 +382,17 @@
 .card-list::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
-  background: #b8c1b9;
+  background: rgb(0 0 0 / 16%);
   background-clip: padding-box;
 }
 
 .board-grid {
   display: grid;
-  grid-template-columns: repeat(9, 300px);
+  /* 轨道数量由子元素数量决定，不写死数字：全局快照会排除 archive 列，
+     写死数字会多出一条没有子元素的空轨道（第 9 列右侧那节空白即由此而来）。
+     列宽走 --col-width，由顶栏的「列宽」档位设置。 */
+  grid-auto-flow: column;
+  grid-auto-columns: var(--col-width, 300px);
   align-items: stretch;
   min-width: max-content;
   min-height: 100%;
@@ -411,58 +401,76 @@
 .card-labels {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 9px;
+  gap: 6px;
 }
 
+/* 标签：原型 .tag —— 白底 + 6% 发丝描边 + 6px 圆角，字号回到正文族（不再用等宽体）。 */
 .card-labels span {
   max-width: 100%;
-  padding: 2px 6px;
+  padding: 2px 8px;
   overflow: hidden;
-  border: 1px solid #dfe3de;
-  border-radius: 3px;
-  background: #f0f2ee;
-  color: #4d5a50;
-  font: 10px/16px 'IBM Plex Mono', monospace;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgb(255 255 255 / 70%);
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* 项目名标签：与其余标签同一配方（原型 .tag：白 70% 底 + 6% 发丝描边），不额外加重。 */
 .card-labels .project-chip {
-  border-color: #c9ddd0;
-  background: #e5f0e8;
-  color: #315c43;
+  border-color: var(--line);
+  background: rgb(255 255 255 / 70%);
+  color: var(--ink-muted);
 }
 
-.priority-chip[data-priority='high'] { background: #b94d43; color: #ffffff; }
-.priority-chip[data-priority='medium'] { background: #c88a27; color: #ffffff; }
-.priority-chip[data-priority='low'] { background: #4e7f9d; color: #ffffff; }
+/* 优先级标签：原型 .tag-high 的配方 —— 类型色文字 + 该色 8% 底，无描边。
+   high 即原型取值（缺陷红）；medium/low 同法派生到琥珀与信息蓝。 */
+.priority-chip[data-priority='high'] { border-color: transparent; background: rgba(var(--rgb-bug), .08); color: var(--danger); font-weight: 600; }
+.priority-chip[data-priority='medium'] { border-color: transparent; background: rgba(var(--rgb-mem), .1); color: #8a6a2f; font-weight: 600; }
+.priority-chip[data-priority='low'] { border-color: transparent; background: rgba(var(--rgb-req), .08); color: #3e6a96; font-weight: 600; }
 
+/* 列：不再自带底色（连同 :nth-child(even) 的交替底色一起去掉），
+   让 .app-shell 的氛围光直接透上来，与原型一致。 */
 .board-column {
   display: grid;
-  grid-template-rows: 47px 1px minmax(0, 1fr);
-  width: 300px;
+  /* 列间竖线与表头下的彩色横线都已去掉：分隔完全由留白承担（原型即如此，
+     它靠 gap 而不是线）。故行定义从 47px 1px 1fr 变为两行。 */
+  grid-template-rows: 47px minmax(0, 1fr);
+  width: var(--col-width, 300px);
   min-height: 100%;
   padding: 0 10px 14px;
-  border-right: 1px solid var(--line);
-  background: #f5f6f2;
   transition: background 140ms ease;
 }
 
-.board-column:nth-child(even) {
-  background: #f8f9f6;
-}
-
+/* 拖拽落点视觉本轮冻结，不做任何改动。 */
 .board-column.is-drop-target {
   background: #e9f5ee;
 }
 
 .column-header {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto auto;
+  /* 原型列头只有「名称 (key) + 等宽计数」，没有序号列，故去掉原来的 24px 序号位。 */
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 7px;
   padding: 0 3px;
+}
+
+.column-header h2 {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+/* 原型把列名与列 key 放在同一行：`项目 (project)`。key 不额外加重，随 h2 继承。 */
+.column-key {
+  color: var(--ink-ter);
+  font-weight: 500;
 }
 
 /* 列标题右侧的快速建卡按钮（需求池/待开发）。 */
@@ -475,15 +483,15 @@
   border: 1px dashed var(--line-strong);
   border-radius: 6px;
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--ink-ter);
   cursor: pointer;
 }
 
 .column-add:hover,
 .column-add:focus-visible {
   border-color: var(--accent);
-  background: #eef5f0;
-  color: var(--accent);
+  background: rgb(255 255 255 / 70%);
+  color: var(--accent-dark);
 }
 
 /* 快速建卡输入框：出现在列顶部（即新卡位置）。 */
@@ -499,9 +507,10 @@
   border: 1px solid var(--accent);
   border-radius: 8px;
   outline: 0;
-  background: #ffffff;
+  background: var(--paper);
   color: var(--ink);
   font-size: 12px;
+  box-shadow: 0 0 0 3px rgb(16 185 129 / 12%);
 }
 
 /* 项目列底部的添加项目按钮（与卡片同宽）。 */
@@ -513,9 +522,9 @@
   gap: 7px;
   margin-top: 8px;
   border: 1px dashed var(--line-strong);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-muted);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 35%);
+  color: var(--ink-ter);
   font-size: 12px;
   cursor: pointer;
 }
@@ -523,61 +532,33 @@
 .add-project-card:hover,
 .add-project-card:focus-visible {
   border-color: var(--accent);
-  background: #f2f7f3;
+  background: rgb(255 255 255 / 70%);
   color: var(--accent-dark);
 }
 
-.column-index,
+/* 列计数 / 卡片编号：等宽体只承担编号与计数（原型同款分工）。 */
 .column-count,
 .card-id {
-  color: #929992;
+  color: var(--ink-ter);
   font: 9px/14px 'IBM Plex Mono', monospace;
 }
 
-/* 卡片编号徽标：类型缩写 + 项目内序号（REQ-01），替代无意义 hex 片段。 */
-.card-id {
-  margin-left: auto;
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: #f2f4f1;
-}
-
-.column-header h2 {
-  margin: 0;
-  color: #3a413c;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 760;
-}
-
+/* 列计数：原型只给一个等宽数字（无圆底、无描边）。 */
 .column-count {
   display: grid;
   min-width: 24px;
   height: 24px;
   place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  background: #ffffff;
-  color: #59615b;
+  color: var(--ink-ter);
+  font: 12px/14px 'IBM Plex Mono', monospace;
 }
 
-.column-rule {
-  background: var(--line);
-}
-
-.board-column[data-column='dev'] .column-rule,
-.board-column[data-column='ready'] .column-rule {
-  background: var(--accent);
-}
-
-.board-column[data-column='review'] .column-rule,
-.board-column[data-column='test'] .column-rule {
-  background: var(--warning);
-}
-
-.board-column[data-column='release'] .column-rule {
-  background: var(--info);
+/* 卡片编号：原型 .c-id —— 等宽 11px 的墨色三级字，不再有胶囊底。 */
+.card-id {
+  margin-left: auto;
+  flex: none;
+  color: var(--ink-ter);
+  font: 11px/14px 'IBM Plex Mono', monospace;
 }
 
 .card-list {
@@ -585,26 +566,91 @@
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   padding-top: 10px;
   overflow-y: auto;
 }
 
+/* 卡片：本轮视觉的核心。类型色收敛到一个变量 --card-rgb（型如 `225, 29, 72`），
+   右上角弥散光、悬停阴影与悬停描边全部由它派生；--card-color 是这个颜色的 hex 形式，
+   给指示灯这类需要实心色的地方用。
+   本段原先在 dialogs.css（属误置），随主题改造搬回看板层；
+   原 overlays.css 里那条 `.board-card:not([data-type='project']):hover` 也并入下面的悬停规则。 */
 .board-card {
+  --card-rgb: 0, 0, 0;
+  --card-color: var(--ink-ter);
   position: relative;
   flex: 0 0 auto;
   width: 100%;
-  padding: 13px 14px 12px;
+  padding: 16px;
   overflow: hidden;
-  border: 1px solid #e3e8e2;
+  border: 1px solid var(--glass-border);
   border-radius: 12px;
-  background: var(--paper);
-  box-shadow: 0 1px 2px rgb(25 34 28 / 4%), 0 4px 14px rgb(25 34 28 / 5%);
+  background: var(--glass-bg);
+  box-shadow: inset 0 1px 1px #ffffff, 0 4px 12px -4px rgb(0 0 0 / 4%);
+  color: var(--ink);
   cursor: grab;
-  color: inherit;
   font: inherit;
   text-align: left;
-  transition: transform 260ms cubic-bezier(.32,.72,0,1), border-color 220ms cubic-bezier(.32,.72,0,1), box-shadow 260ms cubic-bezier(.32,.72,0,1), opacity 220ms cubic-bezier(.32,.72,0,1);
+  transition: transform 200ms cubic-bezier(.16, 1, .3, 1), border-color 200ms cubic-bezier(.16, 1, .3, 1), background 200ms cubic-bezier(.16, 1, .3, 1), box-shadow 200ms cubic-bezier(.16, 1, .3, 1), opacity 220ms ease;
+}
+
+/* 角部弥散光：右上角 140×140 的极淡类型色，被 overflow 裁在圆角内。
+   注意这里必须写 rgba(var(--card-rgb), a)：类型色变量是逗号分隔三元组。 */
+.board-card::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 140px;
+  height: 140px;
+  border-radius: 0 12px 0 0;
+  background: radial-gradient(circle at top right, rgba(var(--card-rgb), .08), transparent 70%);
+  content: '';
+  opacity: .8;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+@media (hover: hover) {
+  .board-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(var(--card-rgb), .1);
+    background: var(--glass-hover);
+    box-shadow: inset 0 1px 1px #ffffff, 0 8px 24px -6px rgba(var(--card-rgb), .15);
+  }
+
+  .board-card:hover::before {
+    opacity: 1;
+  }
+}
+
+/* 卡片类型 → 颜色。属性由 CardItem.vue 写在根节点上。 */
+.board-card[data-type='project'] { --card-rgb: var(--rgb-prj); --card-color: var(--c-prj); }
+.board-card[data-type='requirement'] { --card-rgb: var(--rgb-req); --card-color: var(--c-req); }
+.board-card[data-type='feature'] { --card-rgb: var(--rgb-fea); --card-color: var(--c-fea); }
+.board-card[data-type='bug'] { --card-rgb: var(--rgb-bug); --card-color: var(--c-bug); }
+.board-card[data-type='task'] { --card-rgb: var(--rgb-tsk); --card-color: var(--c-tsk); }
+.board-card[data-type='acceptance'] { --card-rgb: var(--rgb-acc); --card-color: var(--c-acc); }
+.board-card[data-type='memo'] { --card-rgb: var(--rgb-mem); --card-color: var(--c-mem); }
+
+/* 项目卡不再走深色底：与其它卡同一种浅色玻璃面，类型色由紫色弥散光承担。 */
+.board-card[data-type='project'] {
+  cursor: default;
+}
+
+/* 卡片被拖走/正在搬动时的降透明遮罩。内容层抬到 z-index 1 之后，
+   这层必须跟着抬到 2，否则白纱会被内容盖住（原先是靠自动层序生效的）。 */
+.board-card.is-dragging {
+  opacity: .45;
+  transform: rotate(.4deg) scale(.985);
+}
+
+.board-card.is-pending::after {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  content: '';
+  background: rgb(255 255 255 / 58%);
 }
 
 .card-context-menu {
@@ -657,9 +703,16 @@
   background: #eef2ed;
 }
 
+/* 卡片内容层：抬到弥散光之上（原型给每个内容块写 z-index: 1；
+   这里等价地写在唯一的容器上）。卡内间距统一走 14px 的 flex gap，
+   所以下面各块的 margin 一律归零。 */
 .card-open {
-  display: block;
+  position: relative;
+  z-index: 1;
+  display: flex;
   width: 100%;
+  flex-direction: column;
+  gap: 14px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -669,40 +722,194 @@
   cursor: inherit;
 }
 
-/* 项目卡按项目状态着色：暂停=琥珀描边，归档=灰色降透明。 */
+.card-meta,
+.type-chip,
+.card-footer {
+  display: flex;
+  align-items: center;
+}
+
+.card-meta {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 类型胶囊：原型的 .c-type —— 中性底 + 发丝描边，彩度只由指示灯承担。 */
+.type-chip {
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid rgb(0 0 0 / 4%);
+  border-radius: 6px;
+  background: rgb(0 0 0 / 2%);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+/* 指示灯：6px 圆点 + 4px 的类型色光晕（原型 .c-type-dot）。 */
+.type-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--card-color);
+  box-shadow: 0 0 4px rgba(var(--card-rgb), .6);
+}
+
+.board-card h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 19px;
+  font-weight: 500;
+}
+
+/* 项目卡上的「操作中」徽标与路径行（原先在 responsive.css，属误置：它们不是响应式规则）。
+   状态徽章原型没有对应物，按元信息徽章的配方做描边胶囊（白 70% 底 + 6% 发丝描边），
+   状态色只交给图标（--accent）。 */
+.active-project-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgb(255 255 255 / 70%);
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.active-project-badge svg {
+  color: var(--accent);
+}
+
+.project-path-line {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-ter);
+  font: 10px/15px 'IBM Plex Mono', monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 功能进度条：原型 .progress-row / .p-track / .p-fill（4px，翡翠绿填充）。 */
+.feature-progress {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-ter);
+  font-size: 11px;
+}
+
+.p-track {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(0 0 0 / 6%);
+}
+
+.p-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.card-summary {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.card-footer {
+  gap: 5px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px dashed rgb(0 0 0 / 8%);
+  color: var(--ink-ter);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.card-footer span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-footer-muted {
+  color: var(--ink-ter);
+}
+
+/* 空列提示。 */
+.column-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 64px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  color: var(--ink-ter);
+  font: 10px/16px 'IBM Plex Mono', monospace;
+  text-transform: uppercase;
+}
+
+.column-empty span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 18%);
+}
+
+/* 项目卡按项目状态着色：暂停=琥珀描边 + 左侧琥珀标，归档=灰色标 + 降透明。
+   这两条与悬停规则同特异性且在后，因此悬停不会抹掉状态标识。 */
 .board-card[data-project-status='paused'] {
-  border-color: #dfc48f;
-  box-shadow: inset 3px 0 0 #e0a83c;
+  border-color: rgba(var(--rgb-mem), .32);
+  box-shadow: inset 3px 0 0 var(--warning), inset 0 1px 1px #ffffff, 0 4px 12px -4px rgb(0 0 0 / 4%);
 }
 
 .board-card[data-project-status='archived'] {
   opacity: .72;
-  border-color: #c9cec9;
-  box-shadow: inset 3px 0 0 #9aa29b;
+  border-color: var(--line-strong);
+  box-shadow: inset 3px 0 0 var(--ink-ter), inset 0 1px 1px #ffffff, 0 4px 12px -4px rgb(0 0 0 / 4%);
 }
 
-/* 卡片执行状态标识：执行中（转圈）/ 排队 / 失败。 */
+/* 卡片执行状态标识：执行中（转圈）/ 排队 / 失败。
+   底色取自类型色三元组，文字沿用既有的深色语义字面量
+   —— 现有 token 里的翡翠绿/琥珀/危险色直接做文字在这层浅底上不足 4.5:1。 */
 .activity-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 7px;
-  border-radius: 3px;
-  font: 9px/14px 'IBM Plex Mono', monospace;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font: 10px/14px 'IBM Plex Mono', monospace;
 }
 
 .activity-running {
-  background: #e2f1e8;
+  background: rgba(var(--rgb-fea), .12);
   color: #236846;
 }
 
 .activity-queued {
-  background: #efe9e2;
+  background: rgba(var(--rgb-mem), .14);
   color: #8a6a2f;
 }
 
 .activity-failed {
-  background: #f7e6e3;
+  background: rgba(var(--rgb-bug), .1);
   color: #9a4036;
 }
 
@@ -710,25 +917,30 @@
   display: none;
 }
 
+/* 顶栏右侧动作区：铃铛与刷新曾是一套 38×38、深描边的盒子，与工具条（.tool-button）混排。
+   这里把 .topbar-actions 里的图标按钮统一收敛到原型 .tb-icon 的规格
+   （32×32、--glass-border 发丝描边、白 50% 底、8px 圆角）；铃铛的数字角标不动。 */
+.topbar-actions .icon-button,
 .notification-button {
   position: relative;
   display: grid;
-  width: 38px;
-  height: 38px;
+  width: 32px;
+  height: 32px;
   place-items: center;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--paper);
-  color: #59615b;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 50%);
+  color: var(--ink-muted);
   cursor: pointer;
   transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
 }
 
+.topbar-actions .icon-button:hover,
 .notification-button:hover {
-  border-color: var(--line-strong);
-  background: #f1f4f0;
-  color: #2c332e;
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--ink);
 }
 
 .notification-button span {
@@ -745,18 +957,6 @@
   background: var(--danger);
   color: #ffffff;
   font: 9px/13px 'IBM Plex Mono', monospace;
-}
-
-.button-success {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.button-danger {
-  border-color: #d8a19a;
-  background: #fff5f3;
-  color: #973f35;
 }
 
 .inline-error {
@@ -795,30 +995,6 @@
   margin: 2px 0 0;
   font-size: 22px;
   line-height: 28px;
-}
-
-.input-with-icon {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  align-items: center;
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  background: #ffffff;
-  color: var(--ink-muted);
-}
-
-.input-with-icon > svg {
-  margin-left: 9px;
-}
-
-.input-with-icon input {
-  border: 0;
-  background: transparent;
-}
-
-.input-with-icon:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgb(31 139 91 / 11%);
 }
 
 .auth-submit {
@@ -935,7 +1111,7 @@
   gap: 9px;
 }
 
-.ticktick-top-icon,
+/* 头部类型图标（.ticktick-top-icon）已换成 .type-chip，随之删掉它的规则块。 */
 .ticktick-date-button,
 .ticktick-flag-button {
   border: 0;
@@ -953,21 +1129,48 @@
   white-space: nowrap;
 }
 
-/* 类型标识只是图标，不是按钮：无指针、无悬停反馈。 */
-.ticktick-top-icon {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid #e3e6e3;
-  border-radius: 6px;
-  cursor: default;
-}
-
 .ticktick-date-button:hover {
   border-color: #c9cfc9;
   background: #f4f6f4;
   color: #4d564f;
+}
+
+/* 看板列宽档位：小 / 中 / 大。纯视图偏好，状态与持久化在 stores/ui.ts。 */
+.col-width-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgb(0 0 0 / 3%);
+}
+
+.col-width-option {
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.col-width-option:hover {
+  background: rgb(255 255 255 / 70%);
+}
+
+.col-width-option.active {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+}
+
+/* 移动端是单列块布局，列宽无意义。 */
+@media (max-width: 620px) {
+  .col-width-control {
+    display: none;
+  }
 }
 

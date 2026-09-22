@@ -101,8 +101,7 @@ onBeforeUnmount(() => cleanup?.())
 <template>
   <section ref="root" class="board-column" :class="{ 'is-drop-target': active, 'mobile-active': mobileActive }" :data-column="column.key">
     <header class="column-header">
-      <span class="column-index">{{ String(column.position).padStart(2, '0') }}</span>
-      <h2>{{ column.name }}</h2>
+      <h2>{{ column.name }} <span class="column-key">({{ column.key }})</span></h2>
       <span class="column-count">{{ cards.length }}</span>
       <button
         v-if="supportsQuickAdd"
@@ -113,7 +112,6 @@ onBeforeUnmount(() => cleanup?.())
         @click="column.key === 'backlog' ? emit('addRequirement') : openQuickAdd()"
       ><Plus :size="14" /></button>
     </header>
-    <div class="column-rule" />
     <div class="card-list">
       <form v-if="quickAddOpen" class="quick-add" @submit.prevent="submitQuickAdd">
         <input

@@ -10,6 +10,10 @@ export interface ToolWindow {
   readonly minimized: boolean
   readonly layer: number
   readonly sessionId?: string | null
+  /** 用户在平铺行里拖出来的宽度；缺省时取 TOOL_WINDOW_SIZE_RULE 里的默认值。 */
+  readonly width?: number
+  /** 同上，高度。 */
+  readonly height?: number
 }
 
 export interface AgentWindow extends ToolWindow {
@@ -23,7 +27,68 @@ export const TERMINAL_WINDOWS_KEY = 'zephyr-kanban.terminal-windows'
 
 export type ToolWindowKind = 'terminal' | 'agent'
 
-/** 工具窗注册表：终端 / Agent GUI 窗口的开关、层级与最小化，以及终端会话的本地续接。 */
+/** 平铺行几何（原型 .floating-panel）：右锚 24px、窗间 16px、底边距视口 60px（坞高 44 + 余量）。 */
+export const TOOL_TILE_MARGIN = 24
+export const TOOL_TILE_GAP = 16
+export const TOOL_TILE_BOTTOM = 60
+/** ≤ 这个宽度只留一个窗口：整屏抽屉，不做平铺、不给边缘拖拽。 */
+export const TOOL_SHEET_MAX_WIDTH = 620
+/** 高度上限占视口的比例（原型：≤ 85vh）。 */
+export const TOOL_MAX_HEIGHT_RATIO = 0.85
+
+interface ToolWindowSizeRule {
+  readonly width: number
+  readonly height: number
+  readonly minWidth: number
+  readonly minHeight: number
+  readonly maxWidth: number
+}
+
+/** 尺寸规格：终端默认 680×400（≥ 420×240），Agent 默认 500×560（原型尺寸即下限）。 */
+export const TOOL_WINDOW_SIZE_RULE: Record<ToolWindowKind, ToolWindowSizeRule> = {
+  terminal: { width: 680, height: 400, minWidth: 420, minHeight: 240, maxWidth: 900 },
+  agent: { width: 500, height: 560, minWidth: 420, minHeight: 560, maxWidth: 720 },
+}
+
+export interface ToolWindowBounds {
+  readonly minWidth: number
+  readonly minHeight: number
+  readonly maxWidth: number
+  readonly maxHeight: number
+}
+
+/** 当前视口能给到的上下限：宽度 ≤ min(类型上限, 视口 − 两侧边距)，高度 ≤ 85vh。 */
+export function toolWindowBounds(kind: ToolWindowKind, viewportWidth: number, viewportHeight: number): ToolWindowBounds {
+  const rule = TOOL_WINDOW_SIZE_RULE[kind]
+  const maxWidth = Math.max(1, Math.min(rule.maxWidth, viewportWidth - 2 * TOOL_TILE_MARGIN))
+  const maxHeight = Math.max(1, Math.round(viewportHeight * TOOL_MAX_HEIGHT_RATIO))
+  return {
+    minWidth: Math.min(rule.minWidth, maxWidth),
+    minHeight: Math.min(rule.minHeight, maxHeight),
+    maxWidth,
+    maxHeight,
+  }
+}
+
+/** 尺寸收敛：记忆值（缺省用默认值）→ ≥ min → ≤ max；视口比最小尺寸还小时以「不溢出」为准。 */
+export function clampToolWindowSize(
+  kind: ToolWindowKind,
+  size: { readonly width?: number; readonly height?: number },
+  viewportWidth: number,
+  viewportHeight: number,
+): { width: number; height: number } {
+  const rule = TOOL_WINDOW_SIZE_RULE[kind]
+  const bounds = toolWindowBounds(kind, viewportWidth, viewportHeight)
+  return {
+    width: Math.round(Math.min(Math.max(size.width ?? rule.width, bounds.minWidth), bounds.maxWidth)),
+    height: Math.round(Math.min(Math.max(size.height ?? rule.height, bounds.minHeight), bounds.maxHeight)),
+  }
+}
+
+/** 工具窗注册表：终端 / Agent GUI 窗口的开关、层级与最小化，以及终端会话的本地续接。
+ *
+ * 平铺行（BoardView）把 `layer` 当作「显示次序」用：allocateLayer 单调递增，open / focus
+ * 都会抬层，最小化与恢复不改层号，所以层号越高 = 越近显示，行满时淘汰层号最低的那个。 */
 export const useWindowsStore = defineStore('windows', () => {
   const terminalWindows = ref<readonly ToolWindow[]>([])
   const agentWindows = ref<readonly AgentWindow[]>([])
@@ -41,7 +106,14 @@ export const useWindowsStore = defineStore('windows', () => {
   watch(terminalWindows, windows => {
     const resumable = windows
       .filter(item => typeof item.sessionId === 'string')
-      .map(item => ({ id: item.id, projectId: item.projectId, sessionId: item.sessionId }))
+      .map(item => ({
+        id: item.id,
+        projectId: item.projectId,
+        sessionId: item.sessionId,
+        // 尺寸是可选扩展字段：没有拖拽过的窗口写回旧格式，旧存档也照常读得回来。
+        ...(item.width === undefined ? {} : { width: item.width }),
+        ...(item.height === undefined ? {} : { height: item.height }),
+      }))
     localStorage.setItem(TERMINAL_WINDOWS_KEY, JSON.stringify(resumable))
   }, { deep: true })
 
@@ -101,6 +173,14 @@ export const useWindowsStore = defineStore('windows', () => {
     windows.value = windows.value.map(item => (item.id === id ? { ...item, projectId } : item))
   }
 
+  /** 记住用户拖出来的尺寸（已由 clampToolWindowSize 收敛过）。 */
+  function setSize(kind: ToolWindowKind, id: string, size: { width: number; height: number }): void {
+    const windows = list(kind)
+    windows.value = windows.value.map(item => (item.id === id
+      ? { ...item, width: size.width, height: size.height }
+      : item))
+  }
+
   function setTerminalSession(id: string, sessionId: string): void {
     terminalWindows.value = terminalWindows.value.map(item => (item.id === id ? { ...item, sessionId } : item))
   }
@@ -108,13 +188,22 @@ export const useWindowsStore = defineStore('windows', () => {
   /** 刷新后恢复上次的终端窗口：只续接属于现有项目、且带着会话 id 的条目，并保持最小化。 */
   function restoreSavedTerminalWindows(projectIds: readonly string[]): void {
     try {
-      const saved = JSON.parse(localStorage.getItem(TERMINAL_WINDOWS_KEY) ?? '[]') as Array<{ id?: unknown; projectId?: unknown; sessionId?: unknown }>
+      const saved = JSON.parse(localStorage.getItem(TERMINAL_WINDOWS_KEY) ?? '[]') as Array<{ id?: unknown; projectId?: unknown; sessionId?: unknown; width?: unknown; height?: unknown }>
       terminalWindows.value = saved.flatMap(item => (
         typeof item.id === 'string'
         && typeof item.projectId === 'string'
         && typeof item.sessionId === 'string'
         && projectIds.includes(item.projectId)
-          ? [{ id: item.id, projectId: item.projectId, sessionId: item.sessionId, minimized: true, layer: allocateLayer() }]
+          ? [{
+            id: item.id,
+            projectId: item.projectId,
+            sessionId: item.sessionId,
+            minimized: true,
+            layer: allocateLayer(),
+            // 旧存档没有尺寸字段：缺省即默认尺寸，读回来照样能平铺。
+            ...(typeof item.width === 'number' && Number.isFinite(item.width) ? { width: item.width } : {}),
+            ...(typeof item.height === 'number' && Number.isFinite(item.height) ? { height: item.height } : {}),
+          }]
           : []
       ))
     } catch {
@@ -133,6 +222,7 @@ export const useWindowsStore = defineStore('windows', () => {
     toggle,
     close,
     setProject,
+    setSize,
     setTerminalSession,
     restoreSavedTerminalWindows,
   }

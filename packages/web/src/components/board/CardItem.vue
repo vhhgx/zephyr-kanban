@@ -3,12 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter'
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/utils/combine'
 import {
-  Bug,
   Bot,
   CheckCheck,
   CircleDot,
-  FileText,
-  FolderKanban,
   GitBranch,
   Maximize2,
   MessageSquareText,
@@ -17,8 +14,6 @@ import {
   Play,
   RefreshCw,
   ScanSearch,
-  Sparkles,
-  StickyNote,
   TerminalSquare,
 } from '@lucide/vue'
 import type { Card, CardActivity, ColumnKey, ProjectStatus } from '@zephyr-kanban/core'
@@ -222,15 +217,12 @@ const typeLabel = computed(() => ({
   memo: '备忘',
 })[props.card.type])
 
-const icon = computed(() => ({
-  project: FolderKanban,
-  requirement: FileText,
-  feature: Sparkles,
-  bug: Bug,
-  task: CircleDot,
-  acceptance: CheckCheck,
-  memo: StickyNote,
-})[props.card.type])
+// 进度条只显示「已完成/总数」；待测试数量与百分比保留在 aria-label / title 里，信息不丢。
+const progressLabel = computed(() => {
+  const progress = props.card.taskProgress
+  if (progress === undefined) return '功能任务进度'
+  return `功能任务进度：已完成 ${progress.completed}/${progress.total}，待测试 ${progress.testing}，整体进度 ${progress.percent}%`
+})
 
 onMounted(() => {
   document.addEventListener('pointerdown', closeContextMenu)
@@ -268,7 +260,7 @@ onBeforeUnmount(() => {
     <button class="card-open" type="button" @click="openFromTap">
       <header class="card-meta">
         <span class="type-chip">
-          <component :is="icon" :size="13" aria-hidden="true" />
+          <span class="type-dot" aria-hidden="true" />
           {{ typeLabel }}
         </span>
         <span v-if="card.type === 'project' && card.projectId === activeProjectId" class="active-project-badge"><CircleDot :size="11" /> 操作中</span>
@@ -285,11 +277,14 @@ onBeforeUnmount(() => {
         <span v-if="card.priority !== 'none'" class="priority-chip" :data-priority="card.priority">{{ card.priority }}</span>
         <span v-for="tag in card.tags.filter(tag => tag !== projectName && !tag.startsWith('rs:')).slice(0, 3)" :key="tag">{{ tag }}</span>
       </div>
-      <div v-if="card.type === 'feature' && card.taskProgress" class="feature-progress" aria-label="功能任务进度">
-        <span>{{ card.taskProgress.total }} 个任务</span>
-        <span>{{ card.taskProgress.completed }} 个已完成</span>
-        <span>{{ card.taskProgress.testing }} 个待测试</span>
-        <strong>整体进度 {{ card.taskProgress.percent }}%</strong>
+      <div
+        v-if="card.type === 'feature' && card.taskProgress"
+        class="feature-progress"
+        :aria-label="progressLabel"
+        :title="progressLabel"
+      >
+        <div class="p-track"><div class="p-fill" :style="{ width: `${card.taskProgress.percent}%` }" /></div>
+        <span>{{ card.taskProgress.completed }}/{{ card.taskProgress.total }} 任务</span>
       </div>
       <p v-if="card.body" class="card-summary">{{ card.body }}</p>
       <footer v-if="card.acceptanceCriteria" class="card-footer">

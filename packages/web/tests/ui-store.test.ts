@@ -33,4 +33,28 @@ describe('useUiStore', () => {
     ui.openDocumentReview()
     expect([ui.documentReviewOpen, ui.initialDocumentReviewId]).toEqual([true, null])
   })
+
+  it('列宽默认中档，切换档位写入本机并更新像素值', async () => {
+    const ui = useUiStore()
+
+    expect([ui.columnWidth, ui.columnWidthPx]).toEqual(['md', '300px'])
+
+    ui.columnWidth = 'lg'
+    await nextTick()
+    expect(localStorage.getItem('zephyr-kanban.column-width')).toBe('lg')
+    expect(ui.columnWidthPx).toBe('360px')
+
+    ui.columnWidth = 'sm'
+    await nextTick()
+    expect(ui.columnWidthPx).toBe('260px')
+  })
+
+  it('启动时读取已保存的列宽档位，非法值回落中档', () => {
+    localStorage.setItem('zephyr-kanban.column-width', 'sm')
+    expect(useUiStore().columnWidth).toBe('sm')
+
+    setActivePinia(createPinia())
+    localStorage.setItem('zephyr-kanban.column-width', 'huge')
+    expect(useUiStore().columnWidth).toBe('md')
+  })
 })

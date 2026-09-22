@@ -21,7 +21,15 @@ import {
 import type { AgentRunOptions, Card, ColumnKey, Project, ProjectReviewScope } from '@zephyr-kanban/core'
 import { useBoardStore } from '../stores/board.ts'
 import { MOBILE_COLUMN_KEY, useUiStore } from '../stores/ui.ts'
-import { useWindowsStore } from '../stores/windows.ts'
+import {
+  TOOL_SHEET_MAX_WIDTH,
+  TOOL_TILE_BOTTOM,
+  TOOL_TILE_GAP,
+  TOOL_TILE_MARGIN,
+  clampToolWindowSize,
+  useWindowsStore,
+  type ToolWindowKind,
+} from '../stores/windows.ts'
 import { useOverlayStack } from '../use-overlay-stack.ts'
 import BoardColumn from '../components/board/BoardColumn.vue'
 import CreateProjectDialog, { type ProjectWizardStage } from '../components/CreateProjectDialog.vue'
@@ -56,6 +64,134 @@ const overlays = useOverlayStack({
 // 模板里的 v-for 需要顶层 ref 绑定才会自动解包（overlays.layers 是嵌套在对象里的 ref）。
 const cardLayers = overlays.layers
 let refreshTimer: ReturnType<typeof setInterval> | undefined
+
+// —— 浮动工具窗平铺行 ——
+// 行自右向左排列：右锚 24px、窗间 16px、底边距视口 60px（坞高 44 + 余量），窗口浮在坞上方。
+// 「显示次序」直接复用 layer：allocateLayer 单调递增，open / focus 都会抬层，最小化与恢复
+// 不改层号（既有测试语义），因此层号越高 = 越近显示；行满时按层号从低到高退回坞里。
+const toolViewport = ref({
+  width: typeof window === 'undefined' ? 1440 : window.innerWidth,
+  height: typeof window === 'undefined' ? 900 : window.innerHeight,
+})
+
+function syncToolViewport(): void {
+  toolViewport.value = { width: window.innerWidth, height: window.innerHeight }
+}
+
+interface ToolEntry {
+  readonly kind: ToolWindowKind
+  readonly id: string
+  readonly layer: number
+  readonly minimized: boolean
+  readonly width: number
+  readonly height: number
+}
+
+interface ToolTile extends ToolEntry {
+  /** CSS right：窗口右边线到视口右边线的距离（右锚，行内自右向左累加）。 */
+  readonly right: number
+  readonly bottom: number
+}
+
+function toolWindowKey(entry: { kind: ToolWindowKind; id: string }): string {
+  return `${entry.kind}:${entry.id}`
+}
+
+const toolEntries = computed<readonly ToolEntry[]>(() => {
+  const { width: viewportWidth, height: viewportHeight } = toolViewport.value
+  const entries: ToolEntry[] = []
+  windowsStore.terminalWindows.forEach(item => {
+    entries.push({
+      kind: 'terminal', id: item.id, layer: item.layer, minimized: item.minimized,
+      ...clampToolWindowSize('terminal', item, viewportWidth, viewportHeight),
+    })
+  })
+  windowsStore.agentWindows.forEach(item => {
+    entries.push({
+      kind: 'agent', id: item.id, layer: item.layer, minimized: item.minimized,
+      ...clampToolWindowSize('agent', item, viewportWidth, viewportHeight),
+    })
+  })
+  return entries
+})
+
+/**
+ * 平铺结果：tiles = 行内几何（仅平铺态下发，移动端整屏抽屉不给内联尺寸），
+ * overflow = 挤不上墙的窗口 —— 它们由下面的 watch 自动收回坞里（进程 / 会话继续存活）。
+ */
+const toolLayout = computed<{ tiles: readonly ToolTile[]; overflow: readonly ToolEntry[] }>(() => {
+  const { width: viewportWidth } = toolViewport.value
+  const entries = toolEntries.value
+  const recentlyShown = entries.filter(entry => !entry.minimized).sort((a, b) => b.layer - a.layer)
+  const placed: ToolEntry[] = []
+  const tiles: ToolTile[] = []
+  if (viewportWidth <= TOOL_SHEET_MAX_WIDTH) {
+    // 移动端只留一个窗口，铺满整屏（尺寸交给移动端样式表）。
+    const latest = recentlyShown[0]
+    if (latest !== undefined) placed.push(latest)
+  } else {
+    // 按「最近显示优先」收窗，放不下就停下（等价于 N = max(1, floor((vw − 48 + 16) / (w + 16)))）。
+    let cursor = viewportWidth - TOOL_TILE_MARGIN
+    for (const entry of recentlyShown) {
+      if (entry.width > cursor - TOOL_TILE_MARGIN) break
+      placed.push(entry)
+      cursor -= entry.width + TOOL_TILE_GAP
+    }
+    // 行内几何按注册顺序铺（终端在前 → 终端在最右），自右向左累加 right。
+    const placedKeys = new Set(placed.map(toolWindowKey))
+    let right = TOOL_TILE_MARGIN
+    for (const entry of entries) {
+      if (!placedKeys.has(toolWindowKey(entry))) continue
+      tiles.push({ ...entry, right, bottom: TOOL_TILE_BOTTOM })
+      right += entry.width + TOOL_TILE_GAP
+    }
+  }
+  const placedKeys = new Set(placed.map(toolWindowKey))
+  return { tiles, overflow: recentlyShown.filter(entry => !placedKeys.has(toolWindowKey(entry))) }
+})
+
+const toolTileByKey = computed(() => new Map(toolLayout.value.tiles.map(tile => [toolWindowKey(tile), tile])))
+
+function tileOf(kind: ToolWindowKind, id: string): ToolTile | null {
+  return toolTileByKey.value.get(`${kind}:${id}`) ?? null
+}
+
+// 终端 / Agent 两个面板的视图模型：把注册表条目与行内几何合成一份，模板只读这里。
+const terminalWindowViews = computed(() => windowsStore.terminalWindows.map((item, index) => ({
+  id: item.id,
+  projectId: item.projectId,
+  sessionId: item.sessionId ?? null,
+  minimized: item.minimized,
+  layer: item.layer,
+  index,
+  tile: tileOf('terminal', item.id),
+})))
+const agentWindowViews = computed(() => windowsStore.agentWindows.map((item, index) => ({
+  id: item.id,
+  projectId: item.projectId,
+  initialCardId: item.initialCardId,
+  initialAdapterType: item.initialAdapterType,
+  initialPermissionMode: item.initialPermissionMode,
+  minimized: item.minimized,
+  layer: item.layer,
+  index,
+  tile: tileOf('agent', item.id),
+})))
+
+// 平铺行满了：把最早上墙的窗口自动收回坞里，只动 minimized，PTY / Agent 会话不受影响。
+const toolOverflowKeys = computed(() => toolLayout.value.overflow.map(toolWindowKey).join(','))
+watch(toolOverflowKeys, keys => {
+  if (keys === '') return
+  for (const key of keys.split(',')) {
+    const separator = key.indexOf(':')
+    windowsStore.minimize(key.slice(0, separator) as ToolWindowKind, key.slice(separator + 1))
+  }
+})
+
+/** 边缘拖拽结束：按当前视口收敛后写回注册表（尺寸跨刷新保留）。 */
+function resizeToolWindow(kind: ToolWindowKind, id: string, size: { width: number; height: number }): void {
+  windowsStore.setSize(kind, id, clampToolWindowSize(kind, size, toolViewport.value.width, toolViewport.value.height))
+}
 
 const cardsByColumn = computed(() => {
   const groups = new Map<ColumnKey, Card[]>()
@@ -181,6 +317,8 @@ function handleSwipeEnd(event: TouchEvent): void {
 
 onMounted(async () => {
   await store.initialize()
+  syncToolViewport()
+  window.addEventListener('resize', syncToolViewport)
   // 移动端列 tab 选中状态跨刷新保留。
   const savedColumn = localStorage.getItem(MOBILE_COLUMN_KEY)
   if (savedColumn !== null && store.board?.columns.some(column => column.key === savedColumn)) {
@@ -201,6 +339,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncToolViewport)
   if (refreshTimer !== undefined) clearInterval(refreshTimer)
   document.removeEventListener('pointerdown', handleQueueOutside)
 })
@@ -497,6 +636,12 @@ async function onWorktreeAttached(): Promise<void> {
         <button class="tool-button" type="button" title="设置" aria-label="设置" @click="ui.settingsOpen = true"><Settings :size="16" /></button>
       </div>
 
+      <div class="col-width-control" role="group" aria-label="看板列宽">
+        <button class="col-width-option" type="button" :class="{ active: ui.columnWidth === 'sm' }" :aria-pressed="ui.columnWidth === 'sm'" title="列宽：小" @click="ui.columnWidth = 'sm'">小</button>
+        <button class="col-width-option" type="button" :class="{ active: ui.columnWidth === 'md' }" :aria-pressed="ui.columnWidth === 'md'" title="列宽：中" @click="ui.columnWidth = 'md'">中</button>
+        <button class="col-width-option" type="button" :class="{ active: ui.columnWidth === 'lg' }" :aria-pressed="ui.columnWidth === 'lg'" title="列宽：大" @click="ui.columnWidth = 'lg'">大</button>
+      </div>
+
       <div class="topbar-actions">
         <button
           v-if="releaseCount > 0"
@@ -539,7 +684,7 @@ async function onWorktreeAttached(): Promise<void> {
       </section>
 
       <section v-if="store.board && store.projects.length" class="board-stage">
-        <div class="board-scroll">
+        <div class="board-scroll" :style="{ '--col-width': ui.columnWidthPx }">
           <nav class="mobile-column-tabs" aria-label="看板列">
             <button
               v-for="column in store.board.columns"
@@ -605,39 +750,39 @@ async function onWorktreeAttached(): Promise<void> {
       <div class="dock-flex" />
       <nav class="window-pills" aria-label="已打开的执行窗口">
         <button
-          v-for="(window, index) in windowsStore.terminalWindows"
+          v-for="window in terminalWindowViews"
           :key="window.id"
           type="button"
-          :class="{ minimized: window.minimized }"
-          :title="`恢复终端：${store.projects.find(item => item.id === window.projectId)?.name ?? ''}`"
+          :class="{ minimized: window.minimized, shown: !window.minimized }"
+          :title="`${window.minimized ? '恢复' : '聚焦'}终端：${store.projects.find(item => item.id === window.projectId)?.name ?? ''}`"
           @click="windowsStore.focus('terminal', window.id)"
-        ><TerminalSquare :size="13" />T{{ index + 1 }}</button>
+        ><TerminalSquare :size="13" />T{{ window.index + 1 }}</button>
         <button
-          v-for="(window, index) in windowsStore.agentWindows"
+          v-for="window in agentWindowViews"
           :key="window.id"
           type="button"
-          :class="{ minimized: window.minimized }"
-          :title="`恢复 Agent GUI：${store.projects.find(item => item.id === window.projectId)?.name ?? ''}`"
+          :class="{ minimized: window.minimized, shown: !window.minimized }"
+          :title="`${window.minimized ? '恢复' : '聚焦'} Agent GUI：${store.projects.find(item => item.id === window.projectId)?.name ?? ''}`"
           @click="windowsStore.focus('agent', window.id)"
-        ><Bot :size="13" />A{{ index + 1 }}</button>
+        ><Bot :size="13" />A{{ window.index + 1 }}</button>
       </nav>
     </footer>
     <footer v-if="store.projects.length" class="mobile-tool-sheet" :class="{ 'sheet-open': ui.mobileDockOpen }" aria-label="执行工作区">
       <nav class="sheet-sessions" aria-label="已打开的执行窗口">
         <button
-          v-for="(window, index) in windowsStore.terminalWindows"
+          v-for="window in terminalWindowViews"
           :key="window.id"
           type="button"
-          :class="{ minimized: window.minimized }"
+          :class="{ minimized: window.minimized, shown: !window.minimized }"
           @click="windowsStore.focus('terminal', window.id)"
-        ><TerminalSquare :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · T{{ index + 1 }}</span></button>
+        ><TerminalSquare :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · T{{ window.index + 1 }}</span></button>
         <button
-          v-for="(window, index) in windowsStore.agentWindows"
+          v-for="window in agentWindowViews"
           :key="window.id"
           type="button"
-          :class="{ minimized: window.minimized }"
+          :class="{ minimized: window.minimized, shown: !window.minimized }"
           @click="windowsStore.focus('agent', window.id)"
-        ><Bot :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · A{{ index + 1 }}</span></button>
+        ><Bot :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · A{{ window.index + 1 }}</span></button>
         <button type="button" @click="openTerminal(store.currentProjectId)"><TerminalSquare :size="14" /><span>新终端</span></button>
         <button type="button" @click="openAgent(store.currentProjectId)"><Bot :size="14" /><span>新 Agent GUI</span></button>
       </nav>
@@ -714,35 +859,43 @@ async function onWorktreeAttached(): Promise<void> {
       @close="closeKnowledgePanel"
     />
     <TerminalPanel
-      v-for="(window, index) in windowsStore.terminalWindows"
+      v-for="window in terminalWindowViews"
       :key="window.id"
       :projects="store.projects"
       :initial-project-id="window.projectId"
       :session-id="window.sessionId"
-      :window-index="index"
+      :window-index="window.index"
       :layer="window.layer"
       :minimized="window.minimized"
+      :tile-right="window.tile?.right ?? null"
+      :tile-width="window.tile?.width ?? 0"
+      :tile-height="window.tile?.height ?? 0"
       @close="windowsStore.close('terminal', window.id)"
       @minimize="windowsStore.toggle('terminal', window.id)"
       @focus="windowsStore.focus('terminal', window.id)"
+      @resize="resizeToolWindow('terminal', window.id, $event)"
       @project-change="windowsStore.setProject('terminal', window.id, $event)"
       @session="windowsStore.setTerminalSession(window.id, $event)"
     />
     <AgentConsolePanel
-      v-for="(window, index) in windowsStore.agentWindows"
+      v-for="window in agentWindowViews"
       :key="window.id"
       :projects="store.projects"
       :initial-project-id="window.projectId"
       :cards="store.board?.cards ?? []"
-      :window-index="index"
+      :window-index="window.index"
       :layer="window.layer"
       :initial-card-id="window.initialCardId"
       :initial-adapter-type="window.initialAdapterType"
       :initial-permission-mode="window.initialPermissionMode"
       :minimized="window.minimized"
+      :tile-right="window.tile?.right ?? null"
+      :tile-width="window.tile?.width ?? 0"
+      :tile-height="window.tile?.height ?? 0"
       @close="windowsStore.close('agent', window.id)"
       @minimize="windowsStore.toggle('agent', window.id)"
       @focus="windowsStore.focus('agent', window.id)"
+      @resize="resizeToolWindow('agent', window.id, $event)"
       @project-change="windowsStore.setProject('agent', window.id, $event)"
       @changed="refreshBoard"
     />

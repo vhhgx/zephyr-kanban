@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { Card, ColumnKey, Project } from '@zephyr-kanban/core'
 
@@ -33,6 +33,27 @@ export const useUiStore = defineStore('ui', () => {
     localStorage.setItem(MOBILE_COLUMN_KEY, value)
   })
 
+  // 看板列宽档位：与 mobileColumn 同为纯本机偏好，不落后端。
+  const COLUMN_WIDTH_KEY = 'zephyr-kanban.column-width'
+  const columnWidths = { sm: 260, md: 300, lg: 360 } as const
+  type ColumnWidth = keyof typeof columnWidths
+
+  function readColumnWidth(): ColumnWidth {
+    try {
+      const saved = localStorage.getItem(COLUMN_WIDTH_KEY)
+      return saved === 'sm' || saved === 'lg' ? saved : 'md'
+    } catch {
+      return 'md'
+    }
+  }
+
+  const columnWidth = ref<ColumnWidth>(readColumnWidth())
+  const columnWidthPx = computed(() => `${columnWidths[columnWidth.value]}px`)
+
+  watch(columnWidth, value => {
+    localStorage.setItem(COLUMN_WIDTH_KEY, value)
+  })
+
   function openDocumentReview(reviewId?: string): void {
     initialDocumentReviewId.value = reviewId ?? null
     documentReviewOpen.value = true
@@ -57,6 +78,8 @@ export const useUiStore = defineStore('ui', () => {
     toolProjectId,
     mobileColumn,
     mobileDockOpen,
+    columnWidth,
+    columnWidthPx,
     openDocumentReview,
     closeDocumentReview,
   }

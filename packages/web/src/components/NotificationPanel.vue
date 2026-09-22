@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Bell, Check, FileCheck2, StickyNote, X } from '@lucide/vue'
+import { Check, FileCheck2, StickyNote, X } from '@lucide/vue'
 import type { Card } from '@zephyr-kanban/core'
 import { api, type ApprovalNotification } from '../api/client.ts'
 
@@ -44,12 +44,12 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) clearInterval(refreshTim
       <Dialog.Positioner class="notification-positioner" @click.self="emit('close')">
         <div class="notification-dismiss" aria-hidden="true" @pointerdown="emit('close')" />
         <Dialog.Content class="notification-panel">
-          <header class="panel-header">
-            <div>
-              <span class="eyebrow">ACTION REQUIRED / {{ items.length }}</span>
-              <Dialog.Title><Bell :size="18" /> 待确认</Dialog.Title>
+          <header class="notification-header">
+            <span class="eyebrow">ACTION REQUIRED / {{ items.length }}</span>
+            <div class="notification-header-tail">
+              <Dialog.Title class="notification-title">待确认</Dialog.Title>
+              <Dialog.CloseTrigger class="icon-button" aria-label="关闭通知" title="关闭"><X :size="16" /></Dialog.CloseTrigger>
             </div>
-            <Dialog.CloseTrigger class="icon-button" aria-label="关闭通知" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
           </header>
           <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
           <ol v-if="items.length" class="notification-list">

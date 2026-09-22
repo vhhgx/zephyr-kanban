@@ -1,5 +1,6 @@
-/* overlays.css — 授权页输入控件、弹窗页脚操作条。
-   由原 main.css 第 3843–4347 行原样切出。
+/* overlays.css — 授权页输入控件、弹窗页脚操作条、移动端外壳收尾。
+   由原 main.css 第 3843–4347 行原样切出；本文件里那组 `.button*-hover` 与
+   `.board-card:hover` 都不是浮层规则（属误置），主题改造时分别搬去 base.css 与 shell.css。
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
 /* Auth inputs use a single bordered control with the icon inside; the generic
    form rules must not add a second border to the nested input element. */
@@ -35,24 +36,6 @@
 .dialog-actions .button {
   min-height: 36px;
   padding: 0 16px;
-}
-
-@media (hover: hover) {
-  .button-primary:hover {
-    background: var(--accent-dark);
-  }
-
-  .button-secondary:hover,
-  .icon-button:hover {
-    border-color: #9fa79f;
-    background: #f4f6f2;
-  }
-
-  .board-card:not([data-type='project']):hover {
-    border-color: #aeb6ae;
-    box-shadow: 0 5px 14px rgb(30 40 33 / 8%);
-    transform: translateY(-1px);
-  }
 }
 
 @media (max-width: 880px) {
