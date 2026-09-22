@@ -762,6 +762,8 @@ export class WorkflowEngine {
       '[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none"}]',
       '<<<END_TASKS_JSON>>>',
       'Set priority by urgency: P0/critical → high, P1 → medium, P2 or lower → low; omit when unclear.',
+      // 同审查 prompt：标题要短，细节进 body。
+      'Keep every title within 60 characters: name the task itself, no preamble, no trailing punctuation. Put the detail in body and acceptanceCriteria.',
     ].join('\n')
     const result = await this.launchOrReplay(card, instruction, options, triggerId, recoveryExecution)
     const match = TASKS_PATTERN.exec(result.summary)
@@ -841,6 +843,9 @@ export class WorkflowEngine {
       '{"overview":"...","bugs":[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none","sources":["codex","kimi"]}]}',
       '<<<END_PROJECT_REVIEW>>>',
       'Set each bug priority from its severity: 高风险/P0 → high, 中风险/P1 → medium, 低风险/P2 → low; omit when unclear.',
+      // 标题是看板卡片上唯一可扫读的字段（卡片标题只显示两行），生成时就必须短；
+      // 细节写进 body，不要把整句结论塞进标题。硬校验仍是 card.ts 的 240 字上限。
+      'Keep every title within 60 characters: name the defect itself, no preamble, no trailing punctuation, no "建议/需要/可以考虑". Put the reasoning in body.',
       ...(existingBugBrief === '' ? [] : ['', existingBugBrief]),
     ].join('\n')
   }
