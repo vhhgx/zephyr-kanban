@@ -22,6 +22,18 @@ function terminateChild(child: ChildProcess): void {
   child.kill('SIGTERM')
 }
 
+/**
+ * Windows 上经 cmd.exe /d /s /c 执行 .cmd 可执行体，并按 cmd 规则自行转义：
+ * 每个 token 用双引号包裹（/s 下最外层引号特殊处理，内部 & | > < ^ 不被解释），
+ * token 内部双引号双写、% 双写防变量展开。
+ * 返回的 command/args 直接摊进 spawn 选项（shell 保持 false）。
+ */
+function toWindowsShellInvocation(invocation: CommandInvocation): { command: string; args: string[] } {
+  const escape = (value: string): string => `"${value.replaceAll('"', '""').replaceAll('%', '%%')}"`
+  const line = [invocation.command, ...invocation.args].map(escape).join(' ')
+  return { command: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', line] }
+}
+
 interface CommandInvocation {
   readonly command: string
   readonly args: readonly string[]
@@ -113,9 +125,11 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       cwd,
       env: { ...process.env, NO_COLOR: '1', ...invocation.env },
       // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法直接执行
-      // （ENOENT）。开 shell 让系统解析；参数不拼字符串而是走 spawn 的转义数组，
-      // 不引入注入面（git 等真 .exe 不受影响）。
-      shell: process.platform === 'win32',
+      // （ENOENT）。这里不用 spawn 的 shell:true——Node 对该模式只拼接不转义
+      // （官方 DeprecationWarning 明示），长 prompt 里的 & | > ^ % " 会被 cmd.exe
+      // 拆成多个参数（实测报 too many arguments）。改为自己按 cmd 规则转义，
+      // 显式经 cmd.exe /d /s /c 执行。
+      ...(process.platform === 'win32' ? toWindowsShellInvocation(invocation) : {}),
       // Codex 0.144 treats an ignored stdin as an unfinished additional
       // prompt even when a positional prompt is supplied. Open and close the
       // pipe explicitly so it receives EOF instead of waiting indefinitely.

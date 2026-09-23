@@ -303,23 +303,24 @@ describe('CLI Agent adapters', () => {
     const run = await adapter.run(task, directory, context, event => events.push(event))
     const result = await run.completed
     // 摘要只由正文增量拼成：result.finalText 与 message_update 都是回显，不能重复计入。
-    expect(JSON.parse(result.summary)).toEqual(['-p', 'stable prompt', '--output-format', 'json', '--permission-mode', 'auto-accept'])
+    // prompt 走 stdin（Windows 上 argv 经 cmd.exe 会被拆参数），argv 里只剩 flag。
+    expect(JSON.parse(result.summary)).toEqual(['-p', '--output-format', 'json', '--permission-mode', 'accept-edits'])
     expect(events).toContainEqual({ type: 'session', sessionId: 'cmd-session' })
     const stdout = events.filter(event => event.type === 'stdout') as readonly { text: string; stream?: string }[]
     expect(stdout.map(event => event.stream)).toEqual(['reasoning', 'reasoning', undefined])
     // 思考与正文各走一条频道：思考不进摘要（见上面的 summary 断言），正文拼起来才是完整回答。
     expect(stdout.filter(event => event.stream === 'reasoning').map(event => event.text).join('')).toBe('checking the args')
     expect(JSON.parse(stdout.filter(event => event.stream !== 'reasoning').map(event => event.text).join(''))).toEqual([
-      '-p', 'stable prompt', '--output-format', 'json', '--permission-mode', 'auto-accept',
+      '-p', '--output-format', 'json', '--permission-mode', 'accept-edits',
     ])
 
     const yolo = new CommandCodeAdapter({ executable: filename, permissionMode: 'yolo' })
     const yoloRun = await yolo.run(task, directory, context, () => {})
-    expect(JSON.parse((await yoloRun.completed).summary)).toEqual(['-p', 'stable prompt', '--output-format', 'json', '--yolo'])
+    expect(JSON.parse((await yoloRun.completed).summary)).toEqual(['-p', '--output-format', 'json', '--yolo'])
 
     const resumed = await adapter.resume('cmd-session', task, directory, context, () => {})
     expect(JSON.parse((await resumed.completed).summary)).toEqual([
-      '-p', 'stable prompt', '--output-format', 'json', '--permission-mode', 'auto-accept', '--resume', 'cmd-session',
+      '-p', '--output-format', 'json', '--permission-mode', 'accept-edits', '--resume', 'cmd-session',
     ])
     await adapter.stop()
     await yolo.stop()

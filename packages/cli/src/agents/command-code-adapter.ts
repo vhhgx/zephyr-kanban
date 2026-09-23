@@ -32,14 +32,16 @@ export interface CommandCodeAdapterOptions {
 
 /**
  * Command Code（npm 包 command-code；macOS/Linux 二进制为 cmd，原生
- * Windows 为 cmdc）。`cmd -p <prompt> --output-format json` 输出 NDJSON，
- * 末行 {"type":"result","sessionId":...,"finalText":...}。headless 默认只读
- * （写文件/shell 被拒），开发任务需要 auto-accept 或 --yolo。
+ * Windows 为 cmdc）。`-p [query]` 的 query 可选：prompt 一律走 stdin——
+ * Windows 上 .cmd 必须经 cmd.exe 执行（spawn shell:true），长 prompt 放
+ * argv 会被 cmd.exe 的转义规则拆成多个参数（实测报 too many arguments）。
+ * `--output-format json` 输出 NDJSON，末行 {"type":"result",...}。
  */
 export class CommandCodeAdapter extends ProcessAgentAdapter {
   readonly type = 'command-code'
-  readonly permissionModes = ['default', 'plan', 'auto-accept', 'dont-ask', 'yolo'] as const
-  readonly silentModes = { review: 'dont-ask', write: 'auto-accept' } as const
+  // 权限档位取值随 command-code 1.6x 更新：default→standard、auto-accept→accept-edits。
+  readonly permissionModes = ['standard', 'plan', 'accept-edits', 'yolo'] as const
+  readonly silentModes = { review: 'standard', write: 'accept-edits' } as const
   readonly defaultPermissionMode: string
   private readonly executable: string
   private readonly permissionMode: string | undefined
@@ -49,21 +51,23 @@ export class CommandCodeAdapter extends ProcessAgentAdapter {
     super()
     this.executable = options.executable ?? (process.platform === 'win32' ? 'cmdc' : 'cmd')
     this.permissionMode = options.permissionMode
-    this.defaultPermissionMode = options.permissionMode ?? 'auto-accept'
+    this.defaultPermissionMode = options.permissionMode ?? 'accept-edits'
     this.extraArgs = options.extraArgs ?? []
   }
 
   protected runInvocation(task: AgentTask, context: AgentContext) {
     return {
       command: this.executable,
-      args: ['-p', context.prompt, '--output-format', 'json', ...this.permissionArgs(task), ...this.extraArgs],
+      args: ['-p', '--output-format', 'json', ...this.permissionArgs(task), ...this.extraArgs],
+      stdin: context.prompt,
     }
   }
 
   protected resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext) {
     return {
       command: this.executable,
-      args: ['-p', context.prompt, '--output-format', 'json', ...this.permissionArgs(task), ...this.extraArgs, '--resume', sessionId],
+      args: ['-p', '--output-format', 'json', ...this.permissionArgs(task), ...this.extraArgs, '--resume', sessionId],
+      stdin: context.prompt,
     }
   }
 
