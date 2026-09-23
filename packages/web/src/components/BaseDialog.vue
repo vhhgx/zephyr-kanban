@@ -82,6 +82,7 @@ function handleOpenChange(details: { open: boolean }): void {
       <Dialog.Positioner :class="['dialog-positioner', positionerClass]" @click.self="requestClose">
         <Dialog.Content :class="['dialog-content', contentClass]">
           <header class="dialog-header">
+            <slot name="header-icon" />
             <div>
               <span v-if="eyebrow !== undefined" class="eyebrow">{{ eyebrow }}</span>
               <Dialog.Title>{{ title }}</Dialog.Title>

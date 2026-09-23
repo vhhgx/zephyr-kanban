@@ -43,6 +43,8 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   const server = Fastify({ logger: options.logger ?? false })
   const core = createKanbanCore(options.databaseFile, {
     ...(options.defaultAdapter === undefined ? {} : { defaultAdapter: options.defaultAdapter }),
+    // 看板 API 基地址注入卡片上下文：agent 据此回写 checklist 勾选状态（loopback 自带写权限）。
+    apiBaseUrl: `http://127.0.0.1:${options.port ?? 4178}`,
   })
   for (const adapter of options.adapters ?? []) core.workflow.registerAdapter(adapter)
   installErrorHandler(server)

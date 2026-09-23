@@ -59,6 +59,7 @@ export interface NewProjectRecord {
 
 export interface NewCardRecord {
   readonly reviewBatchId?: string | null
+  readonly versionCardId?: string | null
   readonly id: string
   readonly projectId: string
   readonly type: CardType
@@ -247,7 +248,7 @@ export interface KanbanRepository {
   clearCardGit(cardId: string, updatedAt: number): Card
   clearCardGitByBranch(projectId: string, gitBranch: string, updatedAt: number): number
   updateCardGit(cardId: string, gitBranch: string, worktreePath: string, updatedAt: number): Card
-  updateCardDetails(cardId: string, patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null }, updatedAt: number): Card
+  updateCardDetails(cardId: string, patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null; versionCardId?: string | null }, updatedAt: number): Card
   updateMemoDigest(cardId: string, analysis: string, format: 'text' | 'checklist', updatedAt: number): Card
   insertTransition(transition: NewTransitionRecord): Transition
   getTransitionByRequestId(requestId: string): Transition | null
@@ -388,17 +389,18 @@ export class SqliteKanbanRepository implements KanbanRepository {
       INSERT INTO cards (
         id, project_id, type, title, body, acceptance_criteria, column_key, position,
         session_id, session_adapter_type, context_snapshot, review_kind, review_type, source_card_id, parent_card_id,
-        priority, tags_json, card_number, due_at, created_at, updated_at, review_batch_id
+        priority, tags_json, card_number, due_at, created_at, updated_at, review_batch_id, version_card_id
       ) VALUES (
         @id, @projectId, @type, @title, @body, @acceptanceCriteria, @columnKey, @position,
         @sessionId, @sessionAdapterType, @contextSnapshot, @reviewKindLegacy, @reviewKind, @sourceCardId, @parentCardId,
-        @priority, @tagsJson, @cardNumber, @dueAt, @createdAt, @updatedAt, @reviewBatchId
+        @priority, @tagsJson, @cardNumber, @dueAt, @createdAt, @updatedAt, @reviewBatchId, @versionCardId
       )
     `).run({
       ...card,
       cardNumber,
       reviewKindLegacy: card.reviewKind === 'knowledge_change' ? card.reviewKind : null,
       reviewBatchId: card.reviewBatchId ?? null,
+      versionCardId: card.versionCardId ?? null,
       tagsJson: JSON.stringify(card.tags),
     })
     return this.requireCard(card.id)
@@ -457,13 +459,39 @@ export class SqliteKanbanRepository implements KanbanRepository {
         cards.position ASC, cards.created_at ASC
     `).all() as CardRow[]
     // 暂停/归档项目的项目卡留在“项目”列（排最后），由前端按项目状态着色标记。
-    return rows.map(toCard).map(card => {
-      if (card.type !== 'feature') return card
-      const tasks = this.listSubtasks(card.id).filter(task => task.type === 'task')
-      const completed = tasks.filter(task => task.columnKey === 'release' || task.columnKey === 'done').length
-      const testing = tasks.filter(task => task.columnKey === 'test').length
-      return { ...card, taskProgress: { total: tasks.length, completed, testing, percent: tasks.length === 0 ? 0 : Math.round(completed / tasks.length * 100) } }
-    })
+    return rows.map(toCard).map(card => this.withTaskProgress(card))
+  }
+
+  /**
+   * 进度统一按 checklist 口径计算（「项」而非「任务」）：
+   * - task 卡：自身 checklist 的勾选数 / 总条数；无 checklist 则不挂进度。
+   * - feature 卡：所有 task 型子任务的 checklist 汇总；无 checklist 的子任务按列位置
+   *   折算成一项（test 之前的列算未完成，release/done 算完成），保证存量旧卡不归零。
+   * `testing` 保留列口径：尚在待测试列的子任务张数。
+   */
+  private withTaskProgress(card: Card): Card {
+    if (card.type === 'task') {
+      const items = this.listChecklistItems(card.id)
+      if (items.length === 0) return card
+      const completed = items.filter(item => item.completed).length
+      return { ...card, taskProgress: { total: items.length, completed, testing: 0, percent: Math.round(completed / items.length * 100) } }
+    }
+    if (card.type !== 'feature') return card
+    const tasks = this.listSubtasks(card.id).filter(task => task.type === 'task')
+    let total = 0
+    let completed = 0
+    for (const task of tasks) {
+      const items = this.listChecklistItems(task.id)
+      if (items.length > 0) {
+        total += items.length
+        completed += items.filter(item => item.completed).length
+      } else {
+        total += 1
+        if (task.columnKey === 'release' || task.columnKey === 'done') completed += 1
+      }
+    }
+    const testing = tasks.filter(task => task.columnKey === 'test').length
+    return { ...card, taskProgress: { total, completed, testing, percent: total === 0 ? 0 : Math.round(completed / total * 100) } }
   }
 
   listArchivedCards(projectId?: string): readonly Card[] {
@@ -508,13 +536,7 @@ export class SqliteKanbanRepository implements KanbanRepository {
     const cards = (this.database.prepare(`
       SELECT * FROM cards WHERE project_id = ? AND parent_card_id IS NULL AND archived_at IS NULL
       ORDER BY column_key ASC, position ASC, created_at ASC
-    `).all(projectId) as CardRow[]).map(toCard).map(card => {
-      if (card.type !== 'feature') return card
-      const tasks = this.listSubtasks(card.id).filter(task => task.type === 'task')
-      const completed = tasks.filter(task => task.columnKey === 'release' || task.columnKey === 'done').length
-      const testing = tasks.filter(task => task.columnKey === 'test').length
-      return { ...card, taskProgress: { total: tasks.length, completed, testing, percent: tasks.length === 0 ? 0 : Math.round(completed / tasks.length * 100) } }
-    })
+    `).all(projectId) as CardRow[]).map(toCard).map(card => this.withTaskProgress(card))
     const revisionRow = this.database.prepare('SELECT revision FROM projects WHERE id = ?')
       .get(projectId) as { revision: number }
     return {
@@ -621,14 +643,35 @@ export class SqliteKanbanRepository implements KanbanRepository {
 
   updateCardDetails(
     cardId: string,
-    patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null },
+    patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null; versionCardId?: string | null },
     updatedAt: number,
   ): Card {
+    // versionCardId 缺省表示本次更新不触碰归属列，避免无关的 PATCH 把它清空。
+    const assignments = [
+      'title = @title',
+      'body = @body',
+      'acceptance_criteria = @acceptanceCriteria',
+      'priority = @priority',
+      'tags_json = @tagsJson',
+      'due_at = @dueAt',
+      ...(patch.versionCardId === undefined ? [] : ['version_card_id = @versionCardId']),
+      'updated_at = @updatedAt',
+    ].join(', ')
+    const params: Record<string, unknown> = {
+      cardId,
+      title: patch.title,
+      body: patch.body,
+      acceptanceCriteria: patch.acceptanceCriteria,
+      priority: patch.priority,
+      tagsJson: JSON.stringify(patch.tags),
+      dueAt: patch.dueAt,
+      updatedAt,
+    }
+    if (patch.versionCardId !== undefined) params.versionCardId = patch.versionCardId
     this.database.prepare(`
-      UPDATE cards SET title = @title, body = @body, acceptance_criteria = @acceptanceCriteria,
-        priority = @priority, tags_json = @tagsJson, due_at = @dueAt, updated_at = @updatedAt
+      UPDATE cards SET ${assignments}
       WHERE id = @cardId
-    `).run({ cardId, ...patch, tagsJson: JSON.stringify(patch.tags), updatedAt })
+    `).run(params)
     return this.requireCard(cardId)
   }
 

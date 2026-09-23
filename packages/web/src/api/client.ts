@@ -257,6 +257,7 @@ export const api = {
     acceptanceCriteria?: string
     columnKey?: ColumnKey
     parentCardId?: string
+    versionCardId?: string | null
     priority?: CardPriority
     tags?: readonly string[]
     dueAt?: number | null
@@ -276,11 +277,20 @@ export const api = {
     priority?: CardPriority
     tags?: readonly string[]
     dueAt?: number | null
+    versionCardId?: string | null
   }): Promise<Card> {
     return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
     })).card
+  },
+
+  /** 按版本容器发布：版本卡与归入它的待发布卡一起进入已上线列。 */
+  async releaseVersion(cardId: string, requestId: string): Promise<readonly Card[]> {
+    return (await request<{ cards: Card[] }>(`/api/v1/cards/${encodeURIComponent(cardId)}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId }),
+    })).cards
   },
 
   async addSubtask(cardId: string, title: string): Promise<Card> {

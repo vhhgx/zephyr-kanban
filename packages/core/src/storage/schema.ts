@@ -56,6 +56,7 @@ export interface CardRow {
   git_branch: string | null
   worktree_path: string | null
   review_batch_id: string | null
+  version_card_id: string | null
   created_at: number
   updated_at: number
 }
@@ -253,6 +254,7 @@ export function toCard(row: CardRow): Card {
     gitBranch: row.git_branch ?? null,
     worktreePath: row.worktree_path ?? null,
     reviewBatchId: row.review_batch_id ?? null,
+    versionCardId: row.version_card_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

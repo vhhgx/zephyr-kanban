@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { canAcceptCardDrop } from '../src/components/board/drop-rules.ts'
+import { canAcceptCardDrop, canAcceptVersionDrop } from '../src/components/board/drop-rules.ts'
 
 function drop(overrides: Partial<Parameters<typeof canAcceptCardDrop>[0]> = {}) {
   return canAcceptCardDrop({
@@ -60,5 +60,84 @@ describe('canAcceptCardDrop', () => {
       targetColumnKey: 'ready' as const,
     }
     expect(canAcceptCardDrop({ ...args, isTransitionAllowed: () => false })).toBe(true)
+  })
+})
+
+describe('canAcceptVersionDrop', () => {
+  const versionTarget = { targetCardId: 'version-1', targetProjectId: 'p1', sourceProjectId: 'p1' }
+
+  it('accepts a normal card dragged from the release column', () => {
+    expect(canAcceptVersionDrop({
+      sourceKind: 'zephyr-card',
+      sourceCardId: 'card-a',
+      sourceCardType: 'task',
+      sourceColumnKey: 'release',
+      ...versionTarget,
+    })).toBe(true)
+  })
+
+  it('rejects project and version cards as the drag source', () => {
+    for (const sourceCardType of ['project', 'version']) {
+      expect(canAcceptVersionDrop({
+        sourceKind: 'zephyr-card',
+        sourceCardId: 'card-a',
+        sourceCardType,
+        sourceColumnKey: 'release',
+        ...versionTarget,
+      })).toBe(false)
+    }
+  })
+
+  it('rejects drops from other columns (move into release first)', () => {
+    expect(canAcceptVersionDrop({
+      sourceKind: 'zephyr-card',
+      sourceCardId: 'card-a',
+      sourceCardType: 'task',
+      sourceColumnKey: 'test',
+      ...versionTarget,
+    })).toBe(false)
+  })
+
+  it('rejects self-drops, foreign drags and empty card ids', () => {
+    expect(canAcceptVersionDrop({
+      sourceKind: 'zephyr-card',
+      sourceCardId: 'version-1',
+      sourceCardType: 'version',
+      sourceColumnKey: 'release',
+      ...versionTarget,
+    })).toBe(false)
+    expect(canAcceptVersionDrop({
+      sourceKind: 'zephyr-column',
+      sourceCardId: 'card-a',
+      sourceCardType: 'task',
+      sourceColumnKey: 'release',
+      ...versionTarget,
+    })).toBe(false)
+    expect(canAcceptVersionDrop({
+      sourceKind: 'zephyr-card',
+      sourceCardId: '',
+      sourceCardType: 'task',
+      sourceColumnKey: 'release',
+      ...versionTarget,
+    })).toBe(false)
+    expect(canAcceptVersionDrop({
+      sourceKind: 'zephyr-card',
+      sourceCardId: undefined,
+      sourceCardType: 'task',
+      sourceColumnKey: 'release',
+      ...versionTarget,
+    })).toBe(false)
+  })
+
+  it('rejects cards from another project (versions are per-project)', () => {
+    expect(canAcceptVersionDrop({
+      sourceKind: 'zephyr-card',
+      sourceCardId: 'card-a',
+      sourceCardType: 'task',
+      sourceColumnKey: 'release',
+      targetCardId: 'version-1',
+      targetProjectId: 'p1',
+      sourceProjectId: 'p2',
+    })).toBe(false)
   })
 })

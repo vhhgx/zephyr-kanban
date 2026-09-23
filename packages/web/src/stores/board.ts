@@ -241,6 +241,12 @@ export const useBoardStore = defineStore('board', () => {
     await refresh()
   }
 
+  /** 按版本容器发布：版本卡自身与归入它的待发布卡一起进已上线。 */
+  async function releaseVersion(versionCardId: string): Promise<void> {
+    await api.releaseVersion(versionCardId, uuid())
+    await refresh()
+  }
+
   return {
     projects,
     currentProjectId,
@@ -260,5 +266,6 @@ export const useBoardStore = defineStore('board', () => {
     reviewProject,
     setProjectStatus,
     releaseProject,
+    releaseVersion,
   }
 })

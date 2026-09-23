@@ -5,6 +5,7 @@ import { ChevronDown, Copy, KeyRound, LogOut, Settings, Trash2, X } from '@lucid
 import type { GitSplitGranularity } from '@zephyr-kanban/core'
 import { api, type AccessTokenInfo, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
 import { adapterName, adapterSelectOptions } from '../agent-options.ts'
+import { applyPreferredFont } from '../fonts.ts'
 import AppSelect from './AppSelect.vue'
 
 const emit = defineEmits<{ close: [] }>()
@@ -14,6 +15,9 @@ const defaultPermissionMode = ref('')
 const gitSplitGranularity = ref<GitSplitGranularity>('task')
 const gitGuideDismissed = ref(false)
 const worktreeRetention = ref<'keep' | 'merge-and-delete'>('keep')
+const preferredFont = ref('')
+const gitAutoCommitNonWorktree = ref(false)
+const gitCommitTemplate = ref('')
 const runtime = ref<RuntimeInfo | null>(null)
 const authStatus = ref<AuthStatus | null>(null)
 const tokens = ref<readonly AccessTokenInfo[]>([])
@@ -65,6 +69,10 @@ onMounted(async () => {
     defaultPermissionModes.value = { ...settings.defaultPermissionModes }
     defaultPermissionMode.value = settings.defaultPermissionModes[effectiveDefaultAdapter.value] ?? ''
     runtime.value = runtimeInfo
+    preferredFont.value = settings.preferredFont ?? ''
+    applyPreferredFont(settings.preferredFont)
+    gitAutoCommitNonWorktree.value = settings.gitAutoCommitNonWorktree
+    gitCommitTemplate.value = settings.gitCommitTemplate
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取全局设置'
   }
@@ -101,6 +109,9 @@ async function runPersist(): Promise<void> {
       gitGuideDismissed: gitGuideDismissed.value,
       worktreeRetention: worktreeRetention.value,
       defaultPermissionModes: modes,
+      preferredFont: preferredFont.value.trim() === '' ? null : preferredFont.value.trim(),
+      gitAutoCommitNonWorktree: gitAutoCommitNonWorktree.value,
+      gitCommitTemplate: gitCommitTemplate.value.trim() === '' ? null : gitCommitTemplate.value.trim(),
     })
     saved.value = true
   } catch (cause) {
@@ -127,6 +138,16 @@ function setSplitGranularity(value: GitSplitGranularity): void {
 function setWorktreeRetention(value: 'keep' | 'merge-and-delete'): void {
   if (worktreeRetention.value === value) return
   worktreeRetention.value = value
+  persist()
+}
+
+// 字体输入即本地预览（改 CSS 变量立见效果），失焦时才写回服务端设置。
+function previewFont(): void {
+  applyPreferredFont(preferredFont.value)
+}
+
+function persistFont(): void {
+  applyPreferredFont(preferredFont.value)
   persist()
 }
 
@@ -229,6 +250,41 @@ async function logout(): Promise<void> {
                 <input v-model="guideEnabled" type="checkbox" />
                 <span class="toggle-slider" aria-hidden="true" />
               </span>
+            </label>
+            <label class="settings-field">
+              <span>界面字体</span>
+              <input
+                v-model="preferredFont"
+                class="std-input"
+                placeholder="留空使用默认字体栈"
+                maxlength="200"
+                aria-label="界面字体"
+                @input="previewFont"
+                @change="persistFont"
+              />
+              <small class="settings-field-hint">填入本机已安装的字体名称即全局优先生效（如：思源黑体、霞鹜文楷、JetBrains Sans）；未安装时自动回退默认栈。输入即预览，失焦保存。本应用不加载任何字体文件，字体全部来自你的系统。</small>
+            </label>
+            <label class="settings-field settings-toggle">
+              <span class="settings-toggle-copy">
+                <span>非隔离执行后自动提交</span>
+                <small class="settings-field-hint">工作树隔离执行总是自动提交（否则改动裸放工作树，验收合并拿不到）。此项控制直接在项目目录执行时是否也自动提交——会直接改你的主干，默认关闭。</small>
+              </span>
+              <span class="toggle-switch">
+                <input v-model="gitAutoCommitNonWorktree" type="checkbox" @change="persist" />
+                <span class="toggle-slider" aria-hidden="true" />
+              </span>
+            </label>
+            <label class="settings-field">
+              <span>自动提交 message 模板</span>
+              <input
+                v-model="gitCommitTemplate"
+                class="std-input"
+                placeholder="{type}({scope}): {title}"
+                maxlength="200"
+                aria-label="自动提交 message 模板"
+                @change="persist"
+              />
+              <small class="settings-field-hint">占位符：{type} 由卡片类型映射（bug→fix、feature/task→feat、requirement→docs、其它→chore）、{scope} 卡片编号（ZK-N）、{title} 卡片标题。提交正文自动附 Card 编号与执行者（CLI + 权限档），留空恢复默认。</small>
             </label>
             <div class="settings-rule">
               <p><strong>文档路径配置规则</strong></p>

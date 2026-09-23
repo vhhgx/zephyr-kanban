@@ -28,6 +28,8 @@ interface CreateCardBody {
   reviewKind?: unknown
   sourceCardId?: unknown
   parentCardId?: unknown
+  reviewBatchId?: unknown
+  versionCardId?: unknown
   priority?: unknown
   tags?: unknown
   dueAt?: unknown
@@ -42,6 +44,7 @@ interface UpdateCardBody {
   priority?: unknown
   tags?: unknown
   dueAt?: unknown
+  versionCardId?: unknown
 }
 
 interface MoveCardBody {
@@ -163,6 +166,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
         : {}),
       ...(typeof request.body.sourceCardId === 'string' ? { sourceCardId: request.body.sourceCardId } : {}),
       ...(typeof request.body.parentCardId === 'string' ? { parentCardId: request.body.parentCardId } : {}),
+      ...(typeof request.body.versionCardId === 'string' ? { versionCardId: request.body.versionCardId } : {}),
       ...(typeof request.body.priority === 'string' && CARD_PRIORITIES.includes(request.body.priority as CardPriority)
         ? { priority: request.body.priority as CardPriority }
         : {}),
@@ -189,6 +193,10 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     if (dueAt !== undefined && dueAt !== null && typeof dueAt !== 'number') {
       throw new DomainError('validation', 'Card due date is invalid')
     }
+    const versionCardId = request.body?.versionCardId
+    if (versionCardId !== undefined && versionCardId !== null && typeof versionCardId !== 'string') {
+      throw new DomainError('validation', 'Card version link is invalid')
+    }
     return { card: core.cards.update(request.params.id, {
       ...(typeof request.body?.title === 'string' ? { title: request.body.title } : {}),
       ...(typeof request.body?.body === 'string' ? { body: request.body.body } : {}),
@@ -196,6 +204,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
       ...(typeof priority === 'string' ? { priority: priority as CardPriority } : {}),
       ...(Array.isArray(tags) ? { tags: tags as string[] } : {}),
       ...(dueAt === null || typeof dueAt === 'number' ? { dueAt } : {}),
+      ...(versionCardId === null || typeof versionCardId === 'string' ? { versionCardId } : {}),
     }) }
   })
 
@@ -275,6 +284,11 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     card: core.cards.reorder(request.params.id, {
       ...(typeof request.body?.beforeCardId === 'string' ? { beforeCardId: request.body.beforeCardId } : {}),
     }),
+  }))
+
+  // 按版本容器发布：版本卡与归入它的待发布卡一起进已上线，项目卡记录这次发布。
+  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/release', async request => ({
+    cards: core.workflow.releaseVersion(request.params.id, requiredString(request.body?.requestId, 'requestId')),
   }))
 
   server.post<{ Params: CardParams }>('/api/v1/cards/:id/archive', async request => ({

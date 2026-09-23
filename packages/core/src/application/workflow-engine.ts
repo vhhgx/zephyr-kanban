@@ -15,6 +15,7 @@ import type { Execution, WorkflowTrigger } from '../domain/execution.js'
 import type { GitSplitGranularity } from '../domain/git.js'
 import type { Project } from '../domain/project.js'
 import type { MemoryWriteRequest } from '../domain/knowledge.js'
+import { normalizeVersion } from '../domain/version.js'
 import type { MoveCardRequest } from '../contracts/board.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { CardService, MoveCardResult } from './card-service.js'
@@ -23,7 +24,8 @@ import { GitService } from './git-service.js'
 import type { KnowledgeService } from './knowledge-service.js'
 import type { DocumentReviewService } from './document-review-service.js'
 import type { ServiceDependencies } from './project-service.js'
-import { DEFAULT_ADAPTER_KEY, DEFAULT_PERMISSION_MODES_KEY, GIT_SPLIT_GRANULARITY_KEY, WORKTREE_RETENTION_KEY } from './settings-service.js'
+import { DEFAULT_ADAPTER_KEY, DEFAULT_GIT_COMMIT_TEMPLATE, DEFAULT_PERMISSION_MODES_KEY, GIT_AUTO_COMMIT_NON_WORKTREE_KEY, GIT_COMMIT_TEMPLATE_KEY, GIT_SPLIT_GRANULARITY_KEY, WORKTREE_RETENTION_KEY } from './settings-service.js'
+import { renderCommitMessage } from '../domain/commit-message.js'
 
 export type WorkflowAction = 'run_development' | 'create_acceptance' | 'split_tasks' | 'conversation' | 'draft_requirement' | 'review_project' | 'digest_memo'
 
@@ -49,12 +51,38 @@ interface ParsedTask {
   body?: string
   acceptanceCriteria?: string
   priority?: unknown
+  /** 文档里声明的版本号（AI 自由识别后归一化，如 1.6 → 1.6.0）。 */
+  version?: unknown
+  /** 可验证的实现步骤清单：开发进度按勾选口径计算，agent 完成一项勾一项。 */
+  checklist?: unknown
 }
 
 const AGENT_PRIORITY_VALUES: ReadonlySet<string> = new Set(['none', 'low', 'medium', 'high'])
 /** AI 拆卡输出的优先级只接受合法枚举，缺失或非法时保持默认。 */
 function normalizeAgentPriority(value: unknown): CardPriority | undefined {
   return typeof value === 'string' && AGENT_PRIORITY_VALUES.has(value) ? value as CardPriority : undefined
+}
+
+/** AI 拆卡输出的 checklist：只收非空字符串条目，去重，单条不超 500（checklist 单项上限）。 */
+function normalizeAgentChecklist(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return []
+  return [...new Set(
+    value
+      .filter((item): item is string => typeof item === 'string')
+      .map(item => item.trim())
+      .filter(item => item.length > 0 && item.length <= 500),
+  )]
+}
+
+/**
+ * 把验收标准文本拆成 checklist 条目：按行切分，剥离 markdown 列表前缀
+ * （`-`、`- [ ]`、`1.`、`1、`等）。超长行丢弃（checklist 单项上限 500 字符）。
+ */
+function parseAcceptanceCriteria(criteria: string): string[] {
+  return criteria
+    .split('\n')
+    .map(line => line.replace(/^\s*(?:[-*+]\s*(?:\[(?: |x|X)\])?|\d+[.、)])\s*/, '').trim())
+    .filter(line => line.length > 0 && line.length <= 500)
 }
 
 const MEMORY_PATTERN = /<<<MEMORY_WRITE>>>\s*([\s\S]*?)\s*<<<END_MEMORY_WRITE>>>/g
@@ -201,21 +229,42 @@ export class WorkflowEngine {
       return { ...result, trigger: null }
     }
     if (card.type === 'acceptance') {
-      const result = this.cards.move(cardId, { toColumnKey: 'release', requestId, triggeredBy: 'manual' })
-      if (card.sourceCardId !== null) {
-        const source = this.repository.getCard(card.sourceCardId)
-        if (source?.columnKey === 'test') {
-          this.cards.move(source.id, {
-            toColumnKey: 'release',
-            requestId: `acceptance:${card.id}:source-release`,
-            triggeredBy: 'automatic',
-          })
-        }
+      const source = card.sourceCardId === null ? null : this.repository.getCard(card.sourceCardId)
+      // 功能卡先走流转：验收通过即具备发布条件。
+      if (source !== null && source.columnKey === 'test') {
+        this.cards.move(source.id, {
+          toColumnKey: 'release',
+          requestId: `acceptance:${card.id}:source-release`,
+          triggeredBy: 'automatic',
+        })
+      }
+      // 验收卡是流程脚手架：通过即软归档，结论沉淀到功能卡，不占用待发布列。
+      this.cards.archive(card.id)
+      if (source !== null) {
+        this.cards.noteLinkedEvent(source.id, 'acceptance.passed', {
+          acceptanceCardId: card.id,
+          acceptanceCardNumber: card.cardNumber,
+        })
+        this.comments.add(source.id, `[验收通过] 验收卡 #${card.cardNumber} 已通过并归档，本卡进入待发布。`)
       }
       // 验收通过后按留存策略处理工作树：干净才合并，冲突降级为人工提示，不阻塞验收。
       this.applyWorktreeRetention(card.sourceCardId ?? cardId)
+      const result: WorkflowMoveResult = {
+        card: this.requireCard(card.id),
+        transition: {
+          id: `acceptance-approve:${card.id}:${requestId}`,
+          cardId: card.id,
+          fromColumnKey: card.columnKey,
+          toColumnKey: card.columnKey,
+          triggeredBy: 'manual',
+          requestId,
+          createdAt: this.now(),
+        },
+        replayed: false,
+        trigger: null,
+      }
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
-      return { ...result, trigger: null }
+      return result
     }
     invariant(card.type === 'requirement', 'validation', 'Only requirement review cards can be approved')
     this.assertProjectActive(card.projectId)
@@ -244,23 +293,36 @@ export class WorkflowEngine {
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: this.requireCard(cardId) })
       return { card: this.requireCard(cardId), transition: { id: `knowledge-reject:${card.id}:${requestId}`, cardId, fromColumnKey: card.columnKey, toColumnKey: card.columnKey, triggeredBy: 'manual', requestId, createdAt: this.now() }, replayed: false, trigger: null }
     }
-    const result = card.type === 'acceptance' && options.resumeDevelopment === false
-      ? this.cards.move(cardId, { toColumnKey: 'dev', requestId, triggeredBy: 'manual' })
-      : card.type === 'acceptance'
-        ? { card, transition: { id: `acceptance-rework:${card.id}:${requestId}`, cardId: card.id, fromColumnKey: card.columnKey, toColumnKey: card.columnKey, triggeredBy: 'manual' as const, requestId, createdAt: this.now() }, replayed: false }
+    const result = card.type === 'acceptance'
+      ? {
+          card,
+          transition: { id: `acceptance-rework:${card.id}:${requestId}`, cardId: card.id, fromColumnKey: card.columnKey, toColumnKey: card.columnKey, triggeredBy: 'manual' as const, requestId, createdAt: this.now() },
+          replayed: false,
+        }
       : this.cards.move(cardId, { toColumnKey: 'backlog', requestId, triggeredBy: 'manual' })
-    if ((options.resumeDevelopment ?? true) && card.type === 'acceptance' && card.sourceCardId !== null) {
-      const source = this.repository.getCard(card.sourceCardId)
-      if (source?.columnKey === 'test') {
-        this.comments.add(source.id, feedback)
-        this.cards.move(source.id, {
-          toColumnKey: 'dev',
-          requestId: `acceptance:${card.id}:source-rework:${requestId}`,
-          triggeredBy: 'automatic',
+    if (card.type === 'acceptance') {
+      const source = card.sourceCardId === null ? null : this.repository.getCard(card.sourceCardId)
+      if (source !== null) {
+        // 返工重点必须落到功能卡：下一轮验收卡据此生成，人工也能在单卡上看到全部历史。
+        this.cards.noteLinkedEvent(source.id, 'acceptance.rejected', {
+          acceptanceCardId: card.id,
+          acceptanceCardNumber: card.cardNumber,
+          feedback,
         })
-        const trigger = this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume:${requestId}`)
-        this.dispatch(trigger)
+        this.comments.add(source.id, `[验收驳回] ${feedback}`)
+        // 是否让 Agent 接手返工由调用方权限决定：低权限调用方只记录，不触发执行。
+        if (source.columnKey === 'test' && options.resumeDevelopment !== false) {
+          this.cards.move(source.id, {
+            toColumnKey: 'dev',
+            requestId: `acceptance:${card.id}:source-rework:${requestId}`,
+            triggeredBy: 'automatic',
+          })
+          const trigger = this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume:${requestId}`)
+          this.dispatch(trigger)
+        }
       }
+      // 验收卡随驳回软归档：返工后再进待测试时复用同一张，body 刷新为本次重点。
+      this.cards.archive(card.id)
     }
     this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
     return { ...result, trigger: null }
@@ -355,6 +417,39 @@ export class WorkflowEngine {
       if (card.type === 'bug' && card.reviewBatchId !== null) {
         this.comments.add(card.id, `修复完成并发布（来源审查批次 ${card.reviewBatchId.slice(0, 8)}）。`, 'system')
       }
+    }
+    return released
+  }
+
+  /**
+   * 按版本容器发布：版本卡自身与归入它的待发布卡一起进入已上线列，
+   * 并在项目卡上记录这次发布（随版卡片数写入评论，便于回溯某个版本带了什么）。
+   */
+  releaseVersion(versionCardId: string, requestId: string): readonly Card[] {
+    const versionCard = this.repository.getCard(versionCardId)
+    if (versionCard === null) throw new DomainError('not_found', 'Card not found', { cardId: versionCardId })
+    invariant(versionCard.type === 'version', 'validation', '只能发布版本容器卡', { cardId: versionCardId })
+    invariant(versionCard.columnKey === 'release', 'validation', '该版本不在待发布列（可能已发布）', { cardId: versionCardId })
+    const board = this.repository.getBoard(versionCard.projectId)
+    if (board === null) throw new DomainError('not_found', 'Project not found', { projectId: versionCard.projectId })
+    const batch = board.cards.filter(card => card.versionCardId === versionCard.id && card.columnKey === 'release')
+    const released = this.repository.transaction(() => [
+      this.cards.move(versionCard.id, {
+        toColumnKey: 'done',
+        requestId: `${requestId}:version`,
+        triggeredBy: 'manual',
+      }).card,
+      ...batch.map(card => this.cards.move(card.id, {
+        toColumnKey: 'done',
+        requestId: `${requestId}:${card.id}`,
+        triggeredBy: 'manual',
+      }).card),
+    ])
+    const version = versionCard.title
+    for (const card of released) this.comments.add(card.id, `[发布版本] ${version}`)
+    const projectCard = board.cards.find(card => card.type === 'project')
+    if (projectCard !== undefined) {
+      this.comments.add(projectCard.id, `[发布版本] ${version}，随本版上线 ${batch.length} 张卡片。`)
     }
     return released
   }
@@ -686,17 +781,54 @@ export class WorkflowEngine {
       }
       return existing
     }
+    // 上一轮验收卡已随结论软归档：复活同一张并刷新返工重点，避免卡号随返工次数膨胀。
+    const archived = this.repository.listCardsBySourceIncludingArchived(source.id, 'acceptance')[0]
+    if (archived !== undefined) {
+      this.cards.restore(archived.id)
+      const revived = this.cards.update(archived.id, {
+        title: `验收：${source.title}`,
+        body: this.acceptanceBody(source),
+        acceptanceCriteria: source.acceptanceCriteria || archived.acceptanceCriteria,
+      }, 'agent')
+      this.syncAcceptanceChecklist(revived.id, source)
+      return revived
+    }
     const card = this.cards.create({
       projectId: source.projectId,
       type: 'acceptance',
       title: `验收：${source.title}`,
-      body: `核对 ${source.title} 的执行结果并记录返工意见。`,
+      body: this.acceptanceBody(source),
       acceptanceCriteria: source.acceptanceCriteria || '功能符合卡片描述，相关测试通过，未引入明显回归。',
       columnKey: 'test',
       sourceCardId: source.id,
     }, 'agent')
+    this.syncAcceptanceChecklist(card.id, source)
     this.emit({ type: 'board', projectId: source.projectId, cardId: card.id, payload: card })
     return card
+  }
+
+  /** 验收卡正文：固定说明 + 源卡上最近一条返工重点（有则显式提示重点验收项）。 */
+  private acceptanceBody(source: Card): string {
+    const base = `核对 ${source.title} 的执行结果并记录返工意见。`
+    const rework = this.comments.list(source.id)
+      .filter(comment => comment.body.startsWith('[验收驳回]'))
+      .at(-1)?.body
+    if (rework === undefined) return base
+    return `${base}\n\n## 上一轮返工重点\n${rework.replace('[验收驳回]', '').trim()}`
+  }
+
+  /**
+   * 验收清单同步：把源卡的验收标准拆成原生 checklist 条目，用户可直接打勾记录进度。
+   * 每轮重建（清空旧条目）——上一轮的勾选是旧结论，不能带进新一轮。
+   */
+  private syncAcceptanceChecklist(acceptanceCardId: string, source: Card): void {
+    for (const item of this.cards.checklist(acceptanceCardId)) {
+      this.cards.deleteChecklistItem(acceptanceCardId, item.id)
+    }
+    const titles = parseAcceptanceCriteria(source.acceptanceCriteria)
+    for (const title of titles.length > 0 ? titles : ['核对执行结果与验收标准，未引入明显回归']) {
+      this.cards.addChecklistItem(acceptanceCardId, title, 'agent')
+    }
   }
 
   private async runAgent(
@@ -708,14 +840,50 @@ export class WorkflowEngine {
   ): Promise<AgentResult> {
     const card = this.requireCard(cardId)
     const result = await this.launchOrReplay(card, action === 'run_development'
-      ? 'Implement the card completely. Run relevant verification before finishing.'
+      // checklist 是开发进度的唯一度量口径：完成一项立即回写，禁止提前勾或攒到最后批量勾。
+      ? 'Implement the card completely. Run relevant verification before finishing. If the card context contains a checklist, mark each item done via the kanban API as soon as you actually complete it — never in advance and never batch at the end.'
       : this.conversationInstruction(card), options, triggerId, recoveryExecution)
     if (result.exitCode !== 0) throw new Error(`Agent execution failed: ${result.summary}`)
     this.applyMemoryWrites(card.projectId, result.summary)
     if (action === 'run_development' && result.exitCode === 0) {
-      await this.completeDevelopment(cardId, recoveryExecution?.id ?? this.repository.listExecutions(cardId)[0]?.id ?? this.id())
+      this.autoCommitIfEnabled(card, options)
+      await this.completeDevelopment(cardId, recoveryExecution?.id ?? this.repository.listExecutions(card.id)[0]?.id ?? this.id())
     }
     return result
+  }
+
+  /**
+   * 自动提交（BL-35/36）：执行成功落库后，把该次执行的改动提交到执行目录。
+   * 工作树隔离执行总是提交（否则改动裸放在工作树里，验收合并拿不到）；
+   * 非隔离执行直接动项目主干，风险自担，默认不提交——由用户在设置里显式开启。
+   * 提交失败不阻断开发完成：改动仍在工作区，人工可补。
+   */
+  private autoCommitIfEnabled(card: Card, options: AgentRunOptions): void {
+    // 注意用最新卡片状态判断隔离：工作树是执行启动时（resolveExecutionCwd）才创建的，
+    // 执行前读的快照上 worktreePath 还是 null，会把隔离执行误判成非隔离。
+    const current = this.repository.getCard(card.id) ?? card
+    const isolated = current.worktreePath !== null
+    if (!isolated && this.repository.getSetting(GIT_AUTO_COMMIT_NON_WORKTREE_KEY) !== 'true') return
+    const project = this.repository.getProject(current.projectId)
+    if (project === null || !this.git.isRepo(project.path)) return
+    let cwd: string
+    try {
+      cwd = this.resolveExecutionCwd(current, project, options)
+    } catch {
+      return
+    }
+    const template = this.repository.getSetting(GIT_COMMIT_TEMPLATE_KEY)?.trim() || DEFAULT_GIT_COMMIT_TEMPLATE
+    const message = renderCommitMessage(template, current, {
+      adapterType: options.adapterType ?? current.sessionAdapterType,
+      permissionMode: options.permissionMode ?? null,
+    })
+    try {
+      if (this.git.commitAll(cwd, message)) {
+        this.comments.add(current.id, `[自动提交] 本次执行改动已提交：${message.split('\n')[0]}`)
+      }
+    } catch (cause) {
+      this.comments.add(current.id, `[自动提交失败] ${cause instanceof Error ? cause.message : 'git commit 执行失败'}；改动仍在工作区，请手动提交。`)
+    }
   }
 
   /**
@@ -759,11 +927,17 @@ export class WorkflowEngine {
       'Split this approved requirement into implementation task cards.',
       'Return only one JSON array wrapped exactly by the markers below.',
       '<<<TASKS_JSON>>>',
-      '[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none"}]',
+      '[{"title":"...","body":"...","acceptanceCriteria":"...","priority":"high|medium|low|none","version":"1.6.0","checklist":["可验证的实现步骤1","步骤2"]}]',
       '<<<END_TASKS_JSON>>>',
       'Set priority by urgency: P0/critical → high, P1 → medium, P2 or lower → low; omit when unclear.',
       // 同审查 prompt：标题要短，细节进 body。
       'Keep every title within 60 characters: name the task itself, no preamble, no trailing punctuation. Put the detail in body and acceptanceCriteria.',
+      // checklist 是开发进度的唯一度量口径：条目必须是可验证的实现动作（"实现 X 接口"），
+      // 不是描述性文字（"后端部分"）。每个任务 3-8 条，粒度到「完成即可勾」。
+      'Include a "checklist" of 3-8 verifiable implementation steps per task: each item must be an action the developer can mark done (e.g. "Implement the export endpoint"), never a description or section label.',
+      // 版本归属：文档里写了版本号就自由识别出来放进 version，归一化成 x.y.z
+      // （1.6 → 1.6.0、v1.6 → 1.6.0）；文档没写版本号就整个字段省略。
+      'If the source document states a version (for example "1.6", "v1.6" or "版本 1.6.0"), put it in each row as "version" normalized to three parts (1.6 → 1.6.0). Omit "version" when the document states none.',
     ].join('\n')
     const result = await this.launchOrReplay(card, instruction, options, triggerId, recoveryExecution)
     const match = TASKS_PATTERN.exec(result.summary)
@@ -775,7 +949,8 @@ export class WorkflowEngine {
       const value = item as Partial<ParsedTask>
       invariant(typeof value.title === 'string' && value.title.trim().length > 0, 'validation', 'Agent task title is invalid')
       const taskPriority = normalizeAgentPriority(value.priority)
-      this.cards.create({
+      const versionCardId = this.splitVersionCardId(card.projectId, value.version)
+      const task = this.cards.create({
         projectId: card.projectId,
         type: 'task',
         title: value.title,
@@ -784,9 +959,36 @@ export class WorkflowEngine {
         ...(taskPriority === undefined ? {} : { priority: taskPriority }),
         columnKey: 'ready',
         sourceCardId: card.id,
+        ...(versionCardId === null ? {} : { versionCardId }),
       }, 'agent')
+      // checklist 是开发进度的度量口径：拆卡时一并落库，agent 开发时逐项勾掉。
+      for (const step of normalizeAgentChecklist(value.checklist)) {
+        this.cards.addChecklistItem(task.id, step, 'agent')
+      }
     }
     this.emit({ type: 'board', projectId: card.projectId, cardId, payload: { split: parsed.length } })
+  }
+
+  /**
+   * 文档里声明了版本号时，拆分出的卡自动归入该版本的容器：容器已存在就复用，
+   * 不存在就在待发布列建一张（标题即归一化后的版本号）。版本号识别不出来
+   * 或格式非法时返回 null——拆卡是主流程，不该被一个写错的版本号带崩。
+   */
+  private splitVersionCardId(projectId: string, rawVersion: unknown): string | null {
+    if (typeof rawVersion !== 'string' || rawVersion.trim() === '') return null
+    let version: string
+    try {
+      version = normalizeVersion(rawVersion)
+    } catch {
+      return null
+    }
+    const existing = this.repository.getBoard(projectId)?.cards.find(card => card.type === 'version' && card.title === version)
+    if (existing !== undefined) return existing.id
+    try {
+      return this.cards.create({ projectId, type: 'version', title: version, columnKey: 'release' }, 'agent').id
+    } catch {
+      return null
+    }
   }
 
   private async reviewProjectCard(

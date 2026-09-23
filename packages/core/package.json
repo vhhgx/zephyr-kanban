@@ -11,6 +11,10 @@
     "./domain/git": {
       "types": "./src/domain/git.ts",
       "import": "./src/domain/git.ts"
+    },
+    "./domain/version": {
+      "types": "./src/domain/version.ts",
+      "import": "./src/domain/version.ts"
     }
   },
   "scripts": {

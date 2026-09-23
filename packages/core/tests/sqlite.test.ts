@@ -37,8 +37,8 @@ describe('SQLite storage', () => {
       'transitions',
       'triggers',
     ]))
-    // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史（含 016 卡片 Git、018 审查批次等）。
-    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 24 })
+    // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史（含 016 卡片 Git、018 审查批次、025 版本容器卡等）。
+    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 25 })
     core.close()
   })
 
@@ -246,17 +246,85 @@ describe('SQLite storage', () => {
 
   it('persists global settings with validation', () => {
     const core = createKanbanCore(':memory:')
-    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {} })
+    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
 
     core.settings.update({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {} })
-    expect(core.settings.get()).toEqual({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {} })
+    expect(core.settings.get()).toEqual({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
 
     core.settings.update({ codexSandbox: null, defaultAdapter: null })
-    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {} })
+    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
 
     expect(() => core.settings.update({ codexSandbox: 'bogus' as never })).toThrow('Codex 沙箱模式必须是')
     expect(() => core.settings.update({ gitSplitGranularity: 'bogus' as never })).toThrow('工作树拆分维度必须是')
     expect(() => core.settings.update({ worktreeRetention: 'bogus' as never })).toThrow('工作树留存策略必须是')
     core.close()
+  })
+
+  it('upgrades a pre-025 database to the version-card schema without losing cards', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-kanban-'))
+    temporaryDirectories.push(directory)
+    const databaseFile = join(directory, 'kanban.db')
+    const before = createKanbanCore(databaseFile, { id: ids(), now: () => 1_000 })
+    const project = before.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const task = before.cards.create({ projectId: project.id, type: 'task', title: 'Legacy task' })
+    before.close()
+
+    // 把库改回 025 之前的状态：cards 表的 type 白名单不含 version、没有 version_card_id 列，
+    // schema_migrations 里删掉 25——模拟老库第一次跑新代码。
+    const raw = createKanbanCore(databaseFile)
+    raw.database.pragma('foreign_keys = OFF')
+    raw.database.exec(`
+      CREATE TABLE cards_legacy (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN ('project', 'requirement', 'feature', 'bug', 'task', 'acceptance', 'memo')),
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        acceptance_criteria TEXT NOT NULL DEFAULT '',
+        column_key TEXT NOT NULL,
+        position REAL NOT NULL,
+        session_id TEXT,
+        session_adapter_type TEXT,
+        context_snapshot TEXT,
+        review_kind TEXT CHECK (review_kind IS NULL OR review_kind IN ('knowledge_change')),
+        review_type TEXT,
+        source_card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
+        parent_card_id TEXT REFERENCES cards(id) ON DELETE CASCADE,
+        priority TEXT NOT NULL DEFAULT 'none' CHECK (priority IN ('none', 'low', 'medium', 'high')),
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        card_number INTEGER,
+        memo_analysis TEXT,
+        memo_format TEXT,
+        due_at INTEGER,
+        archived_at INTEGER,
+        git_branch TEXT,
+        worktree_path TEXT,
+        review_batch_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (project_id, column_key) REFERENCES columns(project_id, key),
+        CHECK ((type = 'project' AND column_key = 'project') OR type <> 'project')
+      );
+      INSERT INTO cards_legacy SELECT id, project_id, type, title, body, acceptance_criteria, column_key, position,
+        session_id, session_adapter_type, context_snapshot, review_kind, review_type, source_card_id, parent_card_id,
+        priority, tags_json, card_number, memo_analysis, memo_format, due_at, archived_at,
+        git_branch, worktree_path, review_batch_id, created_at, updated_at FROM cards;
+      DROP TABLE cards;
+      ALTER TABLE cards_legacy RENAME TO cards;
+      DELETE FROM schema_migrations WHERE version = 25;
+    `)
+    raw.database.pragma('foreign_keys = ON')
+    raw.close()
+
+    const after = createKanbanCore(databaseFile, { id: ids(), now: () => 2_000 })
+    const columns = after.database.pragma('table_info(cards)') as readonly { name: string }[]
+    expect(columns.some(column => column.name === 'version_card_id')).toBe(true)
+    const definition = after.database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'").get() as { sql: string }
+    expect(definition.sql).toContain("'version'")
+    expect(after.repository.getCard(task.id)).toMatchObject({ title: 'Legacy task', columnKey: 'ready', versionCardId: null })
+    const version = after.cards.create({ projectId: project.id, type: 'version', title: 'v2.0' })
+    expect(version).toMatchObject({ title: '2.0.0', columnKey: 'release' })
+    expect(after.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 25 })
+    after.close()
   })
 })

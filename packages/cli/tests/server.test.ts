@@ -126,6 +126,85 @@ describe('HTTP server', () => {
     await server.close()
   })
 
+  it('creates a version container, assigns a card and releases the batch', async () => {
+    const { projectPath, databaseFile } = fixture()
+    const server = await createServer({ databaseFile })
+    const projectId = ((
+      await server.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'Atlas', path: projectPath } })
+    ).json() as { project: { id: string } }).project.id
+
+    // 版本容器卡：标题归一化（v1.6 → 1.6.0）并落在待发布列。
+    const version = await server.inject({
+      method: 'POST',
+      url: '/api/v1/cards',
+      payload: { projectId, type: 'version', title: 'v1.6' },
+    })
+    expect(version.statusCode).toBe(201)
+    const versionId = (version.json() as { card: { id: string; title: string; columnKey: string } }).card.id
+    expect(version.json()).toMatchObject({ card: { title: '1.6.0', columnKey: 'release' } })
+
+    // 普通卡走 dev → test → release 进入待发布，再 PATCH 归入版本容器。
+    const taskId = ((
+      await server.inject({
+        method: 'POST',
+        url: '/api/v1/cards',
+        payload: { projectId, type: 'task', title: 'Ship the API' },
+      })
+    ).json() as { card: { id: string } }).card.id
+    for (const [column, requestId] of [['dev', 'task-dev'], ['test', 'task-test'], ['release', 'task-release']] as const) {
+      const moved = await server.inject({
+        method: 'POST',
+        url: `/api/v1/cards/${taskId}/transitions`,
+        payload: { toColumnKey: column, requestId },
+      })
+      expect(moved.statusCode).toBe(200)
+    }
+    const assigned = await server.inject({
+      method: 'PATCH',
+      url: `/api/v1/cards/${taskId}`,
+      payload: { versionCardId: versionId },
+    })
+    expect(assigned.json()).toMatchObject({ card: { versionCardId: versionId } })
+
+    // 发布：版本卡与本批卡一起进已上线。
+    const released = await server.inject({
+      method: 'POST',
+      url: `/api/v1/cards/${versionId}/release`,
+      payload: { requestId: 'release-1' },
+    })
+    expect(released.statusCode).toBe(200)
+    const releasedCards = (released.json() as { cards: { id: string; columnKey: string }[] }).cards
+    expect(releasedCards.map(card => card.id).sort()).toEqual([taskId, versionId].sort())
+    expect(releasedCards.every(card => card.columnKey === 'done')).toBe(true)
+
+    // 项目卡上留下这次发布的记录。
+    const board = ((
+      await server.inject({ method: 'GET', url: `/api/v1/projects/${projectId}/board` })
+    ).json() as { cards: { type: string; id: string }[] })
+    const projectCardId = board.cards.find(card => card.type === 'project')!.id
+    const comments = ((
+      await server.inject({ method: 'GET', url: `/api/v1/cards/${projectCardId}` })
+    ).json() as { comments: { body: string }[] }).comments
+    expect(comments.some(comment => comment.body.includes('[发布版本] 1.6.0'))).toBe(true)
+
+    // 重复发布被拒绝；把普通卡指向普通卡也被拒绝（错误信息为中文）。
+    const again = await server.inject({
+      method: 'POST',
+      url: `/api/v1/cards/${versionId}/release`,
+      payload: { requestId: 'release-2' },
+    })
+    expect(again.statusCode).toBe(400)
+    expect((again.json() as { error: { message: string } }).error.message).toContain('待发布列')
+    const badLink = await server.inject({
+      method: 'PATCH',
+      url: `/api/v1/cards/${taskId}`,
+      payload: { versionCardId: taskId },
+    })
+    expect(badLink.statusCode).toBe(400)
+    expect((badLink.json() as { error: { message: string } }).error.message).toContain('版本容器卡')
+    await server.close()
+  })
+
   it('returns a stable domain error for an invalid project directory', async () => {
     const { directory, databaseFile } = fixture()
     const server = await createServer({ databaseFile })
@@ -253,8 +332,10 @@ describe('HTTP server', () => {
 
     const inspected = createKanbanCore(databaseFile)
     expect(inspected.repository.getCard(source.id)?.columnKey).toBe('test')
-    expect(inspected.repository.getCard(acceptance.id)?.columnKey).toBe('dev')
+    // 低权限 token 只记录返工重点、不触发 Agent；验收卡照常软归档。
+    expect(inspected.repository.getCard(acceptance.id)?.archivedAt).not.toBeNull()
     expect(inspected.workflow.executions(source.id)).toHaveLength(0)
+    expect(inspected.comments.list(source.id)).toHaveLength(1)
     inspected.close()
   })
 
@@ -314,7 +395,7 @@ describe('HTTP server', () => {
 
     const initial = await server.inject({ method: 'GET', url: '/api/v1/settings' })
     expect(initial.statusCode).toBe(200)
-    expect(initial.json()).toEqual({ settings: { codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {} } })
+    expect(initial.json()).toEqual({ settings: { codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' } })
 
     const updated = await server.inject({
       method: 'PUT',
@@ -322,7 +403,7 @@ describe('HTTP server', () => {
       payload: { defaultAdapter: 'kimi' },
     })
     expect(updated.statusCode).toBe(200)
-    expect(updated.json()).toEqual({ settings: { codexSandbox: null, defaultAdapter: 'kimi', gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {} } })
+    expect(updated.json()).toEqual({ settings: { codexSandbox: null, defaultAdapter: 'kimi', gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' } })
 
     const invalid = await server.inject({
       method: 'PUT',

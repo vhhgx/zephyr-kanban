@@ -4,6 +4,7 @@ import {
   CircleDot,
   FileText,
   FolderKanban,
+  Package,
   Sparkles,
   StickyNote,
 } from '@lucide/vue'
@@ -48,6 +49,7 @@ export const CARD_TYPE_META: Record<Card['type'], { label: string; icon: typeof 
   task: { label: '任务', icon: CircleDot },
   acceptance: { label: '验收', icon: CheckCheck },
   memo: { label: '备忘', icon: StickyNote },
+  version: { label: '版本', icon: Package },
 }
 
 // 动态 = Agent 执行 + 人工变更 + 状态流转，按时间倒序合并。

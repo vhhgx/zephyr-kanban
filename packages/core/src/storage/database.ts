@@ -24,6 +24,7 @@ import { CARD_REVIEW_BATCH_MIGRATION } from './migrations/021-card-review-batch.
 import { ANNOTATION_CONTEXT_MIGRATION } from './migrations/022-annotation-context.js'
 import { REVIEW_SOURCE_URL_MIGRATION } from './migrations/023-review-source-url.js'
 import { REQUIREMENT_MESSAGE_CHANNEL_MIGRATION } from './migrations/024-requirement-message-channel.js'
+import { VERSION_CARD_MIGRATION } from './migrations/025-version-card.js'
 
 interface Migration {
   readonly version: number
@@ -143,6 +144,17 @@ export function migrateDatabase(database: KanbanDatabase): void {
   if (!requirementMessageColumns.some(column => column.name === 'channel')) {
     database.exec(REQUIREMENT_MESSAGE_CHANNEL_MIGRATION)
   }
+  // 版本容器卡：cards.type 白名单不含 version 时整体重建表并追加 version_card_id
+  // （须在 016/021 的增量列补齐之后执行，INSERT ... SELECT 直接引用它们）。
+  const cardsDefinitionForVersion = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'").get() as { sql: string }
+  if (!cardsDefinitionForVersion.sql.includes("'version'")) {
+    database.pragma('foreign_keys = OFF')
+    try {
+      database.transaction(() => database.exec(VERSION_CARD_MIGRATION))()
+    } finally {
+      database.pragma('foreign_keys = ON')
+    }
+  }
   // 增量迁移按列存在性执行，版本号未进 MIGRATIONS 数组；这里补记 schema_migrations，
   // 让表里能还原完整迁移历史（审计 AUD-08）。
   const record = database.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
@@ -163,6 +175,7 @@ const ADDITIVE_MIGRATIONS: readonly (readonly [number, string])[] = [
   [22, 'annotation-context'],
   [23, 'review-source-url'],
   [24, 'requirement-message-channel'],
+  [25, 'version-card'],
 ]
 
 export function openDatabase(filename: string): KanbanDatabase {

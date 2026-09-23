@@ -9,6 +9,9 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router/index.ts'
+// 用户自定义界面字体：启动时先从 localStorage 缓存注入，避免等接口返回前闪回默认栈。
+import { applyCachedPreferredFont } from './fonts.ts'
+applyCachedPreferredFont()
 import './styles/article.css'
 // markstream 的主题层：把 --doc-* 契约搬到流式渲染器上，紧跟 article.css。
 import './styles/markstream.css'

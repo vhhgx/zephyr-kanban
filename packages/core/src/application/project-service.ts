@@ -13,6 +13,11 @@ import type { KanbanRepository } from '../storage/repositories.js'
 export interface ServiceDependencies {
   readonly id?: () => string
   readonly now?: () => number
+  /**
+   * 看板 API 的本机基地址（如 http://127.0.0.1:4178）：注入卡片上下文，
+   * 让 agent 知道如何回写 checklist 勾选状态。缺省时上下文不携带调用指引。
+   */
+  readonly apiBaseUrl?: string
 }
 
 export class ProjectService {

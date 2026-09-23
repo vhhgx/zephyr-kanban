@@ -9,6 +9,7 @@ const CARD_CODE_PREFIX: Record<CardType, string> = {
   task: 'TSK',
   acceptance: 'ACC',
   memo: 'MEM',
+  version: 'VER',
 }
 
 export function cardCode(card: Pick<Card, 'type' | 'cardNumber'>): string {

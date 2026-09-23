@@ -226,6 +226,30 @@ export class GitService {
     writeFileSync(gitignore, `${content}${prefix}\n# zephyr-kanban 工作树目录\n${GITIGNORE_ENTRY}\n`)
   }
 
+  /** 工作区是否有可提交的改动（含未跟踪文件——agent 新增的实现文件也要入提交）。 */
+  hasChanges(path: string): boolean {
+    const result = this.git(['status', '--porcelain'], path)
+    return result.status === 0 && result.stdout.trim() !== ''
+  }
+
+  /**
+   * 把工作区的全部改动（含未跟踪文件）提交为一次 commit。
+   * 没有改动时静默跳过（返回 false），有改动则 add -A + commit（返回 true）。
+   * 调用方负责保证 cwd 是该次执行的工作目录（工作树或项目根）。
+   */
+  commitAll(path: string, message: string): boolean {
+    if (!this.hasChanges(path)) return false
+    const add = this.git(['add', '-A'], path)
+    if (add.status !== 0) {
+      throw new DomainError('unavailable', `暂存改动失败：${add.stderr.trim() || add.stdout.trim()}`, { path })
+    }
+    const commit = this.git(['commit', '-m', message], path)
+    if (commit.status !== 0) {
+      throw new DomainError('unavailable', `提交失败：${commit.stderr.trim() || commit.stdout.trim()}`, { path })
+    }
+    return true
+  }
+
   /** 工作树目录被移动后修复 git 注册（best-effort，失败不影响调用方）。 */
   repairWorktree(repoPath: string, worktreePath: string): boolean {
     return this.git(['worktree', 'repair', worktreePath], repoPath).status === 0

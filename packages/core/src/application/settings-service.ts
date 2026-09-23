@@ -14,6 +14,12 @@ export interface GlobalSettings {
   readonly worktreeRetention: WorktreeRetention
   /** 每个 CLI 的默认权限模式（按 adapter 类型名索引）；缺省时跟随适配器声明。 */
   readonly defaultPermissionModes: Readonly<Record<string, string>>
+  /** 用户自定义界面字体（VS Code 式）：填入本机已安装的字体名即优先使用，未安装则回退默认字体栈。 */
+  readonly preferredFont: string | null
+  /** 非工作树隔离（直接在项目目录）执行成功后是否也自动提交；默认关，由用户显式开启。 */
+  readonly gitAutoCommitNonWorktree: boolean
+  /** 自动提交的 commit message 模板；支持 {type} {scope} {title} 占位符。 */
+  readonly gitCommitTemplate: string
 }
 
 export interface UpdateSettingsInput {
@@ -23,6 +29,9 @@ export interface UpdateSettingsInput {
   readonly gitGuideDismissed?: boolean
   readonly worktreeRetention?: WorktreeRetention
   readonly defaultPermissionModes?: Readonly<Record<string, string>>
+  readonly preferredFont?: string | null
+  readonly gitAutoCommitNonWorktree?: boolean
+  readonly gitCommitTemplate?: string | null
 }
 
 const CODEX_SANDBOX_KEY = 'codexSandbox'
@@ -31,10 +40,17 @@ export const GIT_SPLIT_GRANULARITY_KEY = 'gitSplitGranularity'
 export const GIT_GUIDE_DISMISSED_KEY = 'gitGuideDismissed'
 export const WORKTREE_RETENTION_KEY = 'worktreeRetention'
 export const DEFAULT_PERMISSION_MODES_KEY = 'defaultPermissionModes'
+export const PREFERRED_FONT_KEY = 'preferredFont'
+export const GIT_AUTO_COMMIT_NON_WORKTREE_KEY = 'gitAutoCommitNonWorktree'
+export const GIT_COMMIT_TEMPLATE_KEY = 'gitCommitTemplate'
+/** 自动提交的默认 message 模板：约定式提交头，占位符在执行时按卡片渲染。 */
+export const DEFAULT_GIT_COMMIT_TEMPLATE = '{type}({scope}): {title}'
 const CODEX_SANDBOX_MODES: readonly CodexSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
 const GIT_SPLIT_GRANULARITIES: readonly GitSplitGranularity[] = ['task', 'feature', 'document']
 const WORKTREE_RETENTIONS: readonly WorktreeRetention[] = ['keep', 'merge-and-delete']
 const ADAPTER_TYPE_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/i
+// 字体名最终会被注入 CSS 变量：禁止会破坏 CSS 语法或构成注入的字符（分号、花括号、尖括号等）。
+const FONT_NAME_PATTERN = /^[^{};\n\r<>&$`\\]{1,200}$/
 
 /**
  * 文档位置不再走设置：每个项目固定挂 `<项目>/docs`，另有需要时在文档审阅面板单独追加文档根。
@@ -57,7 +73,21 @@ export class SettingsService {
       gitGuideDismissed: guideDismissed === 'true',
       worktreeRetention: WORKTREE_RETENTIONS.find(item => item === retention) ?? 'keep',
       defaultPermissionModes: this.readPermissionModes(),
+      preferredFont: this.readPreferredFont(),
+      gitAutoCommitNonWorktree: this.repository.getSetting(GIT_AUTO_COMMIT_NON_WORKTREE_KEY) === 'true',
+      gitCommitTemplate: this.readCommitTemplate(),
     }
+  }
+
+  private readCommitTemplate(): string {
+    const raw = this.repository.getSetting(GIT_COMMIT_TEMPLATE_KEY)
+    return raw === null || raw.trim() === '' ? DEFAULT_GIT_COMMIT_TEMPLATE : raw.trim()
+  }
+
+  private readPreferredFont(): string | null {
+    const raw = this.repository.getSetting(PREFERRED_FONT_KEY)
+    if (raw === null || raw.trim() === '') return null
+    return raw.trim()
   }
 
   private readPermissionModes(): Readonly<Record<string, string>> {
@@ -104,6 +134,21 @@ export class SettingsService {
         invariant(ADAPTER_TYPE_PATTERN.test(adapter) && typeof mode === 'string' && mode.length > 0 && mode.length <= 64, 'validation', '默认权限模式的键或值不合法')
       }
       this.repository.setSetting(DEFAULT_PERMISSION_MODES_KEY, JSON.stringify(modes))
+    }
+    if ('preferredFont' in input) {
+      const value = input.preferredFont?.trim() ?? ''
+      invariant(value === '' || FONT_NAME_PATTERN.test(value), 'validation', '字体名称不合法：长度 200 字符以内，且不能包含分号、花括号等特殊字符')
+      this.repository.setSetting(PREFERRED_FONT_KEY, value)
+    }
+    if ('gitAutoCommitNonWorktree' in input) {
+      invariant(typeof input.gitAutoCommitNonWorktree === 'boolean', 'validation', 'gitAutoCommitNonWorktree 必须是布尔值')
+      this.repository.setSetting(GIT_AUTO_COMMIT_NON_WORKTREE_KEY, input.gitAutoCommitNonWorktree ? 'true' : 'false')
+    }
+    if ('gitCommitTemplate' in input) {
+      const value = input.gitCommitTemplate?.trim() ?? ''
+      invariant(value === '' || (value.length <= 200 && !value.includes('\n') && !value.includes('\r')), 'validation', '提交模板必须是 200 字符以内的单行文本')
+      // 空值表示恢复默认模板：清库让 read 侧回落 DEFAULT_GIT_COMMIT_TEMPLATE。
+      this.repository.setSetting(GIT_COMMIT_TEMPLATE_KEY, value)
     }
     return this.get()
   }

@@ -128,6 +128,22 @@ describe('GitService', () => {
     expect(git.aheadCount(worktree, 'feat/ahead', 'main')).toBe(1)
   })
 
+  it('commits all changes including untracked files and skips empty workdirs', () => {
+    const git = new GitService()
+    const repo = gitRepo()
+    // 无改动：静默跳过，不产生提交。
+    expect(git.hasChanges(repo)).toBe(false)
+    expect(git.commitAll(repo, 'feat(ZK-1): nothing')).toBe(false)
+    // 已跟踪文件改动 + 未跟踪新文件：一起入提交。
+    writeFileSync(join(repo, 'README.md'), '# changed\n')
+    writeFileSync(join(repo, 'new-file.ts'), 'export {}\n')
+    expect(git.hasChanges(repo)).toBe(true)
+    expect(git.commitAll(repo, 'feat(ZK-2): implement')).toBe(true)
+    const log = execSync('git log --format=%s -1', { cwd: repo, encoding: 'utf8' }).trim()
+    expect(log).toBe('feat(ZK-2): implement')
+    expect(execSync('git status --porcelain', { cwd: repo, encoding: 'utf8' }).trim()).toBe('')
+  })
+
   it('rejects invalid branch names', () => {
     const git = new GitService()
     const repo = gitRepo()

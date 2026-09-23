@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter'
-import { FolderPlus, Plus } from '@lucide/vue'
+import { FolderPlus, PackagePlus, Plus } from '@lucide/vue'
 import type { Card, CardActivity, Column, ColumnKey, Project, ProjectStatus } from '@zephyr-kanban/core'
 import CardItem from './CardItem.vue'
+import VersionCard from './VersionCard.vue'
 
 const props = defineProps<{
   column: Column
   cards: readonly Card[]
+  /** 看板全量卡片：版本容器的成员清单要从这里找（成员已从列内列表隐藏）。 */
+  boardCards: readonly Card[]
   movingCards: ReadonlySet<string>
   canMove: (cardId: string, target: ColumnKey) => boolean
   allColumns: readonly Column[]
@@ -15,6 +18,8 @@ const props = defineProps<{
   projects: readonly Project[]
   cardActivity: Readonly<Record<string, CardActivity>>
   activeProjectId?: string | null
+  /** 正在发布中的版本卡 id（禁用该卡的发布按钮，防重复点击）。 */
+  releasingVersionId?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -28,6 +33,12 @@ const emit = defineEmits<{
   quickAdd: [columnKey: ColumnKey, title: string, beforeCardId?: string]
   addRequirement: []
   attachWorktree: [card: Card]
+  createVersion: []
+  releaseVersion: [versionCardId: string]
+  assignVersion: [cardId: string, versionCardId: string]
+  moveAndAssignVersion: [cardId: string, versionCardId: string]
+  unassignVersion: [cardId: string]
+  versionAction: [action: 'release' | 'rename', card: Card]
 }>()
 
 const root = ref<HTMLElement | null>(null)
@@ -52,6 +63,20 @@ const cardGroups = computed<readonly { label: string | null; cards: readonly Car
 
 // 需求池与待开发列支持快速建卡；其他列由工作流流转产生卡片。
 const supportsQuickAdd = computed(() => props.column.key === 'backlog' || props.column.key === 'ready')
+
+// 版本容器（release 列）：归入某张版本卡的普通卡、以及卡面上显示的所属版本号。
+function versionMembersOf(versionCardId: string): readonly Card[] {
+  // 成员跟随容器所在列：待发布列的容器收待发布成员，已上线列的容器收已上线成员。
+  // 上游列上预先挂了归属（planned）的卡不算进容器，也不在这里展示。
+  const container = props.boardCards.find(card => card.id === versionCardId)
+  if (container === undefined) return []
+  return props.boardCards.filter(card => card.versionCardId === versionCardId && card.columnKey === container.columnKey)
+}
+
+function versionTitleOf(card: Card): string | null {
+  if (card.versionCardId === null) return null
+  return props.cards.find(item => item.id === card.versionCardId)?.title ?? null
+}
 
 async function openQuickAdd(): Promise<void> {
   quickAddOpen.value = true
@@ -126,9 +151,23 @@ onBeforeUnmount(() => cleanup?.())
       </form>
       <template v-for="group in cardGroups" :key="group.label ?? 'all'">
         <p v-if="group.label !== null" class="review-group-title">{{ group.label }} · {{ group.cards.length }}</p>
+      <template v-for="card in group.cards" :key="card.id">
+      <VersionCard
+        v-if="card.type === 'version'"
+        :card="card"
+        :members="versionMembersOf(card.id)"
+        :project-name="projects.find(project => project.id === card.projectId)?.name ?? '未知项目'"
+        :releasing="releasingVersionId === card.id"
+        :can-move="canMove"
+        @open="(card, anchor) => emit('open', card, anchor)"
+        @release="versionCardId => emit('releaseVersion', versionCardId)"
+        @assign="(cardId, versionCardId) => emit('assignVersion', cardId, versionCardId)"
+        @move-and-assign="(cardId, versionCardId) => emit('moveAndAssignVersion', cardId, versionCardId)"
+        @unassign="cardId => emit('unassignVersion', cardId)"
+        @version-action="(action, card) => emit('versionAction', action, card)"
+      />
       <CardItem
-        v-for="card in group.cards"
-        :key="card.id"
+        v-else
         :card="card"
         :pending="movingCards.has(card.id)"
         :activity="cardActivity[card.id]"
@@ -138,6 +177,7 @@ onBeforeUnmount(() => cleanup?.())
         :project-status="projectStatusOf(card.projectId)"
         :move-targets="allColumns.filter(target => canMove(card.id, target.key)).map(target => ({ key: target.key, name: target.name }))"
         :can-move="canMove"
+        :version-title="column.key === 'release' ? versionTitleOf(card) : null"
         @open="(card, anchor, forceOverview) => emit('open', card, anchor, forceOverview)"
         @open-session="card => emit('openSession', card)"
         @open-tool="(kind, projectId) => emit('openTool', kind, projectId)"
@@ -145,8 +185,18 @@ onBeforeUnmount(() => cleanup?.())
         @archive="cardId => emit('archive', cardId)"
         @project-action="(action, projectId) => emit('projectAction', action, projectId)"
         @attach-worktree="card => emit('attachWorktree', card)"
+        @unassign-version="cardId => emit('unassignVersion', cardId)"
       />
       </template>
+      </template>
+      <button
+        v-if="column.key === 'release'"
+        class="add-project-card create-version-card"
+        type="button"
+        aria-label="创建新版本"
+        title="创建新版本"
+        @click="emit('createVersion')"
+      ><PackagePlus :size="15" /> 创建新版本</button>
       <button
         v-if="column.key === 'project'"
         class="add-project-card"

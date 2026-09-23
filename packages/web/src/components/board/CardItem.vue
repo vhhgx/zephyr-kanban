@@ -10,6 +10,7 @@ import {
   Maximize2,
   MessageSquareText,
   Archive,
+  PackageX,
   Pause,
   Play,
   RefreshCw,
@@ -31,6 +32,8 @@ const props = defineProps<{
   activeProjectId?: string | null
   projectStatus?: ProjectStatus | undefined
   activity?: CardActivity | undefined
+  /** 已归入版本容器时，所属版本的版本号（待发布列卡面上的归属徽标）。 */
+  versionTitle?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -41,6 +44,8 @@ const emit = defineEmits<{
   archive: [cardId: string]
   projectAction: [action: 'review' | 'toggle-status' | 'archive' | 'set-active' | 'git', projectId: string]
   attachWorktree: [card: Card]
+  /** 把本卡从版本容器中取出（清 versionCardId，卡仍留在待发布列）。 */
+  unassignVersion: [cardId: string]
 }>()
 
 const root = ref<HTMLElement | null>(null)
@@ -150,6 +155,10 @@ function setupDragAndDrop(): void {
         kind: 'zephyr-card',
         cardId: props.card.id,
         sourceColumnKey: props.card.columnKey,
+        // 版本容器卡的投放规则要排除「版本卡 / 项目卡」当来源，类型随拖拽数据带上。
+        sourceCardType: props.card.type,
+        // 版本按项目走：容器只收同项目的卡，项目号随拖拽数据带上。
+        sourceProjectId: props.card.projectId,
       }),
       onDragStart: () => { dragging.value = true },
       onDrop: () => { dragging.value = false },
@@ -192,6 +201,11 @@ function archiveFromMenu(): void {
   closeContextMenu()
 }
 
+function unassignFromMenu(): void {
+  emit('unassignVersion', props.card.id)
+  closeContextMenu()
+}
+
 function attachWorktreeFromMenu(): void {
   emit('attachWorktree', props.card)
   closeContextMenu()
@@ -215,13 +229,16 @@ const typeLabel = computed(() => ({
   task: '任务',
   acceptance: '验收',
   memo: '备忘',
+  version: '版本',
 })[props.card.type])
 
 // 进度条只显示「已完成/总数」；待测试数量与百分比保留在 aria-label / title 里，信息不丢。
 const progressLabel = computed(() => {
   const progress = props.card.taskProgress
-  if (progress === undefined) return '功能任务进度'
-  return `功能任务进度：已完成 ${progress.completed}/${progress.total}，待测试 ${progress.testing}，整体进度 ${progress.percent}%`
+  if (progress === undefined) return '开发进度'
+  const base = `开发进度：已完成 ${progress.completed}/${progress.total} 项，整体进度 ${progress.percent}%`
+  // 待测试子任务计数只对功能卡有意义（汇总口径），任务卡恒为 0 不展示。
+  return progress.testing > 0 ? `${base}，其中 ${progress.testing} 个子任务待测试` : base
 })
 
 onMounted(() => {
@@ -273,18 +290,19 @@ onBeforeUnmount(() => {
       <p v-if="card.type === 'project' && projectPath" class="project-path-line">{{ projectPath }}</p>
       <div class="card-labels">
         <span class="project-chip">{{ projectName }}</span>
+        <span v-if="card.columnKey === 'release' && versionTitle" class="version-chip">版本 {{ versionTitle }}</span>
         <span v-if="card.sourceCardId" class="source-chip">拆分自 {{ card.sourceCardId.slice(0, 6).toUpperCase() }}</span>
         <span v-if="card.priority !== 'none'" class="priority-chip" :data-priority="card.priority">{{ card.priority }}</span>
         <span v-for="tag in card.tags.filter(tag => tag !== projectName && !tag.startsWith('rs:')).slice(0, 3)" :key="tag">{{ tag }}</span>
       </div>
       <div
-        v-if="card.type === 'feature' && card.taskProgress"
+        v-if="(card.type === 'feature' || card.type === 'task') && card.columnKey === 'dev' && card.taskProgress && card.taskProgress.total > 0"
         class="feature-progress"
         :aria-label="progressLabel"
         :title="progressLabel"
       >
         <div class="p-track"><div class="p-fill" :style="{ width: `${card.taskProgress.percent}%` }" /></div>
-        <span>{{ card.taskProgress.completed }}/{{ card.taskProgress.total }} 任务</span>
+        <span>{{ card.taskProgress.completed }}/{{ card.taskProgress.total }} 项</span>
       </div>
       <p v-if="card.body" class="card-summary">{{ card.body }}</p>
       <footer v-if="card.acceptanceCriteria" class="card-footer">
@@ -322,6 +340,10 @@ onBeforeUnmount(() => {
         <template v-else>
           <span class="context-menu-label">移动到</span>
           <button v-for="target in moveTargets" :key="target.key" type="button" @click="moveFromMenu(target.key)">{{ target.name }}</button>
+          <template v-if="props.versionTitle !== null && props.versionTitle !== undefined">
+            <span class="context-menu-separator" />
+            <button type="button" @click="unassignFromMenu"><PackageX :size="15" /> 从版本 {{ props.versionTitle }} 取出</button>
+          </template>
           <span class="context-menu-separator" />
           <button v-if="card.gitBranch === null" type="button" @click="attachWorktreeFromMenu"><GitBranch :size="15" /> 使用现有工作树</button>
           <button v-else type="button" disabled><GitBranch :size="15" /> 已关联 {{ card.gitBranch }}</button>

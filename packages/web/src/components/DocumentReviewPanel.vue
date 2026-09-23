@@ -5,11 +5,9 @@ import {
   ArrowLeft,
   Check,
   FileSearch,
+  FileText,
   FolderPlus,
-  Maximize2,
   MessageSquareQuote,
-  Minimize2,
-  PanelRight,
   RefreshCw,
   Send,
   Trash2,
@@ -19,6 +17,7 @@ import type { DocumentAnnotation, DocumentFile, DocumentRoot, Project } from '@z
 import { api, type DocumentReviewDetail, type RuntimeInfo } from '../api/client.ts'
 import { useAgentSelection } from '../agent-selection.ts'
 import AppSelect from './AppSelect.vue'
+import DirectoryPickerDialog from './DirectoryPickerDialog.vue'
 
 const props = defineProps<{
   projects: readonly Project[]
@@ -42,7 +41,7 @@ const documentHost = ref<HTMLElement | null>(null)
 const busy = ref(false)
 const error = ref<string | null>(null)
 const runtime = ref<RuntimeInfo | null>(null)
-const viewMode = ref<'floating' | 'modal' | 'drawer'>('floating')
+const pickerOpen = ref(false)
 const rejecting = ref(false)
 const rejectFeedback = ref('')
 
@@ -103,6 +102,13 @@ async function addRoot(): Promise<void> {
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '文档目录配置失败'
   } finally { busy.value = false }
+}
+
+/** 「添加位置」唤出目录选择器；确认后把路径回传并沿用 addRoot 的提交链。 */
+async function handleRootPathPicked(path: string): Promise<void> {
+  rootPath.value = path
+  if (!rootLabel.value.trim()) rootLabel.value = path.split('/').filter(Boolean).pop() ?? path
+  await addRoot()
 }
 
 async function removeRoot(rootId: string): Promise<void> {
@@ -358,26 +364,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Dialog.Root open :modal="viewMode === 'modal'" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
+  <Dialog.Root open :modal="false" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
-      <Dialog.Backdrop v-if="viewMode === 'modal'" class="dialog-backdrop" />
-      <Dialog.Positioner class="document-positioner" :data-mode="viewMode" @click.self="emit('close')">
-        <Dialog.Content class="document-review-panel" :data-mode="viewMode">
+      <Dialog.Positioner class="document-positioner" data-mode="drawer" @click.self="emit('close')">
+        <Dialog.Content class="document-review-panel" data-mode="drawer">
           <header class="panel-header document-review-header">
             <div class="panel-title">
-              <FileSearch :size="19" />
+              <span class="document-header-icon"><FileSearch :size="18" /></span>
               <div><span class="eyebrow">DOCUMENT REVIEW</span><Dialog.Title>{{ review ? review.review.filePath.split('/').pop() : '文档审阅管理' }}</Dialog.Title></div>
             </div>
             <div class="document-header-actions">
               <button v-if="review" class="icon-button" type="button" title="返回文档列表" aria-label="返回文档列表" @click="review = null"><ArrowLeft :size="17" /></button>
-              <button class="icon-button" type="button" :title="viewMode === 'modal' ? '还原小悬浮窗' : '放大为弹窗'" :aria-label="viewMode === 'modal' ? '还原小悬浮窗' : '放大文档审阅'" @click="viewMode = viewMode === 'modal' ? 'floating' : 'modal'">
-                <Minimize2 v-if="viewMode === 'modal'" :size="17" />
-                <Maximize2 v-else :size="17" />
-              </button>
-              <button class="icon-button" type="button" :title="viewMode === 'drawer' ? '还原小悬浮窗' : '固定到右侧'" :aria-label="viewMode === 'drawer' ? '还原小悬浮窗' : '将文档审阅固定到右侧'" @click="viewMode = viewMode === 'drawer' ? 'floating' : 'drawer'">
-                <Minimize2 v-if="viewMode === 'drawer'" :size="17" />
-                <PanelRight v-else :size="17" />
-              </button>
               <Dialog.CloseTrigger class="icon-button" aria-label="关闭文档审阅" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
             </div>
           </header>
@@ -387,18 +384,19 @@ onBeforeUnmount(() => {
           <div v-if="!review" class="document-index-view">
             <aside class="document-config">
               <label>当前项目<AppSelect v-model="projectId" :options="projectOptions" aria-label="当前项目" @change="changeProject" /></label>
-              <div class="section-heading"><h3>文档位置</h3><span>{{ roots.length }}</span></div>
-              <ol class="document-root-list">
-                <li v-for="root in roots" :key="root.id"><span><strong>{{ root.label }}</strong><small>{{ root.path }}</small></span><button type="button" title="移除目录" aria-label="移除目录" @click="removeRoot(root.id)"><Trash2 :size="14" /></button></li>
-              </ol>
-              <form class="document-root-form" @submit.prevent="addRoot">
-                <input v-model="rootLabel" maxlength="80" placeholder="目录名称" />
-                <input v-model="rootPath" placeholder="绝对路径，如 /workspace/docs" />
-                <button class="button button-secondary" type="submit" :disabled="busy"><FolderPlus :size="15" /> 添加位置</button>
-              </form>
+              <section class="document-location-group">
+                <div class="section-heading"><h3>文档位置</h3><span class="document-count-badge">{{ roots.length }}</span></div>
+                <ol class="document-root-list">
+                  <li v-for="root in roots" :key="root.id"><span><strong>{{ root.label }}</strong><small>{{ root.path }}</small></span><button type="button" title="移除目录" aria-label="移除目录" @click="removeRoot(root.id)"><Trash2 :size="14" /></button></li>
+                </ol>
+                <form class="document-root-form" @submit.prevent="pickerOpen = true">
+                  <input v-model="rootLabel" maxlength="80" placeholder="目录名称" />
+                  <button class="button button-secondary" type="submit" :disabled="busy"><FolderPlus :size="15" /> 添加位置</button>
+                </form>
+              </section>
             </aside>
             <main class="document-file-browser">
-              <div class="section-heading"><h3>{{ activeProject?.name }} 文档</h3><button type="button" title="重新扫描" aria-label="重新扫描" @click="loadIndex"><RefreshCw :size="15" /></button></div>
+              <div class="section-heading"><h3>{{ activeProject?.name }} 文档</h3><button type="button" title="重新扫描" aria-label="重新扫描" @click="loadIndex"><RefreshCw :size="16" /></button></div>
               <ol v-if="files.length" class="document-file-list">
                 <li v-for="file in files" :key="file.path">
                   <button type="button" :disabled="busy" @click="startReview(file)">
@@ -406,7 +404,13 @@ onBeforeUnmount(() => {
                   </button>
                 </li>
               </ol>
-              <p v-else class="empty-notifications">配置文档位置后，这里会列出其中的 Markdown 文件</p>
+              <div v-else class="document-empty-state">
+                <span class="document-empty-icon"><FileText :size="24" :stroke-width="1.5" /></span>
+                <div>
+                  <strong class="document-empty-title">暂无文档数据</strong>
+                  <p class="document-empty-desc">配置左侧的文档位置后，这里会列出其中的 Markdown 文件</p>
+                </div>
+              </div>
             </main>
           </div>
 
@@ -456,4 +460,14 @@ onBeforeUnmount(() => {
       </Dialog.Positioner>
     </Teleport>
   </Dialog.Root>
+
+  <!-- 目录选择器与审阅抽屉平级：各自 Teleport 到 body，选择器不是抽屉内容的一部分。 -->
+  <DirectoryPickerDialog
+    v-model:open="pickerOpen"
+    title="选择文档目录"
+    eyebrow="DOCUMENT LOCATION"
+    confirm-label="添加位置"
+    :initial-path="activeProject?.path"
+    @confirm="handleRootPathPicked"
+  />
 </template>

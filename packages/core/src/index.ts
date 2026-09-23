@@ -26,6 +26,7 @@ export * from './domain/knowledge.js'
 export * from './domain/project.js'
 export * from './domain/state-machine.js'
 export * from './domain/requirement-session.js'
+export * from './domain/version.js'
 export * from './storage/database.js'
 export * from './storage/repositories.js'
 

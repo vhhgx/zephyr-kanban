@@ -1,7 +1,7 @@
 import type { ColumnKey } from './column.js'
 import { invariant } from './errors.js'
 
-export const CARD_TYPES = ['project', 'requirement', 'feature', 'bug', 'task', 'acceptance', 'memo'] as const
+export const CARD_TYPES = ['project', 'requirement', 'feature', 'bug', 'task', 'acceptance', 'memo', 'version'] as const
 export type CardType = (typeof CARD_TYPES)[number]
 export type ReviewKind = 'knowledge_change' | 'document'
 export const CARD_PRIORITIES = ['none', 'low', 'medium', 'high'] as const
@@ -34,6 +34,8 @@ export interface Card {
   readonly worktreePath: string | null
   /** 交叉审查批次：缺陷卡记录自己来自哪次审查（复审/追溯用）。 */
   readonly reviewBatchId: string | null
+  /** 版本容器归属：普通卡归入某张版本卡（type = 'version'）时记录其 id；版本卡自身为 null。 */
+  readonly versionCardId: string | null
   readonly createdAt: number
   readonly updatedAt: number
   readonly taskProgress?: { readonly total: number; readonly completed: number; readonly testing: number; readonly percent: number }
@@ -50,6 +52,7 @@ export interface CreateCardInput {
   readonly sourceCardId?: string
   readonly parentCardId?: string
   readonly reviewBatchId?: string | null
+  readonly versionCardId?: string | null
   readonly priority?: CardPriority
   readonly tags?: readonly string[]
   readonly dueAt?: number | null
@@ -64,6 +67,8 @@ export interface UpdateCardInput {
   readonly priority?: CardPriority
   readonly tags?: readonly string[]
   readonly dueAt?: number | null
+  /** 归入 / 移出版本容器：传卡片 id 归入，传 null 移出；不传保持不变。 */
+  readonly versionCardId?: string | null
 }
 
 export interface ChecklistItem {

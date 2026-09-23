@@ -18,6 +18,18 @@ const draft = ref('')
 const saving = ref(false)
 const archives = ref<readonly string[]>([])
 const archiveOpen = ref<string | null>(null)
+
+/** 已知知识文件的中文名与用途描述（nav 用中文描述这个区域是做什么的，文件名作为技术引用）。 */
+const FILE_LABELS: Readonly<Record<string, { readonly name: string; readonly desc: string }>> = {
+  'OVERVIEW.md': { name: '项目概览', desc: '项目用途与架构' },
+  'UI-SPEC.md': { name: '界面规范', desc: '用户界面规则' },
+  'CONVENTIONS.md': { name: '工程约定', desc: '项目工程约定' },
+  'DECISIONS.md': { name: '决策记录', desc: '架构与实现决策' },
+  'INDEX.md': { name: '文档索引', desc: '文档目录' },
+}
+function fileLabel(filePath: string): { readonly name: string; readonly desc: string } {
+  return FILE_LABELS[filePath] ?? { name: filePath, desc: '' }
+}
 const previewOpen = ref(false)
 const previewLoading = ref(false)
 const contextPreview = ref<string | null>(null)
@@ -109,20 +121,22 @@ onMounted(async () => {
     <Teleport to="body">
       <Dialog.Positioner class="knowledge-positioner" @click.self="emit('close')">
         <Dialog.Content class="knowledge-drawer">
-          <header class="detail-header">
-            <div class="panel-title">
-              <BookOpenText :size="20" />
-              <div>
-                <span class="eyebrow">PROJECT MEMORY</span>
-                <Dialog.Title>项目知识库</Dialog.Title>
+          <header class="knowledge-header">
+            <div class="knowledge-header-top">
+              <div class="knowledge-title-wrap">
+                <span class="knowledge-icon"><BookOpenText :size="18" /></span>
+                <div class="knowledge-title-text">
+                  <span class="knowledge-subtitle">PROJECT MEMORY</span>
+                  <Dialog.Title class="knowledge-title">项目知识库</Dialog.Title>
+                </div>
               </div>
+              <Dialog.CloseTrigger class="icon-button" aria-label="关闭知识库" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
             </div>
-            <Dialog.CloseTrigger class="icon-button" aria-label="关闭知识库" title="关闭"><X :size="18" /></Dialog.CloseTrigger>
+            <p class="knowledge-purpose">
+              项目知识库 = 项目长期记忆。注入顺序:Agent 契约 → <template v-for="(entry, index) in entries.filter(item => item.injected)" :key="entry.id">{{ index > 0 ? ' → ' : '' }}{{ entry.filePath }}</template> → 卡片上下文。共约 {{ injectedWords }} 词。
+            </p>
           </header>
-          <p class="knowledge-purpose">
-            项目知识库 = 项目长期记忆。注入顺序:Agent 契约 → <template v-for="(entry, index) in entries.filter(item => item.injected)" :key="entry.id">{{ index > 0 ? ' → ' : '' }}{{ entry.filePath }}</template> → 卡片上下文。共约 {{ injectedWords }} 词。
-          </p>
-          <div class="knowledge-body">
+          <div class="knowledge-body" :class="{ editing }">
             <nav aria-label="知识文件">
               <button
                 v-for="entry in entries"
@@ -131,8 +145,12 @@ onMounted(async () => {
                 :class="{ active: archiveOpen === null && selected === entry.filePath }"
                 @click="openFile(entry.filePath as KnowledgeFile)"
               >
-                <FileText :size="15" />
-                <span>{{ entry.filePath }}</span>
+                <FileText :size="14" />
+                <span class="fi-main" :title="`${entry.filePath}${fileLabel(entry.filePath).desc === '' ? '' : ` · ${fileLabel(entry.filePath).desc}`}`">
+                  <strong>{{ fileLabel(entry.filePath).name }}</strong>
+                  <small v-if="fileLabel(entry.filePath).desc !== ''">{{ fileLabel(entry.filePath).desc }}</small>
+                  <small v-else>{{ entry.filePath }}</small>
+                </span>
                 <small>{{ entry.wordCount }}</small>
                 <label
                   v-if="entry.filePath !== 'INDEX.md'"

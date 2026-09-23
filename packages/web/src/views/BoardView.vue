@@ -19,6 +19,7 @@ import {
   X,
 } from '@lucide/vue'
 import type { AgentRunOptions, Card, ColumnKey, Project, ProjectReviewScope } from '@zephyr-kanban/core'
+import { latestVersion, type VersionCardHint } from '@zephyr-kanban/core/domain/version'
 import { useBoardStore } from '../stores/board.ts'
 import { MOBILE_COLUMN_KEY, useUiStore } from '../stores/ui.ts'
 import {
@@ -32,6 +33,7 @@ import {
 } from '../stores/windows.ts'
 import { useOverlayStack } from '../use-overlay-stack.ts'
 import BoardColumn from '../components/board/BoardColumn.vue'
+import CreateVersionDialog from '../components/board/CreateVersionDialog.vue'
 import CreateProjectDialog, { type ProjectWizardStage } from '../components/CreateProjectDialog.vue'
 import CardDetailPanel from '../components/CardDetailPanel.vue'
 import KnowledgePanel from '../components/KnowledgePanel.vue'
@@ -196,6 +198,9 @@ function resizeToolWindow(kind: ToolWindowKind, id: string, size: { width: numbe
 const cardsByColumn = computed(() => {
   const groups = new Map<ColumnKey, Card[]>()
   for (const card of store.board?.cards ?? []) {
+    // 已归入版本容器的卡片只在容器内展示：列里再摆一份会让人误以为可以单独流转，
+    // 且与容器里的成员清单重复。待发布列与已上线列同样处理（发布后成员随容器进已上线）。
+    if ((card.columnKey === 'release' || card.columnKey === 'done') && card.versionCardId !== null) continue
     const cards = groups.get(card.columnKey) ?? []
     cards.push(card)
     groups.set(card.columnKey, cards)
@@ -221,7 +226,8 @@ const memoNotifications = computed(() => (store.board?.cards ?? [])
   .filter(card => card.type === 'memo' && Date.now() - card.createdAt < 24 * 3_600_000 && !seenMemos.value.has(card.id))
   .sort((a, b) => b.createdAt - a.createdAt))
 const approvalBadgeCount = computed(() => approvalCount.value + memoNotifications.value.length)
-const releaseCount = computed(() => store.board?.cards.filter(card => card.columnKey === 'release').length ?? 0)
+// 「发布本批」只统计未归入版本容器的卡片：已归入的由版本卡统一发布。
+const releaseCount = computed(() => store.board?.cards.filter(card => card.columnKey === 'release' && card.versionCardId === null).length ?? 0)
 const pendingDevelopmentProject = computed(() => store.projects.find(project => project.id === ui.pendingDevelopmentMove?.card.projectId) ?? null)
 
 // 执行队列浮窗：挂在 board-metrics 的“执行中”指标上。
@@ -432,6 +438,92 @@ async function archiveProject(projectId: string): Promise<void> {
 async function releaseWithVersion(): Promise<void> {
   const version = window.prompt('发布版本号（可选，例如 v1.2.0）', '') ?? ''
   await projectAction(() => store.releaseProject(version))
+}
+
+// —— 版本容器卡（BL-38 一期）——
+const createVersionOpen = ref(false)
+const versionReleasingId = ref<string | null>(null)
+
+// 各项目的版本基准：最新版本卡（已发布优先，其次未发布）；没有则 0.0.0。
+// 弹窗内可切换目标项目，档位基准按所选项目实时重算。
+const versionBaseByProject = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {}
+  for (const project of store.projects) {
+    const hints: VersionCardHint[] = (store.board?.cards ?? [])
+      .filter(card => card.type === 'version' && card.projectId === project.id)
+      .map(card => ({ version: card.title, released: card.columnKey === 'done' }))
+    out[project.id] = latestVersion(hints) ?? '0.0.0'
+  }
+  return out
+})
+
+async function confirmCreateVersion(version: string, projectId: string): Promise<void> {
+  try {
+    await store.createCard({ projectId, type: 'version', title: version, columnKey: 'release' })
+    showToast(`已创建版本容器 ${version}`)
+  } catch {
+    // 失败信息已由 store.error 呈现，这里只避免未处理的拒绝。
+  }
+}
+
+async function releaseVersionCard(versionCardId: string): Promise<void> {
+  if (versionReleasingId.value !== null) return
+  versionReleasingId.value = versionCardId
+  try {
+    await store.releaseVersion(versionCardId)
+    showToast('版本已发布，随版卡片一起进入已上线')
+  } catch (cause) {
+    showToast(cause instanceof Error ? cause.message : '发布失败')
+  } finally {
+    versionReleasingId.value = null
+  }
+}
+
+// 拖卡入版本容器：不移动卡片，只把 versionCardId 记到源卡上（服务端校验归属合法性）。
+async function assignCardVersion(cardId: string, versionCardId: string): Promise<void> {
+  try {
+    await api.updateCard(cardId, { versionCardId })
+    await refreshBoard()
+  } catch (cause) {
+    showToast(cause instanceof Error ? cause.message : '归入版本失败')
+  }
+}
+
+// 从版本容器取出：清 versionCardId，卡片仍留在待发布列，可重新归入其它版本。
+async function unassignCardVersion(cardId: string): Promise<void> {
+  try {
+    await api.updateCard(cardId, { versionCardId: null })
+    await refreshBoard()
+  } catch (cause) {
+    showToast(cause instanceof Error ? cause.message : '取出失败')
+  }
+}
+
+// 跨列一步拖入版本容器：先按流转矩阵移进待发布列，再归入版本。
+async function moveAndAssignVersion(cardId: string, versionCardId: string): Promise<void> {
+  try {
+    await requestMove(cardId, 'release')
+    await api.updateCard(cardId, { versionCardId })
+    await refreshBoard()
+  } catch (cause) {
+    showToast(cause instanceof Error ? cause.message : '归入版本失败')
+  }
+}
+
+// 版本卡右键动作：重命名版本号（标题即版本号，服务端会再归一化一次）。
+async function renameVersionCard(card: Card): Promise<void> {
+  const next = window.prompt('新的版本号', card.title)?.trim()
+  if (next === undefined || next === '') return
+  try {
+    await api.updateCard(card.id, { title: next })
+    await refreshBoard()
+  } catch (cause) {
+    showToast(cause instanceof Error ? cause.message : '重命名失败')
+  }
+}
+
+function handleVersionAction(action: 'release' | 'rename', card: Card): void {
+  if (action === 'rename') void renameVersionCard(card)
 }
 
 // 项目卡的右键菜单动作：AI 审查 / 暂停恢复 / 归档。
@@ -703,6 +795,7 @@ async function onWorktreeAttached(): Promise<void> {
               :key="column.id"
               :column="column"
               :cards="cardsByColumn.get(column.key) ?? []"
+              :board-cards="store.board?.cards ?? []"
               :moving-cards="store.movingCards"
               :can-move="store.canMove"
               :all-columns="store.board.columns"
@@ -710,6 +803,7 @@ async function onWorktreeAttached(): Promise<void> {
               :mobile-active="ui.mobileColumn === column.key"
               :card-activity="store.board.cardActivity"
               :active-project-id="store.currentProjectId"
+              :releasing-version-id="versionReleasingId"
               @move="requestMove"
               @open="(card, anchor, force) => openCard(card, anchor, force)"
               @open-session="openCardSession"
@@ -720,6 +814,12 @@ async function onWorktreeAttached(): Promise<void> {
               @quick-add="quickAddCard"
               @add-requirement="openRequirementAgent"
               @attach-worktree="openWorktreePicker"
+              @create-version="createVersionOpen = true"
+              @release-version="releaseVersionCard"
+              @assign-version="assignCardVersion"
+              @move-and-assign-version="moveAndAssignVersion"
+              @unassign-version="unassignCardVersion"
+              @version-action="handleVersionAction"
             />
           </div>
         </div>
@@ -799,6 +899,15 @@ async function onWorktreeAttached(): Promise<void> {
     <div v-if="toastMessage" class="toast-chip" role="status">{{ toastMessage }}</div>
     <!-- 项目接入向导的常驻挂载点：入口在项目列「添加项目」卡片与空态页。 -->
     <CreateProjectDialog v-model:open="ui.createProjectOpen" :create-project="createProject" hide-trigger />
+    <!-- 版本容器弹窗：入口在待发布列的「创建新版本」触发卡。 -->
+    <!-- 版本容器弹窗：入口在待发布列的「创建新版本」触发卡，可选目标项目。 -->
+    <CreateVersionDialog
+      v-model:open="createVersionOpen"
+      :projects="store.projects"
+      :active-project-id="store.currentProjectId"
+      :base-version-by-project="versionBaseByProject"
+      @confirm="confirmCreateVersion"
+    />
     <div
       v-if="queueOpen"
       class="queue-popover"

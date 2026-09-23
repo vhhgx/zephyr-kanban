@@ -45,6 +45,7 @@ const requirementCard: Card = {
   gitBranch: null,
   worktreePath: null,
   reviewBatchId: null,
+  versionCardId: null,
   createdAt: 1,
   updatedAt: 1,
 }

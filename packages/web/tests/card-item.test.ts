@@ -28,6 +28,7 @@ const card: Card = {
   gitBranch: null,
   worktreePath: null,
   reviewBatchId: null,
+  versionCardId: null,
   createdAt: 1,
   updatedAt: 1,
 }
@@ -151,5 +152,33 @@ describe('CardItem activity badges', () => {
 
     const busy = mountWithActivity({ running: true, queued: false, queuePosition: null, failed: true })
     expect(busy.find('.activity-failed').exists()).toBe(false)
+  })
+})
+
+describe('CardItem version badge', () => {
+  const mountWithVersion = (columnKey: Card['columnKey']) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    return mount(CardItem, {
+      attachTo: document.body,
+      props: {
+        card: { ...card, columnKey, versionCardId: 'card-ver-0001' },
+        pending: false,
+        projectName: 'workspace',
+        moveTargets: [],
+        versionTitle: '1.6.0',
+      },
+    })
+  }
+
+  it('labels a release-column card with its owning version', () => {
+    const wrapper = mountWithVersion('release')
+    expect(wrapper.get('.version-chip').text()).toBe('版本 1.6.0')
+    wrapper.unmount()
+  })
+
+  it('hides the badge outside the release column', () => {
+    const wrapper = mountWithVersion('done')
+    expect(wrapper.find('.version-chip').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

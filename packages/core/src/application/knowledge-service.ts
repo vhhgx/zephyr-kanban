@@ -51,6 +51,7 @@ function section(title: string, content: string): string {
 export class KnowledgeService {
   private readonly id: () => string
   private readonly now: () => number
+  private readonly apiBaseUrl: string | null
 
   constructor(
     private readonly repository: KanbanRepository,
@@ -59,6 +60,7 @@ export class KnowledgeService {
   ) {
     this.id = dependencies.id ?? randomUUID
     this.now = dependencies.now ?? Date.now
+    this.apiBaseUrl = dependencies.apiBaseUrl ?? null
   }
 
   initialize(projectId: string): readonly string[] {
@@ -211,17 +213,36 @@ export class KnowledgeService {
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
     const { stablePrefix } = this.injectionPreview(card.projectId)
     const comments = this.repository.listComments(card.id)
+    const checklist = this.repository.listChecklistItems(card.id)
     const executions = this.repository.listExecutions(card.id)
       .filter(item => item.resultSummary !== null)
       .map(item => `- ${item.status}: ${item.resultSummary}`)
     const dynamicParts = [
-      `# Card\n\nType: ${card.type}\nTitle: ${card.title}\n\n${card.body.trim()}`,
+      `# Card\n\nID: ${card.id}\nType: ${card.type}\nTitle: ${card.title}\n\n${card.body.trim()}`,
       card.acceptanceCriteria.trim() === '' ? '' : `# Acceptance Criteria\n\n${card.acceptanceCriteria.trim()}`,
+      this.checklistSection(card.id, checklist),
       comments.length === 0 ? '' : `# Human Comments\n\n${comments.map(item => `- ${item.body}`).join('\n')}`,
       executions.length === 0 ? '' : `# Previous Execution Summaries\n\n${executions.join('\n')}`,
     ].filter(Boolean)
     const dynamicSuffix = dynamicParts.join('\n\n')
     return { stablePrefix, dynamicSuffix, prompt: `${stablePrefix}\n\n${dynamicSuffix}` }
+  }
+
+  /**
+   * checklist 是 agent 的断点续作上下文：哪项做了哪项没做，读这里就知道。
+   * 带上条目 id 与回写 API 说明，agent 完成一项即可立即打勾，看板进度实时更新。
+   */
+  private checklistSection(cardId: string, checklist: readonly { id: string; title: string; completed: boolean }[]): string {
+    if (checklist.length === 0) return ''
+    const lines = checklist.map(item => `- [${item.completed ? 'x' : ' '}] ${item.title} — id: ${item.id}`)
+    const hint = this.apiBaseUrl === null
+      ? []
+      : [
+          '',
+          `Mark an item done as soon as you complete it (never in advance, never batch at the end):`,
+          `PATCH ${this.apiBaseUrl}/api/v1/cards/${cardId}/checklist/<itemId> with JSON {"completed": true}`,
+        ]
+    return `# Checklist\n\n${[...lines, ...hint].join('\n')}`
   }
 
   /** 按项目生成注入包预览：只拼「注入开关开启」的稳定部分，不绑定具体卡片。 */

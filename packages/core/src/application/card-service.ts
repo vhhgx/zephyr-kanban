@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { MoveCardRequest, ReorderCardRequest, Transition } from '../contracts/board.js'
-import { CARD_PRIORITIES, validateCardInput, type Card, type CardChangeActor, type CardTreeNode, type ChecklistItem, type CreateCardInput, type UpdateCardInput } from '../domain/card.js'
+import { CARD_PRIORITIES, validateCardInput, type Card, type CardChangeActor, type CardTreeNode, type CardType, type ChecklistItem, type CreateCardInput, type UpdateCardInput } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
 import { assertCanMoveCard } from '../domain/state-machine.js'
+import { assertVersionCardColumn, normalizeVersion } from '../domain/version.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { ServiceDependencies } from './project-service.js'
 
@@ -51,15 +52,19 @@ export class CardService {
         }
         invariant(depth <= 3, 'validation', 'Subtasks can be nested up to three levels')
       }
-      const columnKey = input.columnKey ?? (input.type === 'requirement' ? 'backlog' : input.type === 'acceptance' ? 'test' : 'ready')
+      const columnKey = input.columnKey ?? (input.type === 'requirement' ? 'backlog' : input.type === 'acceptance' ? 'test' : input.type === 'version' ? 'release' : 'ready')
       if (columnKey === 'project' || this.repository.getColumn(input.projectId, columnKey) === null) {
         throw new DomainError('validation', 'Card target column is invalid', { columnKey })
       }
+      // 版本容器卡：标题即版本号，服务端再归一化一次（去 v 前缀、补全三段），只能创建在待发布列。
+      const title = input.type === 'version' ? normalizeVersion(input.title) : input.title.trim()
+      if (input.type === 'version') assertVersionCardColumn(columnKey, 'pending')
+      const versionCardId = this.resolveVersionLink(input.projectId, input.type, columnKey, input.versionCardId)
       const card = this.repository.insertCard({
         id: this.id(),
         projectId: input.projectId,
         type: input.type,
-        title: input.title.trim(),
+        title,
         body: input.body ?? '',
         acceptanceCriteria: input.acceptanceCriteria ?? '',
         columnKey,
@@ -71,6 +76,7 @@ export class CardService {
         sourceCardId: input.sourceCardId ?? null,
         parentCardId: input.parentCardId ?? null,
         reviewBatchId: input.reviewBatchId ?? null,
+        versionCardId,
         priority: input.priority ?? 'none',
         tags: this.normalizeTags(input.tags ?? []),
         dueAt: input.dueAt ?? null,
@@ -101,6 +107,9 @@ export class CardService {
     const tags = this.normalizeTags(input.tags ?? card.tags)
     const dueAt = input.dueAt === undefined ? card.dueAt : input.dueAt
     invariant(dueAt === null || (Number.isInteger(dueAt) && dueAt > 0), 'validation', 'Card due date is invalid')
+    const versionCardId = input.versionCardId === undefined
+      ? undefined
+      : this.resolveVersionLink(card.projectId, card.type, card.columnKey, input.versionCardId)
     const now = this.now()
     const updated = this.repository.updateCardDetails(card.id, {
       title,
@@ -109,6 +118,7 @@ export class CardService {
       priority,
       tags,
       dueAt,
+      ...(versionCardId === undefined ? {} : { versionCardId }),
     }, now)
     this.repository.touchProject(card.projectId, now)
     this.recordChange(card, actor, 'card.updated', {
@@ -118,6 +128,7 @@ export class CardService {
       priority: card.priority,
       tags: card.tags,
       dueAt: card.dueAt,
+      ...(versionCardId === undefined ? {} : { versionCardId: card.versionCardId }),
     }, {
       title: updated.title,
       body: updated.body,
@@ -125,6 +136,7 @@ export class CardService {
       priority: updated.priority,
       tags: updated.tags,
       dueAt: updated.dueAt,
+      ...(versionCardId === undefined ? {} : { versionCardId: updated.versionCardId }),
     }, now)
     return updated
   }
@@ -178,7 +190,7 @@ export class CardService {
     })
   }
 
-  addChecklistItem(cardId: string, title: string): ChecklistItem {
+  addChecklistItem(cardId: string, title: string, actor: CardChangeActor = 'human'): ChecklistItem {
     const card = this.requireCard(cardId)
     const normalized = title.trim()
     invariant(normalized.length > 0 && normalized.length <= 500, 'validation', 'Checklist item title is invalid')
@@ -193,7 +205,7 @@ export class CardService {
       updatedAt: now,
     })
     this.repository.touchProject(card.projectId, now)
-    this.recordChange(card, 'human', 'checklist.added', null, { itemId: item.id, title: item.title }, now)
+    this.recordChange(card, actor, 'checklist.added', null, { itemId: item.id, title: item.title }, now)
     return item
   }
 
@@ -251,6 +263,10 @@ export class CardService {
       if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
       invariant(card.archivedAt === null, 'validation', 'Archived cards must be restored before moving')
       invariant(card.parentCardId === null, 'validation', 'Subtasks follow their parent card and cannot move independently')
+      // 版本容器卡不参与普通流转：只有「发布」把它从待发布带进已上线。
+      if (card.type === 'version') {
+        invariant(request.toColumnKey === 'done', 'validation', '版本卡只能通过「发布」进入已上线列', { cardId: card.id })
+      }
       if (this.repository.getColumn(card.projectId, request.toColumnKey) === null) {
         throw new DomainError('validation', 'Target column does not exist', { to: request.toColumnKey })
       }
@@ -273,6 +289,20 @@ export class CardService {
       })
       const placed = this.placeCard(moved, request.beforeCardId, now)
       this.syncDescendantColumns(card.id, request.toColumnKey, now)
+      // 从待发布列回流到上游列（待测试等）时解除版本归属：容器只收留在待发布/已上线
+      // 列的成员，回流卡挂在容器上会造成计数虚高。release → done 不清——发布（含随版本
+      // 发布）是归属的最终落地，已上线列的容器要靠 versionCardId 收拢成员。
+      if (card.versionCardId !== null && card.columnKey === 'release' && request.toColumnKey !== 'release' && request.toColumnKey !== 'done') {
+        this.repository.updateCardDetails(card.id, { ...placed, versionCardId: null }, now)
+        this.recordChange(
+          placed,
+          'system',
+          'version.detached',
+          { versionCardId: card.versionCardId },
+          { versionCardId: null },
+          now,
+        )
+      }
       this.repository.touchProject(card.projectId, now)
       return { card: placed, transition, replayed: false }
     })
@@ -325,6 +355,16 @@ export class CardService {
     })
   }
 
+  /**
+   * 记录一条跨卡流转动态：把另一张卡上的动作写进本卡时间线，
+   * 让读单卡即可看到完整链路（如验收卡的通过与驳回、版本容器的归入与取出）。
+   */
+  noteLinkedEvent(cardId: string, action: string, detail: Readonly<Record<string, unknown>>): Card {
+    const card = this.requireCard(cardId)
+    this.recordChange(card, 'system', action, null, detail, this.now())
+    return card
+  }
+
   private placeCard(card: Card, beforeCardId: string | undefined, now: number): Card {
     // 位置坐标是「列内全局」的：全局看板允许跨项目卡片在同一列内排序，
     // 与 nextCardPosition 统一到同一坐标空间（审计 AUD-09）。
@@ -357,6 +397,28 @@ export class CardService {
     invariant(normalized.length <= 20, 'validation', 'A card cannot have more than 20 tags')
     invariant(normalized.every(tag => tag.length <= 40), 'validation', 'Card tags are invalid')
     return normalized
+  }
+
+  /**
+   * 解析版本容器归属：只有普通卡能归入版本，且目标必须是同项目、待发布列上的版本卡。
+   * 卡自身不要求在待发布列——拆分时就会按文档声明的版本预先挂上归属，等卡流转到
+   * 待发布列才真正计入容器（成员清单与发布批次都只收留在待发布列的卡）。
+   * 传 null / undefined 表示不归属（创建时）或移出容器（更新时）。
+   */
+  private resolveVersionLink(
+    projectId: string,
+    cardType: CardType,
+    columnKey: Card['columnKey'],
+    versionCardId: string | null | undefined,
+  ): string | null {
+    if (versionCardId === undefined || versionCardId === null) return null
+    invariant(cardType !== 'version' && cardType !== 'project', 'validation', '只有普通卡片可以归入版本容器')
+    const target = this.repository.getCard(versionCardId)
+    if (target === null) throw new DomainError('not_found', '版本容器卡不存在', { versionCardId })
+    invariant(target.type === 'version', 'validation', 'versionCardId 必须指向版本容器卡', { versionCardId })
+    invariant(target.projectId === projectId, 'validation', '版本容器卡必须属于同一项目', { versionCardId })
+    assertVersionCardColumn(target.columnKey, versionCardId)
+    return versionCardId
   }
 
   private syncDescendantColumns(parentCardId: string, columnKey: Card['columnKey'], now: number): void {

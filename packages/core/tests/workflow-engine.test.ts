@@ -30,23 +30,30 @@ class FakeAdapter implements AgentAdapter {
   failRun = false
   exitCode = 0
   stopped = false
+  /** 让调用方按用例覆写一次 summary（例如验证「文档没写版本号」的分支）。 */
+  summaryOverride: string | null = null
 
   constructor(readonly type: string = 'fake') {}
+
+  /** 模拟 agent 的执行改动：run 时往 cwd 写一个文件（自动提交测试用）。 */
+  touchFileInRun: string | null = null
 
   async run(task: AgentTask, cwd: string, context: AgentContext, onEvent: AgentEventHandler): Promise<AgentSessionHandle> {
     if (this.failRun) throw new Error('run failed')
     this.runs += 1
     this.cwds.push(cwd)
     this.prompts.push(context.prompt)
+    if (this.touchFileInRun !== null) writeFileSync(join(cwd, this.touchFileInRun), `change ${this.runs}\n`)
     const sessionId = `session-${this.runs}`
     onEvent({ type: 'session', sessionId })
-    const summary = task.instruction.includes('TASKS_JSON')
-      ? '<<<TASKS_JSON>>>[{"title":"API task","body":"Implement endpoint","acceptanceCriteria":"Tests pass"}]<<<END_TASKS_JSON>>>'
+    const summary = this.summaryOverride ?? (task.instruction.includes('TASKS_JSON')
+      ? '<<<TASKS_JSON>>>[{"title":"API task","body":"Implement endpoint","acceptanceCriteria":"Tests pass","version":"1.6"}]<<<END_TASKS_JSON>>>'
       : task.instruction.includes('PROJECT_REVIEW')
         ? '<<<PROJECT_REVIEW>>>{"overview":"Atlas service overview","bugs":[{"title":"Unsafe cache","body":"Cache can race","acceptanceCriteria":"Race test passes"}]}<<<END_PROJECT_REVIEW>>>'
         : task.instruction.includes('REQUIREMENT_DOC')
           ? '<<<REQUIREMENT_DOC>>>{"body":"# Audit export\\n\\nExport signed records.","acceptanceCriteria":"Downloads a valid file"}<<<END_REQUIREMENT_DOC>>>'
       : 'Development complete'
+    )
     return {
       sessionId,
       completed: Promise.resolve({
@@ -200,6 +207,74 @@ describe('WorkflowEngine', () => {
     expect(core.repository.findCardsBySource(requirement.id, 'task')).toEqual([
       expect.objectContaining({ title: 'API task', columnKey: 'ready' }),
     ])
+    // 文档里写了「1.6」：归一化成 1.6.0、自动建版本容器、拆分卡归入其中。
+    const versions = core.repository.listGlobalCards().filter(card => card.type === 'version')
+    expect(versions).toEqual([expect.objectContaining({ title: '1.6.0', columnKey: 'release' })])
+    const task = core.repository.findCardsBySource(requirement.id, 'task')[0]
+    expect(task?.versionCardId).toBe(versions[0]?.id)
+    core.close()
+  })
+
+  it('keeps the task split working when the document states no version', async () => {
+    const { core, adapter, project } = fixture()
+    adapter.summaryOverride = '<<<TASKS_JSON>>>[{"title":"API task","body":"Implement endpoint","acceptanceCriteria":"Tests pass"}]<<<END_TASKS_JSON>>>'
+    const requirement = core.cards.create({
+      projectId: project.id,
+      type: 'requirement',
+      title: 'Add audit export',
+      body: 'Export the audit ledger.',
+      columnKey: 'review',
+    })
+
+    core.workflow.approve(requirement.id, 'approve-2')
+    await core.workflow.waitForIdle()
+
+    expect(core.repository.findCardsBySource(requirement.id, 'task')[0]?.versionCardId).toBeNull()
+    expect(core.repository.listGlobalCards().some(card => card.type === 'version')).toBe(false)
+    core.close()
+  })
+
+  it('persists the agent-produced checklist on split tasks and feeds progress from it', async () => {
+    const { core, adapter, project } = fixture()
+    adapter.summaryOverride = '<<<TASKS_JSON>>>[{"title":"API task","body":"Implement endpoint","acceptanceCriteria":"Tests pass","checklist":["创建路由","编写分页逻辑","补测试"]}]<<<END_TASKS_JSON>>>'
+    const requirement = core.cards.create({
+      projectId: project.id,
+      type: 'requirement',
+      title: 'Add audit export',
+      body: 'Export the audit ledger.',
+      columnKey: 'review',
+    })
+
+    core.workflow.approve(requirement.id, 'approve-checklist')
+    await core.workflow.waitForIdle()
+
+    // 拆出的任务卡带上了 agent 产出的 checklist。
+    const task = core.repository.findCardsBySource(requirement.id, 'task')[0]!
+    expect(core.cards.checklist(task.id).map(item => item.title)).toEqual(['创建路由', '编写分页逻辑', '补测试'])
+
+    // task 卡进度按自身 checklist 勾选率计算。
+    core.cards.updateChecklistItem(task.id, core.cards.checklist(task.id)[0]!.id, { completed: true })
+    const progress = core.repository.listGlobalCards().find(card => card.id === task.id)?.taskProgress
+    expect(progress).toMatchObject({ total: 3, completed: 1, percent: 33 })
+    core.close()
+  })
+
+  it('aggregates feature progress from child task checklists with a column fallback', () => {
+    const { core, project } = fixture()
+    const feature = core.cards.create({ projectId: project.id, type: 'feature', title: 'Feature', columnKey: 'dev' })
+    // 有 checklist 的子任务：按勾选率（2/3）。
+    const withChecklist = core.cards.create({ projectId: project.id, type: 'task', title: 'With list', parentCardId: feature.id, columnKey: 'dev' })
+    core.cards.addChecklistItem(withChecklist.id, '步骤一')
+    core.cards.addChecklistItem(withChecklist.id, '步骤二')
+    core.cards.addChecklistItem(withChecklist.id, '步骤三')
+    // 无 checklist 的子任务：按列位置折算成一项（release 算完成）。
+    core.cards.create({ projectId: project.id, type: 'task', title: 'Done by column', parentCardId: feature.id, columnKey: 'release' })
+    core.cards.updateChecklistItem(withChecklist.id, core.cards.checklist(withChecklist.id)[0]!.id, { completed: true })
+    core.cards.updateChecklistItem(withChecklist.id, core.cards.checklist(withChecklist.id)[1]!.id, { completed: true })
+
+    const progress = core.repository.listGlobalCards().find(card => card.id === feature.id)?.taskProgress
+    // 总项 3 + 1（折算），完成 2 + 1（折算）→ 3/4 = 75%。
+    expect(progress).toMatchObject({ total: 4, completed: 3, percent: 75 })
     core.close()
   })
 
@@ -294,7 +369,7 @@ describe('WorkflowEngine', () => {
     core.close()
   })
 
-  it('moves accepted source work to release with its acceptance card', async () => {
+  it('moves accepted source work to release and archives its acceptance card', async () => {
     const { core, project } = fixture()
     const task = core.cards.create({ projectId: project.id, type: 'task', title: 'Ship endpoint' })
     await core.workflow.move(task.id, { toColumnKey: 'dev', requestId: 'develop' })
@@ -303,8 +378,59 @@ describe('WorkflowEngine', () => {
 
     core.workflow.approve(acceptance.id, 'accept')
 
+    // 功能卡进待发布；验收卡是流程脚手架，通过即软归档，不再占用待发布列。
     expect(core.repository.getCard(task.id)?.columnKey).toBe('release')
-    expect(core.repository.getCard(acceptance.id)?.columnKey).toBe('release')
+    expect(core.repository.getCard(acceptance.id)?.archivedAt).not.toBeNull()
+    // 结论沉淀到功能卡：动态 + 评论各一条，读单卡即可看到完整链路。
+    expect(core.repository.listCardChanges(task.id).some(change => change.action === 'acceptance.passed')).toBe(true)
+    expect(core.comments.list(task.id)[0]?.body).toContain('[验收通过]')
+    core.close()
+  })
+
+  it('seeds the acceptance card checklist from the source acceptance criteria', async () => {
+    const { core, project } = fixture()
+    const task = core.cards.create({
+      projectId: project.id,
+      type: 'task',
+      title: 'Ship endpoint',
+      acceptanceCriteria: '- 列表接口返回分页字段\n- 权限隔离生效\n- 未引入明显回归',
+    })
+    await core.workflow.move(task.id, { toColumnKey: 'dev', requestId: 'develop' })
+    await core.workflow.waitForIdle()
+    const acceptance = core.repository.findCardsBySource(task.id, 'acceptance')[0]!
+
+    // 验收标准按行拆成原生 checklist 条目，剥离列表前缀，全部未勾选。
+    expect(core.cards.checklist(acceptance.id).map(item => item.title)).toEqual([
+      '列表接口返回分页字段',
+      '权限隔离生效',
+      '未引入明显回归',
+    ])
+    expect(core.cards.checklist(acceptance.id).every(item => !item.completed)).toBe(true)
+    core.close()
+  })
+
+  it('rebuilds the checklist on rework so stale checkmarks never carry over', async () => {
+    const { core, adapter, project } = fixture()
+    const task = core.cards.create({
+      projectId: project.id,
+      type: 'task',
+      title: 'Ship endpoint',
+      acceptanceCriteria: '首轮标准 A\n首轮标准 B',
+    })
+    await core.workflow.move(task.id, { toColumnKey: 'dev', requestId: 'develop' })
+    await core.workflow.waitForIdle()
+    const acceptance = core.repository.findCardsBySource(task.id, 'acceptance')[0]!
+    // 勾掉一项再驳回：复用复活时清单必须重建，勾选状态不能残留。
+    const first = core.cards.checklist(acceptance.id)[0]!
+    core.cards.updateChecklistItem(acceptance.id, first.id, { completed: true })
+
+    core.workflow.reject(acceptance.id, 'reject', 'Missing edge case handling')
+    await core.workflow.waitForIdle()
+
+    expect(adapter.resumes).toBeGreaterThan(0)
+    const rebuilt = core.cards.checklist(acceptance.id)
+    expect(rebuilt.map(item => item.title)).toEqual(['首轮标准 A', '首轮标准 B'])
+    expect(rebuilt.every(item => !item.completed)).toBe(true)
     core.close()
   })
 
@@ -319,9 +445,14 @@ describe('WorkflowEngine', () => {
     await core.workflow.waitForIdle()
 
     expect(adapter.resumes).toBeGreaterThan(0)
-    expect(core.comments.list(task.id)[0]?.body).toBe('The error state is incomplete')
+    expect(core.comments.list(task.id)[0]?.body).toBe('[验收驳回] The error state is incomplete')
     expect(core.repository.getCard(task.id)?.columnKey).toBe('test')
-    expect(core.repository.getCard(acceptance.id)?.columnKey).toBe('test')
+    // 验收卡被驳回归档后，返工完成进待测试时复用同一张并复活，body 注入本轮返工重点。
+    const revived = core.repository.getCard(acceptance.id)
+    expect(revived?.archivedAt).toBeNull()
+    expect(revived?.columnKey).toBe('test')
+    expect(revived?.body).toContain('上一轮返工重点')
+    expect(revived?.body).toContain('The error state is incomplete')
     core.close()
   })
 
@@ -335,10 +466,11 @@ describe('WorkflowEngine', () => {
     core.workflow.reject(acceptance.id, 'reject-without-resume', 'Record feedback only', { resumeDevelopment: false })
     await core.workflow.waitForIdle()
 
+    // 低权限调用方只记录返工重点，不触发 Agent 执行；验收卡同样归档。
     expect(adapter.resumes).toBe(0)
-    expect(core.comments.list(task.id)).toHaveLength(0)
+    expect(core.comments.list(task.id)).toHaveLength(1)
     expect(core.repository.getCard(task.id)?.columnKey).toBe('test')
-    expect(core.repository.getCard(acceptance.id)?.columnKey).toBe('dev')
+    expect(core.repository.getCard(acceptance.id)?.archivedAt).not.toBeNull()
     expect(core.workflow.executions(task.id)).toHaveLength(1)
     core.close()
   })
@@ -477,6 +609,64 @@ describe('WorkflowEngine', () => {
     await core.workflow.waitForIdle()
     expect(adapter.cwds[0]).toBe(project.path)
     expect(core.repository.getCard(card.id)?.gitBranch).toBeNull()
+    core.close()
+  })
+
+  function gitLogCount(cwd: string): number {
+    return Number(execSync('git rev-list --count HEAD', { cwd, encoding: 'utf8' }).trim())
+  }
+
+  function gitRepoFixture() {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-autocommit-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    adapter.touchFileInRun = 'implemented.txt'
+    core.workflow.registerAdapter(adapter)
+    const project = core.projects.create({ name: 'Repo', path: directory })
+    core.knowledge.initialize(project.id)
+    return { core, adapter, project, directory }
+  }
+
+  it('auto-commits after a successful worktree-isolated execution', async () => {
+    const { core, project, directory } = gitRepoFixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Add export' })
+
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-autocommit', gitIsolation: 'worktree' })
+    await core.workflow.waitForIdle()
+
+    const worktreePath = core.repository.getCard(card.id)?.worktreePath
+    expect(worktreePath).not.toBeNull()
+    // 执行目录里出现了一次自动提交，且工作区已干净（含未跟踪文件的 implemented.txt 也入了提交）。
+    expect(gitLogCount(worktreePath!)).toBe(2)
+    expect(execSync('git status --porcelain', { cwd: worktreePath!, encoding: 'utf8' }).trim()).toBe('')
+    expect(execSync('git log --format=%s -1', { cwd: worktreePath!, encoding: 'utf8' }).trim()).toMatch(/^feat\(ZK-\d+\): Add export$/)
+    expect(core.comments.list(card.id).some(comment => comment.body.startsWith('[自动提交]'))).toBe(true)
+    // 主干不受影响：提交发生在工作树分支上。
+    expect(gitLogCount(directory)).toBe(1)
+    core.close()
+  })
+
+  it('does not auto-commit non-isolated executions unless the setting is enabled', async () => {
+    const { core, adapter, project, directory } = gitRepoFixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Direct change' })
+
+    // 默认关：非隔离执行不自动提交，改动留在工作区。
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-no-autocommit' })
+    await core.workflow.waitForIdle()
+    expect(adapter.cwds[0]).toBe(directory)
+    expect(gitLogCount(directory)).toBe(1)
+    expect(execSync('git status --porcelain', { cwd: directory, encoding: 'utf8' }).trim()).not.toBe('')
+
+    // 打开开关：下一张卡的非隔离执行会自动提交。
+    core.settings.update({ gitAutoCommitNonWorktree: true })
+    const second = core.cards.create({ projectId: project.id, type: 'task', title: 'Second change' })
+    await core.workflow.move(second.id, { toColumnKey: 'dev', requestId: 'dev-autocommit-on' })
+    await core.workflow.waitForIdle()
+    expect(gitLogCount(directory)).toBe(2)
+    expect(execSync('git status --porcelain', { cwd: directory, encoding: 'utf8' }).trim()).toBe('')
     core.close()
   })
 
