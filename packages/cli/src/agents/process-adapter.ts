@@ -121,15 +121,14 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     const fallbackSessionId = resumedSessionId ?? `${this.type}-local-${randomUUID()}`
     let currentSessionId = fallbackSessionId
     this.prepare?.(cwd)
-    const child = spawn(invocation.command, [...invocation.args], {
+    // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法直接执行
+    // （ENOENT），spawn 的 shell:true 又只拼接不转义（官方 DeprecationWarning 明示），
+    // 长 prompt 里的 & | > ^ % " 会被 cmd.exe 拆成多个参数。因此显式改写为经
+    // cmd.exe /d /s /c 执行、每个 token 自行转义；POSIX 原样透传。
+    const shelled = process.platform === 'win32' ? toWindowsShellInvocation(invocation) : invocation
+    const child = spawn(shelled.command, [...shelled.args], {
       cwd,
       env: { ...process.env, NO_COLOR: '1', ...invocation.env },
-      // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法直接执行
-      // （ENOENT）。这里不用 spawn 的 shell:true——Node 对该模式只拼接不转义
-      // （官方 DeprecationWarning 明示），长 prompt 里的 & | > ^ % " 会被 cmd.exe
-      // 拆成多个参数（实测报 too many arguments）。改为自己按 cmd 规则转义，
-      // 显式经 cmd.exe /d /s /c 执行。
-      ...(process.platform === 'win32' ? toWindowsShellInvocation(invocation) : {}),
       // Codex 0.144 treats an ignored stdin as an unfinished additional
       // prompt even when a positional prompt is supplied. Open and close the
       // pipe explicitly so it receives EOF instead of waiting indefinitely.
