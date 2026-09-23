@@ -376,8 +376,11 @@ async function openNotification(card: Card): Promise<void> {
 
 function openCard(card: Card, anchor: HTMLElement | null = null, forceOverview = false): void {
   if (card.type === 'memo') markMemoSeen(card.id)
-  // 项目卡 = 项目中心:多项目点击开概览浮窗;单项目点击即切换(概览走右键「项目概览」)。
-  if (card.type === 'project' && store.projects.length <= 1 && !forceOverview) {
+  // 项目卡 = 项目中心。左键点击的语义按场景分流：
+  // 多项目且点的不是当前操作项目 → 切换操作项目（高频操作，保留）；
+  // 单项目、或点的就是当前项目 → 切换无意义，直接开项目概览浮窗。
+  if (card.type === 'project' && !forceOverview
+    && store.projects.length > 1 && card.projectId !== store.currentProjectId) {
     void selectProject(card.projectId).then(() => showToast(`操作项目:${projectNameOf(card)}`))
     return
   }
@@ -834,6 +837,7 @@ async function onWorktreeAttached(): Promise<void> {
         <span class="empty-mark"><Wind :size="28" /></span>
         <p class="eyebrow">NO PROJECT REGISTERED</p>
         <h1>zephyr-kanban</h1>
+        <p class="empty-desc">接入第一个项目仓库后，需求、功能、缺陷与验收卡片会按「待开发 → 开发中 → 待测试 → 待发布」自动流转。</p>
         <button class="button button-primary" type="button" @click="ui.createProjectOpen = true"><FolderPlus :size="16" /> 添加项目</button>
       </section>
 

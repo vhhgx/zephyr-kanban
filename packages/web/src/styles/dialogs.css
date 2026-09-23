@@ -116,8 +116,38 @@
 .execution-target small { overflow: hidden; color: var(--ink-muted); font: 9px/14px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .review-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 0 0 16px; padding: 12px; border: 1px solid var(--line); }
 .review-scope legend { padding: 0 5px; color: var(--ink-muted); font-size: 10px; }
-.review-scope label { display: flex; align-items: center; gap: 7px; color: #4e5650; font-size: 11px; }
-.review-scope input { width: 16px; height: 16px; }
+.review-scope label { display: flex; align-items: center; gap: 7px; color: #4e5650; font-size: 11px; cursor: pointer; }
+/* 自绘复选框：appearance 抹掉原生外观（Windows 上 Chrome 的原生方框尤其突兀），
+   用与聚焦规范一致的中性描边 + accent 选中态，三端渲染一致。 */
+.review-scope input[type='checkbox'] {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--paper);
+  appearance: none;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.review-scope input[type='checkbox']:checked { border-color: var(--accent); background: var(--accent); }
+.review-scope input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 4.5px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+@media (hover: hover) {
+  .review-scope input[type='checkbox']:not(:disabled):hover { border-color: var(--accent); }
+}
+.review-scope input[type='checkbox']:disabled { cursor: not-allowed; opacity: 0.5; }
 
 .terminal-panel > header {
   border-bottom-color: #303832;
@@ -174,21 +204,27 @@
   text-align: center;
 }
 
-.empty-workspace {
-  background-color: #f6f7f3;
-  background-image: linear-gradient(#e5e8e3 1px, transparent 1px), linear-gradient(90deg, #e5e8e3 1px, transparent 1px);
-  background-size: 28px 28px;
-}
+/* 空态内容：排版对齐「文档审阅」原型的空状态语言（图标块 + eyebrow + 标题 + 描述）。
+   背景不再自带网格底——画布氛围光由 .app-shell 承担，让空态与看板同底。 */
+.empty-workspace { gap: 12px; }
 
 .empty-workspace .empty-mark {
-  width: 48px;
-  height: 48px;
-  margin-bottom: 14px;
+  display: flex;
+  width: 64px;
+  height: 64px;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+  border: 1px dashed rgb(0 0 0 / 8%);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 55%);
+  color: var(--ink-ter);
 }
 
-.empty-workspace .button {
-  margin-top: 22px;
-}
+.empty-workspace h1 { margin: 0; color: var(--ink); font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+.empty-workspace .empty-desc { max-width: 360px; margin: 0; color: var(--ink-muted); font-size: 12.5px; line-height: 1.7; }
+
+.empty-workspace .button { margin-top: 10px; }
 
 .loading-state {
   grid-auto-flow: column;

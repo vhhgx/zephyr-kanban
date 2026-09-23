@@ -23,12 +23,15 @@ export function registerRuntimeRoutes(server: FastifyInstance, core: KanbanCore)
         if (type === 'harness') status = { at: Date.now(), available: true, version: null }
         else {
           const result = spawnSync(PROBE_COMMANDS[type] ?? type, ['--version'], {
-            encoding: 'utf8', timeout: 2_000, windowsHide: true, shell: false,
+            encoding: 'utf8', timeout: 2_000, windowsHide: true,
+            // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法执行
+            // （ENOENT），会被误判为「未安装」。开 shell 让系统解析，POSIX 不受影响。
+            shell: process.platform === 'win32',
           })
           status = {
             at: Date.now(),
             available: result.status === 0,
-            version: result.status === 0 ? (result.stdout || result.stderr).trim().split(/\r?\n/)[0] ?? null : null,
+            version: result.status === 0 ? (result.stdout || result.stderr).trim().split(/\r?\n/)[0] || null : null,
           }
         }
         availability.set(type, status)

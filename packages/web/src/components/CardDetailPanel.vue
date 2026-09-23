@@ -150,10 +150,11 @@ const latestExecution = computed(() => {
 })
 const failedExecution = computed(() => (latestExecution.value?.status === 'failed' ? latestExecution.value : null))
 // 进程退出码为 0 但内容报告失败（如沙箱拒绝写入）时，状态是 succeeded 而非 failed，
-// 所以“重试”不能只绑 failed：dev 列且当前无执行时始终允许重新执行。
-const canRetry = computed(() => (detail.value?.card.columnKey ?? props.card.columnKey) === 'dev'
+// 所以“重试”不能只绑 failed：dev 列且当前无执行时始终允许重新执行；有失败执行时
+// 不限列（项目审查等动作的卡不在 dev 列，失败后同样要能重试）。
+const canRetry = computed(() => (detail.value?.executions.length ?? 0) > 0
   && !activeExecution.value
-  && (detail.value?.executions.length ?? 0) > 0)
+  && (failedExecution.value !== null || (detail.value?.card.columnKey ?? props.card.columnKey) === 'dev'))
 // bwrap 沙箱故障的特征文本（内容级，可能出现在 succeeded 的执行里）。
 const sandboxIssue = computed(() => (latestExecution.value?.resultSummary ?? '').includes('bwrap'))
 
