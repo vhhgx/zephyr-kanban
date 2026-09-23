@@ -225,8 +225,6 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  /* 给底部执行坞（44px）留出空间，避免最后一行卡片被遮。 */
-  padding-bottom: 44px;
 }
 
 /* 执行队列浮窗 */

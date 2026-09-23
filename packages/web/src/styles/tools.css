@@ -2,15 +2,14 @@
    由原 main.css 第 2677–3389 行原样切出。
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
 /* 底部执行坞：多开终端 / Agent GUI 与已开窗口恢复，桌面常驻、移动端由浮层接管。
-   取原型 .dock：44px 高、磨砂玻璃（半透明白 + blur 20）、5% 发丝上边线。 */
+   取原型 .dock：44px 高、磨砂玻璃（半透明白 + blur 20）、5% 发丝上边线。
+   注意它是 app-shell flex 流内的元素（不是 fixed）：窗口条目多导致换行变高时，
+   看板会自动让位，不会再出现「固定 44px 补偿」盖不住底部的旧问题。 */
 .tools-dock {
-  position: fixed;
   z-index: var(--z-dock);
-  right: 0;
-  bottom: 0;
-  left: 0;
   display: flex;
   min-height: var(--dock-height);
+  flex: 0 0 auto;
   align-items: center;
   gap: 12px;
   padding: 0 14px;

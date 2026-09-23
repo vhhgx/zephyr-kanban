@@ -323,10 +323,27 @@ function handleSwipeEnd(event: TouchEvent): void {
   if (next !== undefined) ui.mobileColumn = next.key
 }
 
+const dockRef = ref<HTMLElement | null>(null)
+let dockObserver: ResizeObserver | undefined
+
+// 坞高动态同步：窗口条目多导致 dock 换行变高时，把实际高度写进 --dock-height，
+// 右侧抽屉（calc(100dvh - var(--dock-height))）与工具窗平铺的底部让位都跟着准确。
+function syncDockHeight(): void {
+  const height = dockRef.value?.getBoundingClientRect().height
+  if (height !== undefined && height > 0) {
+    document.documentElement.style.setProperty('--dock-height', `${Math.round(height)}px`)
+  }
+}
+
 onMounted(async () => {
   await store.initialize()
   syncToolViewport()
   window.addEventListener('resize', syncToolViewport)
+  if (dockRef.value !== null && typeof ResizeObserver !== 'undefined') {
+    dockObserver = new ResizeObserver(syncDockHeight)
+    dockObserver.observe(dockRef.value)
+  }
+  syncDockHeight()
   // 移动端列 tab 选中状态跨刷新保留。
   const savedColumn = localStorage.getItem(MOBILE_COLUMN_KEY)
   if (savedColumn !== null && store.board?.columns.some(column => column.key === savedColumn)) {
@@ -348,6 +365,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', syncToolViewport)
+  dockObserver?.disconnect()
+  document.documentElement.style.removeProperty('--dock-height')
   if (refreshTimer !== undefined) clearInterval(refreshTimer)
   document.removeEventListener('pointerdown', handleQueueOutside)
 })
@@ -853,7 +872,7 @@ async function onWorktreeAttached(): Promise<void> {
         正在读取工作流
       </section>
     </main>
-    <footer v-if="store.projects.length" class="tools-dock" aria-label="执行工作区">
+    <footer v-if="store.projects.length" ref="dockRef" class="tools-dock" aria-label="执行工作区">
       <div class="dock-launcher">
         <button class="dock-launch" type="button" title="在当前项目新建终端" @click="requestToolLaunch('terminal', store.defaultProjectId)"><TerminalSquare :size="15" /><span>新终端</span></button>
         <button class="dock-launch" type="button" title="在当前项目新建 Agent GUI" @click="requestToolLaunch('agent', store.defaultProjectId)"><Bot :size="15" /><span>新 Agent GUI</span></button>
