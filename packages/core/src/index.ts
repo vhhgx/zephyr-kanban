@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 export * from './application/card-service.js'
 export * from './application/auth-service.js'
 export * from './application/auth-middleware.js'
 export * from './application/comment-service.js'
 export * from './application/document-review-service.js'
+export * from './application/execution-output-service.js'
 export * from './application/git-service.js'
 export * from './application/knowledge-service.js'
 export * from './application/project-layout.js'
@@ -40,6 +43,7 @@ import { KnowledgeService } from './application/knowledge-service.js'
 import { migrateProjectLayout } from './application/project-migration.js'
 import { ProjectService, type ServiceDependencies } from './application/project-service.js'
 import { SettingsService } from './application/settings-service.js'
+import { ExecutionOutputService } from './application/execution-output-service.js'
 import { RequirementSessionService } from './application/requirement-session-service.js'
 import { WorkflowEngine, type WorkflowDependencies } from './application/workflow-engine.js'
 import { openDatabase, type KanbanDatabase } from './storage/database.js'
@@ -56,6 +60,7 @@ export interface KanbanCore {
   readonly auth: AuthService
   readonly authMiddleware: AuthMiddleware
   readonly settings: SettingsService
+  readonly executionOutput: ExecutionOutputService
   readonly workflow: WorkflowEngine
   readonly requirementSessions: RequirementSessionService
   readonly close: () => void
@@ -72,6 +77,11 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
   const documents = new DocumentReviewService(repository, cards, comments, dependencies)
   const auth = new AuthService(repository, dependencies)
   const requirementSessions = new RequirementSessionService(repository, dependencies.now ?? Date.now, (dependencies.id ?? randomUUID) as () => string)
+  // 执行输出落盘目录与数据库同级的 outputs/（:memory: 等无目录场景退到系统临时目录）。
+  const outputDirectory = filename === ':memory:' || filename === ''
+    ? join(tmpdir(), 'zephyr-kanban-outputs')
+    : join(dirname(resolve(filename)), 'outputs')
+  const executionOutput = new ExecutionOutputService(outputDirectory)
   // 老项目的一次性目录迁移：幂等、失败只记录不阻断启动。
   const report = migrateProjectLayout(repository, new GitService(), dependencies.now ?? Date.now)
   for (const entry of report.skipped) console.warn(`[zephyr-kanban] 目录迁移跳过 ${entry}`)
@@ -86,7 +96,8 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
     auth,
     authMiddleware: new AuthMiddleware(auth),
     settings: new SettingsService(repository),
-    workflow: new WorkflowEngine(repository, cards, comments, knowledge, documents, dependencies),
+    executionOutput,
+    workflow: new WorkflowEngine(repository, cards, comments, knowledge, documents, { ...dependencies, executionOutput }),
     requirementSessions,
     close: () => database.close(),
   }

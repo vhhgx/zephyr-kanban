@@ -43,4 +43,11 @@ export function registerRuntimeRoutes(server: FastifyInstance, core: KanbanCore)
   server.get<{ Params: { id: string } }>('/api/v1/projects/:id/executions', async request => ({
     executions: core.workflow.projectExecutions(request.params.id),
   }))
+
+  // 执行输出回放：Agent 窗口后打开时拉取该执行已落盘的 stdout/stderr，与 WS 增量
+  // 拼接成完整流（WS 只推实时事件，snapshot 不带输出历史）。
+  server.get<{ Params: { id: string } }>('/api/v1/executions/:id/output', async request => ({
+    executionId: request.params.id,
+    output: core.executionOutput.read(request.params.id),
+  }))
 }

@@ -21,6 +21,7 @@ import type { KanbanRepository } from '../storage/repositories.js'
 import type { CardService, MoveCardResult } from './card-service.js'
 import type { CommentService } from './comment-service.js'
 import { GitService } from './git-service.js'
+import type { ExecutionOutputService } from './execution-output-service.js'
 import type { KnowledgeService } from './knowledge-service.js'
 import type { DocumentReviewService } from './document-review-service.js'
 import type { ServiceDependencies } from './project-service.js'
@@ -44,6 +45,8 @@ export interface WorkflowDependencies extends ServiceDependencies {
   readonly defaultAdapter?: string
   readonly triggerLeaseMs?: number
   readonly git?: GitService
+  /** 执行输出落盘服务：传入即把 stdout/stderr 实时写盘，供后打开的窗口回放。 */
+  readonly executionOutput?: ExecutionOutputService | null
 }
 
 interface ParsedTask {
@@ -109,6 +112,7 @@ export class WorkflowEngine {
   private readonly defaultAdapter: string
   private readonly triggerLeaseMs: number
   private readonly git: GitService
+  private readonly executionOutput: ExecutionOutputService | null
 
   constructor(
     private readonly repository: KanbanRepository,
@@ -123,6 +127,8 @@ export class WorkflowEngine {
     this.defaultAdapter = dependencies.defaultAdapter ?? 'codex'
     this.triggerLeaseMs = dependencies.triggerLeaseMs ?? 30_000
     this.git = dependencies.git ?? new GitService()
+    // 执行输出落盘：WS 只推增量，后打开的 Agent 窗口靠它回放正在跑的执行已产出的内容。
+    this.executionOutput = dependencies.executionOutput ?? null
   }
 
   registerAdapter(adapter: AgentAdapter): () => void {
@@ -1463,6 +1469,8 @@ export class WorkflowEngine {
         this.repository.updateExecutionSession(execution.id, event.sessionId, 'running')
         this.repository.updateCardExecution(card.id, event.sessionId, context.frozenContext, this.now(), adapter.type)
       }
+      // 输出同步落盘：执行结束后 WS 不再补发，回放只能靠这份文件。
+      this.executionOutput?.append(execution.id, event)
       this.emit({ type: 'agent', projectId: card.projectId, cardId: card.id, payload: event })
     }
     let handle

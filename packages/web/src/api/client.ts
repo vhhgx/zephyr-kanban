@@ -124,6 +124,8 @@ export interface DirectoryListing {
   readonly parent: string | null
   readonly directories: readonly { readonly name: string; readonly path: string }[]
   readonly shortcuts: readonly { readonly name: string; readonly path: string }[]
+  /** 可用根：Windows 为各盘符，其它平台为文件系统根。 */
+  readonly roots: readonly { readonly name: string; readonly path: string }[]
 }
 
 export interface RequirementSession {
@@ -474,6 +476,11 @@ export const api = {
 
   async projectExecutions(projectId: string): Promise<readonly Execution[]> {
     return (await request<{ executions: Execution[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/executions`)).executions
+  },
+
+  /** 执行输出回放：后打开的 Agent 窗口用它拿到该执行已落盘的 stdout/stderr 历史。 */
+  async executionOutput(executionId: string): Promise<string> {
+    return (await request<{ output: string }>(`/api/v1/executions/${encodeURIComponent(executionId)}/output`)).output
   },
 
   async gitInfo(projectId: string): Promise<GitInfo> {

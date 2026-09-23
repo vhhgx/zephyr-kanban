@@ -333,6 +333,8 @@ function connectEvents(): void {
         const optionalMcpFailure = payload.text.includes('rmcp::transport::worker')
           || payload.text.includes('UnexpectedServerResponse("HTTP 403')
         if (optionalMcpFailure) mcpWarningShown = true
+        // stderr 同样进流（system 行）：此前被静默丢弃，CLI 的报错与提示在窗口里看不到。
+        append('system', payload.text, message.cardId ?? null)
       }
     }
     if (message.type === 'board') emit('changed')
@@ -346,6 +348,26 @@ function connectEvents(): void {
 function selectExecution(execution: Execution): void {
   selectedCardId.value = execution.cardId
   historyOpen.value = false
+  void replayExecution(execution.id)
+}
+
+/** 已回放过的执行：切回同一执行不重复拼接。 */
+const replayedExecutionIds = new Set<string>()
+
+/**
+ * 回放某次执行已落盘的输出（stdout+stderr）。WS 只推实时事件，后打开的窗口
+ * 靠这份文件补齐「打开前已经说了什么」；内容按 assistant 块追加，交给流式渲染器。
+ */
+async function replayExecution(executionId: string): Promise<void> {
+  if (replayedExecutionIds.has(executionId)) return
+  replayedExecutionIds.add(executionId)
+  try {
+    const output = await api.executionOutput(executionId)
+    if (output.trim() !== '') append('assistant', output)
+  } catch {
+    // 无输出文件（历史执行早于该能力）或读取失败：静默跳过，实时流不受影响。
+    replayedExecutionIds.delete(executionId)
+  }
 }
 
 async function load(): Promise<void> {
@@ -387,6 +409,12 @@ async function load(): Promise<void> {
       }
     }
     if (props.initialCardId !== undefined && lines.value.length === 0) restoreDraft()
+    // 从卡片打开时回放该卡最近一次执行的输出：窗口后打开也能看到「已经发生了什么」，
+    // 含失败原因（stderr 一并落盘）。只在没有任何历史行时补，避免与草稿/会话重复。
+    if (props.initialCardId !== undefined && lines.value.length === 0) {
+      const latest = executions.value.find(item => item.cardId === props.initialCardId)
+      if (latest !== undefined) void replayExecution(latest.id)
+    }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取 Agent 运行时'
   }
