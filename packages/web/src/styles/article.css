@@ -13,7 +13,7 @@
   max-width: var(--doc-max-width, 46rem);
   margin: 0 auto;
   color: var(--doc-color, #23282b);
-  font-family: var(--doc-font, 'Manrope Variable', system-ui, sans-serif);
+  font-family: var(--doc-font, var(--font-sans));
   font-size: var(--doc-font-size, 14px);
   line-height: var(--doc-line-height, 1.85);
   letter-spacing: var(--doc-letter-spacing, 0.002em);
@@ -92,7 +92,7 @@
   border-radius: var(--doc-code-radius, 4px);
   background: var(--doc-code-bg, #f1f3f0);
   color: var(--doc-code-color, #2c3a33);
-  font-family: var(--doc-code-font, 'IBM Plex Mono', monospace);
+  font-family: var(--doc-code-font, var(--font-mono));
   font-size: var(--doc-code-size, 0.88em);
 }
 

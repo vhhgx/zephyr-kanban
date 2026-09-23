@@ -18,8 +18,8 @@
 /* ── 1. 变量映射 ─────────────────────────────────────────────────────── */
 .markstream-vue {
   /* 正文排版 */
-  --ms-font-sans: var(--doc-font, 'Manrope Variable', system-ui, sans-serif);
-  --ms-font-mono: var(--doc-code-font, 'IBM Plex Mono', monospace);
+  --ms-font-sans: var(--doc-font, var(--font-sans));
+  --ms-font-mono: var(--doc-code-font, var(--font-mono));
   --ms-text-body: var(--doc-font-size, 14px);
   --ms-leading-body: var(--doc-line-height, 1.85);
 
@@ -194,7 +194,7 @@
   border-radius: var(--doc-code-radius, 4px);
   background: none;
   color: var(--doc-pre-code-color, #26302a);
-  font-family: var(--doc-code-font, 'IBM Plex Mono', monospace);
+  font-family: var(--doc-code-font, var(--font-mono));
   font-size: var(--doc-pre-code-size, 0.86em);
 }
 

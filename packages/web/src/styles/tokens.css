@@ -3,11 +3,24 @@
    分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。 */
 :root {
   color-scheme: light;
-  font-family: 'Inter Variable', system-ui, sans-serif;
+  /* 全局字体栈：拉丁用本地 Inter Variable（@fontsource），中文走系统栈零成本覆盖三端
+     （PingFang SC → macOS/iOS，Microsoft YaHei → Windows，HarmonyOS Sans → 华为，
+     Noto Sans SC / CJK → Linux）。拉丁在前：数字字母不吃中文字形，汉字才向后回退。
+     不打包中文本地字体——思源黑体全量 3–16MB，系统栈对阅读体验已足够。
+
+     --font-user 是 VS Code 式自定义入口：用户在设置页填入本机已安装的字体名，
+     运行时由 JS 注入该变量即整体优先；未设置或字体未安装时照常回退到下一位。 */
+  --font-sans: var(--font-user, 'Inter Variable'), 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    'HarmonyOS Sans SC', 'Noto Sans SC', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', system-ui, sans-serif;
+  /* 等宽栈：编号、版本号、时间、代码。中文极少落到等宽区，但兜底照常带上。 */
+  --font-mono: 'IBM Plex Mono', 'SF Mono', 'Consolas', 'PingFang SC', 'Microsoft YaHei',
+    'Noto Sans SC', monospace;
+  font-family: var(--font-sans);
   color: var(--ink);
   background: var(--canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
 
   /* 中性色阶（对应原型 --ink / --ink-sec / --ink-ter）。 */
   --ink: #111111;
@@ -52,4 +65,8 @@
   /* 模态对话框必须高于工具窗口（--tool-layer 从 300 起步递增）。 */
   --z-dialog-backdrop: 1000;
   --z-dialog: 1001;
+
+  /* 工具坞高度：右侧抽屉用 calc(100dvh - var(--dock-height)) 给它让位，
+     不然层级更高的 dock 会盖住抽屉底部。与 .tools-dock 的 min-height 保持一致。 */
+  --dock-height: 44px;
 }

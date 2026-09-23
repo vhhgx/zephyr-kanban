@@ -96,7 +96,7 @@
 .status-chip dd {
   margin: 0;
   color: var(--ink);
-  font: 11px/1 'IBM Plex Mono', monospace;
+  font: 11px/1 var(--font-mono);
 }
 
 /* 「执行中」胶囊同时是执行队列浮窗的触发按钮：染上执行中那支类型色。 */
@@ -141,7 +141,7 @@
   background: var(--paper);
   color: var(--ink);
   box-shadow: 0 2px 8px rgb(0 0 0 / 4%);
-  font: 11px/1 'IBM Plex Mono', monospace;
+  font: 11px/1 var(--font-mono);
   cursor: pointer;
   transition: box-shadow 200ms ease, background 200ms ease;
 }
@@ -206,7 +206,7 @@
 .eyebrow {
   margin: 0;
   color: var(--ink-muted);
-  font: 10px/16px 'IBM Plex Mono', monospace;
+  font: 10px/16px var(--font-mono);
   text-transform: uppercase;
 }
 
@@ -309,7 +309,7 @@
 
 .queue-pos {
   color: #8a6a2f;
-  font: 9px/14px 'IBM Plex Mono', monospace;
+  font: 9px/14px var(--font-mono);
 }
 
 .queue-popover li[data-state='running'] .queue-pos {
@@ -432,6 +432,9 @@
 .priority-chip[data-priority='medium'] { border-color: transparent; background: rgba(var(--rgb-mem), .1); color: #8a6a2f; font-weight: 600; }
 .priority-chip[data-priority='low'] { border-color: transparent; background: rgba(var(--rgb-req), .08); color: #3e6a96; font-weight: 600; }
 
+/* 版本归属标签：待发布列里已归入版本的普通卡，牌面标注所属版本号。 */
+.version-chip { border-color: transparent; background: rgba(var(--rgb-fea), .08); color: var(--accent-dark); font-weight: 600; }
+
 /* 列：不再自带底色（连同 :nth-child(even) 的交替底色一起去掉），
    让 .app-shell 的氛围光直接透上来，与原型一致。 */
 .board-column {
@@ -513,7 +516,7 @@
   box-shadow: 0 0 0 3px rgb(16 185 129 / 12%);
 }
 
-/* 项目列底部的添加项目按钮（与卡片同宽）。 */
+/* 项目列底部的添加项目按钮（与卡片同宽的占位）。 */
 .add-project-card {
   display: flex;
   min-height: 88px;
@@ -527,6 +530,7 @@
   color: var(--ink-ter);
   font-size: 12px;
   cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
 }
 
 .add-project-card:hover,
@@ -536,11 +540,36 @@
   color: var(--accent-dark);
 }
 
+/* 待发布列尾的版本创建入口：细条按钮，暗示可拖入目标但不占据整卡高度。 */
+.create-version-card {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 35%);
+  color: var(--ink-ter);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.create-version-card:hover,
+.create-version-card:focus-visible {
+  border-color: var(--accent);
+  background: rgb(255 255 255 / 70%);
+  color: var(--accent-dark);
+}
+
 /* 列计数 / 卡片编号：等宽体只承担编号与计数（原型同款分工）。 */
 .column-count,
 .card-id {
   color: var(--ink-ter);
-  font: 9px/14px 'IBM Plex Mono', monospace;
+  font: 9px/14px var(--font-mono);
 }
 
 /* 列计数：原型只给一个等宽数字（无圆底、无描边）。 */
@@ -550,7 +579,7 @@
   height: 24px;
   place-items: center;
   color: var(--ink-ter);
-  font: 12px/14px 'IBM Plex Mono', monospace;
+  font: 12px/14px var(--font-mono);
 }
 
 /* 卡片编号：原型 .c-id —— 等宽 11px 的墨色三级字，不再有胶囊底。 */
@@ -558,7 +587,7 @@
   margin-left: auto;
   flex: none;
   color: var(--ink-ter);
-  font: 11px/14px 'IBM Plex Mono', monospace;
+  font: 11px/14px var(--font-mono);
 }
 
 .card-list {
@@ -632,6 +661,64 @@
 .board-card[data-type='task'] { --card-rgb: var(--rgb-tsk); --card-color: var(--c-tsk); }
 .board-card[data-type='acceptance'] { --card-rgb: var(--rgb-acc); --card-color: var(--c-acc); }
 .board-card[data-type='memo'] { --card-rgb: var(--rgb-mem); --card-color: var(--c-mem); }
+/* 版本容器卡沿用交互色（翡翠绿）：它承载的动作是「发布」，与 --accent 同一语义。 */
+.board-card[data-type='version'] { --card-rgb: var(--rgb-fea); --card-color: var(--c-fea); }
+
+/* 版本容器卡：头部一行承载类型、编号与发布动作，版本号独占一行，成员清单贴底。
+   整卡是拖拽投放目标（拖普通卡上来 = 归入版本，不是移动），悬停时用 accent 描边提示。 */
+.version-card { cursor: default; }
+.version-card-head { display: flex; align-items: flex-start; gap: 8px; }
+.version-card-kicker { display: inline-flex; align-items: center; gap: 5px; color: var(--accent-dark); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; line-height: 22px; }
+/* 发布是版本卡的主动作：收进头部右侧的小号 accent 实心按钮，不再独占一行。 */
+.version-card-release {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px 9px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.version-card-release:disabled { cursor: wait; opacity: 0.6; }
+/* 确认态：第一次点击后转为警示色，提示这是不可逆的批量上线。 */
+.version-card-release.is-confirming { border-color: var(--danger); background: var(--danger); }
+@media (hover: hover) {
+  .version-card-release:hover:not(:disabled) { border-color: var(--accent-dark); background: var(--accent-dark); }
+  .version-card-release.is-confirming:hover:not(:disabled) { border-color: var(--danger); background: var(--danger); }
+}
+/* 已上线的版本：发布按钮换成静态徽标，容器不再接收投放。 */
+.version-card-shipped {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--ink-ter);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.version-card-body { display: grid; gap: 4px; margin-top: 2px; }
+.version-card-open { padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.version-card-number { color: var(--ink); font-family: var(--font-mono); font-size: 26px; font-weight: 700; line-height: 1.15; }
+/* 项目名（左，稍大）与成员计数（右）两端对齐，版本号正下方这一行承载归属信息。 */
+.version-card-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.version-card-project { min-width: 0; overflow: hidden; color: var(--ink); font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.version-card-count { flex: none; color: var(--ink-ter); font-size: 10.5px; }
+.version-card.is-drop-target { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(var(--rgb-fea), .18); }
+.version-card-drop-hint { margin: 0; color: var(--accent-dark); font-size: 11px; font-weight: 600; }
+.version-card-members { display: grid; gap: 2px; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.version-card-members button { display: flex; width: 100%; min-width: 0; align-items: baseline; gap: 8px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; cursor: pointer; }
+.version-card-members button:hover { background: rgba(var(--rgb-fea), .08); }
+.member-code { flex: none; color: var(--ink-ter); font: 9px/14px var(--font-mono); }
+.member-title { min-width: 0; overflow: hidden; color: var(--ink); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.version-card-empty { margin: 0; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink-ter); font-size: 11px; line-height: 1.5; }
 
 /* 项目卡不再走深色底：与其它卡同一种浅色玻璃面，类型色由紫色弥散光承担。 */
 .board-card[data-type='project'] {
@@ -669,7 +756,7 @@
 .context-menu-label {
   padding: 8px 9px 4px;
   color: #909891;
-  font: 9px/12px 'IBM Plex Mono', monospace;
+  font: 9px/12px var(--font-mono);
   text-transform: uppercase;
 }
 
@@ -790,7 +877,7 @@
   margin: 0;
   overflow: hidden;
   color: var(--ink-ter);
-  font: 10px/15px 'IBM Plex Mono', monospace;
+  font: 10px/15px var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -862,7 +949,7 @@
   border: 1px dashed var(--line-strong);
   border-radius: 12px;
   color: var(--ink-ter);
-  font: 10px/16px 'IBM Plex Mono', monospace;
+  font: 10px/16px var(--font-mono);
   text-transform: uppercase;
 }
 
@@ -895,7 +982,7 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: 6px;
-  font: 10px/14px 'IBM Plex Mono', monospace;
+  font: 10px/14px var(--font-mono);
 }
 
 .activity-running {
@@ -956,7 +1043,7 @@
   border-radius: 9px;
   background: var(--danger);
   color: #ffffff;
-  font: 9px/13px 'IBM Plex Mono', monospace;
+  font: 9px/13px var(--font-mono);
 }
 
 .inline-error {
@@ -1080,7 +1167,7 @@
   border-radius: 999px;
   background: #f4f6f3;
   color: #5f6961;
-  font: 10px/14px 'IBM Plex Mono', monospace;
+  font: 10px/14px var(--font-mono);
 }
 
 /* 项目路径独立成行:不挤占工具条,超长省略。 */
@@ -1091,7 +1178,7 @@
   min-width: 0;
   margin: 6px 0 0;
   color: #8b958d;
-  font: 10px/15px 'IBM Plex Mono', monospace;
+  font: 10px/15px var(--font-mono);
 }
 
 .detail-project-path svg {

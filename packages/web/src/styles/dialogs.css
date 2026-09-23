@@ -9,7 +9,7 @@
    遮罩即定位层本身（点空白关闭），抽屉从右侧滑入；设置项逐字段即时落库，
    页脚因此没有"保存"按钮。 */
 .settings-drawer-overlay { position: fixed; z-index: var(--z-dialog); inset: 0; display: flex; justify-content: flex-end; background: rgb(255 255 255 / 20%); backdrop-filter: blur(4px); pointer-events: auto; }
-.settings-drawer { display: flex; flex-direction: column; width: 500px; max-width: 100vw; height: 100vh; height: 100dvh; border-left: 1px solid #ffffff; background: rgb(255 255 255 / 95%); backdrop-filter: blur(40px); box-shadow: -12px 0 64px rgb(0 0 0 / 8%); transform: translateX(100%); transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1); }
+.settings-drawer { display: flex; flex-direction: column; width: 500px; max-width: 100vw; height: 100vh; height: calc(100dvh - var(--dock-height)); border-left: 1px solid #ffffff; background: rgb(255 255 255 / 95%); backdrop-filter: blur(40px); box-shadow: -12px 0 64px rgb(0 0 0 / 8%); transform: translateX(100%); transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1); }
 .settings-drawer[data-state='open'] { transform: translateX(0); }
 .settings-drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border-bottom: 1px solid rgb(0 0 0 / 5%); }
 .settings-drawer-eyebrow { display: block; color: var(--ink-ter); font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }
@@ -81,7 +81,7 @@
 .archive-card-icon { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--line); border-radius: 4px; background: #eef1ec; color: var(--ink-muted); }
 .archive-card-list li > span:nth-child(2) { display: grid; min-width: 0; gap: 2px; }
 .archive-card-list small,
-.archive-card-list time { overflow: hidden; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.archive-card-list time { overflow: hidden; color: var(--ink-muted); font: 9px/14px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .archive-card-list strong { overflow: hidden; color: var(--ink); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
 .dialog-content.execution-launch-dialog,
@@ -92,7 +92,7 @@
 .launch-permission-select { display: grid; gap: 7px; color: var(--ink-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
 .launch-project-select .app-select-trigger,
 .launch-permission-select .app-select-trigger { width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; color: var(--ink); font-size: 12px; }
-.section-kicker { display: flex; align-items: center; gap: 8px; margin: 0; color: #7c867e; font: 700 10px/1.4 'IBM Plex Mono', monospace; letter-spacing: 0.05em; text-transform: uppercase; }
+.section-kicker { display: flex; align-items: center; gap: 8px; margin: 0; color: #7c867e; font: 700 10px/1.4 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
 .launch-loading { padding: 18px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--ink-muted); font-size: 12px; text-align: center; }
 .adapter-choice-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .adapter-choice-list button { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 62px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); text-align: left; cursor: pointer; transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease; }
@@ -103,8 +103,8 @@
 .adapter-choice-list button.selected > svg { color: var(--accent-dark); }
 .adapter-choice-list span { display: grid; gap: 3px; min-width: 0; }
 .adapter-choice-list strong { overflow: hidden; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-.adapter-choice-list small { overflow: hidden; color: var(--ink-muted); font: 9px/1.3 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
-.adapter-status { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-muted); font: 700 9px/1 'IBM Plex Mono', monospace; font-style: normal; }
+.adapter-choice-list small { overflow: hidden; color: var(--ink-muted); font: 9px/1.3 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.adapter-status { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-muted); font: 700 9px/1 var(--font-mono); font-style: normal; }
 .adapter-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #c2cac3; }
 .adapter-status[data-state='available'] { color: #3d7a58; }
 .adapter-status[data-state='available']::before { background: var(--accent); }
@@ -113,7 +113,7 @@
 .execution-target { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 9px; margin-bottom: 16px; padding: 12px; border: 1px solid #cbdacf; border-radius: 5px; background: #edf5ef; }
 .execution-target span { display: grid; min-width: 0; gap: 3px; }
 .execution-target strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.execution-target small { overflow: hidden; color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.execution-target small { overflow: hidden; color: var(--ink-muted); font: 9px/14px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .review-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 0 0 16px; padding: 12px; border: 1px solid var(--line); }
 .review-scope legend { padding: 0 5px; color: var(--ink-muted); font-size: 10px; }
 .review-scope label { display: flex; align-items: center; gap: 7px; color: #4e5650; font-size: 11px; }
@@ -359,7 +359,7 @@
   display: block;
   margin: 0 0 4px;
   color: var(--ink-ter);
-  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: .5px;
@@ -406,7 +406,7 @@
   display: block;
   margin: 0;
   color: var(--ink);
-  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0;
@@ -426,7 +426,7 @@
   background: rgb(255 255 255 / 60%);
   box-shadow: inset 0 1px 2px rgb(0 0 0 / 1%);
   color: var(--ink);
-  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   transition: .2s;
 }
@@ -459,7 +459,7 @@
 .dialog-content.project-wizard .wizard-group-header {
   margin: 0 0 8px;
   color: var(--ink-ter);
-  font-family: 'Inter Variable', system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: .5px;
@@ -512,7 +512,7 @@
 .wizard-agent-badge { display: grid; width: 36px; height: 36px; flex-shrink: 0; place-items: center; border-radius: 10px; background: #fff; box-shadow: 0 2px 4px rgb(0 0 0 / 5%); color: var(--accent); }
 .wizard-agent-identity { flex: 1; min-width: 0; overflow: hidden; }
 .wizard-agent-identity strong { color: var(--ink); font-size: 13px; font-weight: 600; }
-.wizard-agent-cwd { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--ink-ter); font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; font-weight: 400; }
+.wizard-agent-cwd { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--ink-ter); font-family: var(--font-mono); font-size: 11.5px; font-weight: 400; }
 .wizard-agent-cwd-label { color: var(--ink-muted); }
 .wizard-agent-cwd-value { overflow: hidden; color: var(--accent); text-decoration: underline; text-overflow: ellipsis; text-underline-offset: 2px; white-space: nowrap; }
 
@@ -617,7 +617,7 @@
   outline: 0;
   background: transparent;
   color: var(--ink);
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   transition: .2s;
 }
@@ -716,6 +716,59 @@
   border-top: 1px solid var(--line);
   background: rgb(250 250 250 / 90%);
 }
-.directory-picker-footer code { flex: 1; overflow: hidden; color: var(--ink-ter); font-family: 'IBM Plex Mono', monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.directory-picker-footer code { flex: 1; overflow: hidden; color: var(--ink-ter); font-family: var(--font-mono); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .directory-picker-footer code.path-selected { color: var(--accent); }
+
+/* ===== 创建新版本（CreateVersionDialog）=====
+   布局语言对齐「文档审阅」原型：头部图标块 + form-label 标签 + std-input 半透底输入件。
+   三档推进卡片 + 手动输入归一化。档位卡片选中态与执行授权浮窗的
+   .adapter-choice-list button.selected 同一语言（accent 描边 + 软底 + 1px 光环）。 */
+.dialog-content.create-version-dialog { width: min(520px, calc(100vw - 24px)); }
+
+/* 弹窗头部图标块（文档审阅原型 h-icon）：32px 方角块、弱底，贴在 eyebrow/title 左侧。 */
+.dialog-header-icon { display: flex; width: 32px; height: 32px; flex: none; align-items: center; justify-content: center; margin-top: 1px; border: 1px solid rgb(0 0 0 / 4%); border-radius: 8px; background: rgb(0 0 0 / 3%); color: var(--ink); }
+
+/* 原型同款表单组与标签（文档审阅 form-group / form-label）。 */
+.form-group { display: flex; flex-direction: column; gap: 8px; }
+.form-label { color: var(--ink); font-size: 12.5px; font-weight: 600; }
+/* std-input（文档审阅原型）：与 base.css 全局控件外观一致，差异在半透纸面底与内阴影；
+   聚焦交给 base.css 全局规则（accent 描边 + 光晕），这里不叠。 */
+.std-input { width: 100%; min-width: 0; min-height: 38px; padding: 0 12px; background: rgb(255 255 255 / 70%); box-shadow: inset 0 1px 2px rgb(0 0 0 / 1%); font-size: 13px; }
+select.std-input { cursor: pointer; }
+
+.version-dialog-project { padding: 16px 22px 0; }
+.version-dialog-base { margin: 0; padding: 12px 22px 0; color: var(--ink-muted); font-size: 12px; }
+.version-dialog-base strong { color: var(--ink); font-family: var(--font-mono); }
+
+.version-bump-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px 22px 0; }
+.version-bump-option { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--paper); text-align: left; cursor: pointer; transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease; }
+.version-bump-option:hover { border-color: var(--accent); }
+.version-bump-option.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.bump-label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-size: 12px; font-weight: 700; }
+.version-bump-option.active .bump-label { color: var(--accent-dark); }
+.bump-version { color: var(--ink); font-family: var(--font-mono); font-size: 15px; font-weight: 700; }
+.bump-hint { color: var(--ink-muted); font-size: 10.5px; line-height: 1.5; }
+
+/* 手动输入是独立表单控件：聚焦交给 base.css 全局规则（accent 描边 + 绿环），这里不叠。 */
+.version-manual { padding: 14px 22px 0; }
+.version-manual-hint { margin: 0; color: var(--ink-ter); font-size: 11px; }
+.version-manual-hint.is-error { color: var(--danger); }
+
+.version-dialog-footer { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 22px; border-top: 1px solid var(--line); background: rgb(250 250 250 / 90%); }
+.version-dialog-preview { flex: 1; min-width: 0; overflow: hidden; color: var(--ink-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.version-dialog-preview strong { color: var(--accent-dark); font-family: var(--font-mono); }
+
+.dialog-content.create-version-dialog .button { gap: 6px; min-height: 0; padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; }
+.dialog-content.create-version-dialog .button-secondary { border: 1px solid rgb(0 0 0 / 12%); background: var(--paper); color: var(--ink-muted); box-shadow: 0 1px 2px rgb(0 0 0 / 2%); }
+.dialog-content.create-version-dialog .button-primary { border: 1px solid rgb(0 0 0 / 5%); background: var(--accent); color: #fff; box-shadow: 0 2px 6px rgba(var(--rgb-fea), .2); }
+
+@media (hover: hover) {
+  .dialog-content.create-version-dialog .button-secondary:hover:not(:disabled) { border-color: rgb(0 0 0 / 20%); background: #f8f9fa; color: var(--ink); }
+  .dialog-content.create-version-dialog .button-primary:hover:not(:disabled) { background: var(--accent-dark); box-shadow: 0 4px 12px rgba(var(--rgb-fea), .3); transform: translateY(-1px); }
+}
+
+/* 窄屏：三档卡片改单列，提示文字不再被挤压。 */
+@media (max-width: 620px) {
+  .version-bump-grid { grid-template-columns: 1fr; }
+}
 

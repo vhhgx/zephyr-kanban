@@ -222,7 +222,7 @@
   outline: 0;
   background: transparent;
   color: #202620;
-  font: 650 22px/1.35 'Manrope Variable', sans-serif;
+  font: 650 22px/1.35 var(--font-sans);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -283,7 +283,7 @@
   outline: 0;
   background: transparent;
   color: #303831;
-  font: 400 14px/1.7 'Manrope Variable', sans-serif;
+  font: 400 14px/1.7 var(--font-sans);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -296,7 +296,7 @@
   gap: 8px;
   margin-bottom: 4px;
   color: var(--ink-muted);
-  font: 9px/14px 'IBM Plex Mono', monospace;
+  font: 9px/14px var(--font-mono);
   text-transform: uppercase;
 }
 
@@ -717,7 +717,7 @@
   border-radius: 4px;
   background: #ffffff;
   color: var(--ink);
-  font: 12px/18px 'Manrope Variable', sans-serif;
+  font: 12px/18px var(--font-sans);
 }
 
 .task-meta-toolbar input,
@@ -871,7 +871,7 @@
 
 .activity-text time {
   color: var(--ink-ter);
-  font: 10.5px/16px 'IBM Plex Mono', monospace;
+  font: 10.5px/16px var(--font-mono);
 }
 
 /* 三行结构里胶囊跟着第一行（人物）走，不再垂直居中。 */
@@ -883,27 +883,28 @@
   align-self: center;
   padding: 2px 8px;
   border-radius: 999px;
-  background: #e7ebe6;
-  color: #4c554e;
-  font: 9px/14px 'IBM Plex Mono', monospace;
+  /* 状态胶囊一律走已落地 token：中性底 + 语义色文字，不再用旧色板的绿灰。 */
+  background: var(--detail-fill);
+  color: var(--ink-muted);
+  font: 9px/14px var(--font-mono);
   text-transform: uppercase;
 }
 
 .activity-status[data-status='running'],
 .activity-status[data-status='pending'] {
-  background: #e2f1e8;
-  color: #236846;
+  background: rgba(var(--rgb-fea), .12);
+  color: var(--accent-dark);
 }
 
 .activity-status[data-status='failed'] {
-  background: #f7e6e3;
-  color: #9a4036;
+  background: rgba(var(--rgb-bug), .1);
+  color: var(--danger);
 }
 
 .activity-status[data-status='cancelled'],
 .activity-status[data-status='interrupted'] {
-  background: #efe9e2;
-  color: #8a6a2f;
+  background: var(--detail-fill);
+  color: var(--ink-ter);
 }
 
 .ticktick-date-control {
@@ -1103,7 +1104,7 @@
 
 .section-heading > span {
   color: var(--ink-muted);
-  font: 10px/16px 'IBM Plex Mono', monospace;
+  font: 10px/16px var(--font-mono);
 }
 
 .section-heading button,
@@ -1204,10 +1205,10 @@
   margin-top: 4px;
 }
 
-.comment-list li { grid-template-columns: 1fr; gap: 7px; padding: 9px 12px; border: 1px solid #eef0ec; border-radius: 10px; background: #fbfcfa; transition: border-color 160ms ease; }
+.comment-list li { grid-template-columns: 1fr; gap: 7px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); transition: border-color 160ms ease; }
 .comment-list li:hover { border-color: #e0e6e0; }
 .comment-list li[data-author='agent'] { border-color: #d7e4f0; background: #f2f7fc; }
-.comment-list time { color: var(--ink-muted); font: 9px/16px 'IBM Plex Mono', monospace; white-space: nowrap; }
+.comment-list time { color: var(--ink-muted); font: 9px/16px var(--font-mono); white-space: nowrap; }
 .comment-image { display: block; max-width: 100%; max-height: 220px; margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; }
 
 /* TickTick 式评论输入条：默认隐藏，点底部「跳到评论」出现并聚焦。 */
@@ -1288,7 +1289,7 @@
   border: 1px solid #cfd6cf;
   border-radius: 3px;
   color: #657067;
-  font: 9px/14px 'IBM Plex Mono', monospace;
+  font: 9px/14px var(--font-mono);
   vertical-align: middle;
 }
 .project-status[data-status='paused'] { border-color: #dfc48f; background: #fff8e7; color: #845f1f; }
@@ -1311,34 +1312,44 @@
   pointer-events: auto;
 }
 
-.notification-panel { display: flex; flex-direction: column; width: min(380px, calc(100vw - 24px)); max-height: calc(100dvh - 82px); overflow: hidden; border: 1px solid rgb(0 0 0 / 8%); border-radius: 12px; background: rgb(255 255 255 / 95%); backdrop-filter: blur(20px); box-shadow: 0 12px 32px rgb(0 0 0 / 8%); transform-origin: top right; animation: notification-pop-in 200ms ease-out; pointer-events: auto; }
+/* 通知面板：原型 .notification-panel / .np-header / .np-item / .doc-icon / .badge / .task-title。
+   玻璃更透（85% 白 + 32px blur）、16px 圆角、白色描边与 inset 高光。 */
+.notification-panel { display: flex; flex-direction: column; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 82px); overflow: hidden; border: 1px solid rgb(255 255 255 / 80%); border-radius: 16px; background: rgb(255 255 255 / 85%); backdrop-filter: blur(32px); box-shadow: 0 24px 48px -12px rgb(0 0 0 / 8%), inset 0 1px 1px #ffffff; transform-origin: top right; animation: notification-pop-in 200ms ease-out; pointer-events: auto; }
 .notification-positioner,
 .notification-panel { overscroll-behavior: contain; }
-.notification-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid rgb(0 0 0 / 5%); }
-.notification-header .eyebrow { color: var(--ink-muted); font: 600 12px/16px 'Inter Variable', system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
-.notification-header-tail { display: flex; align-items: center; gap: 6px; }
-.notification-title { margin: 0; color: var(--ink-muted); font-size: 12px; font-weight: 600; line-height: 16px; }
-.notification-header .icon-button { width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-ter); }
-.notification-header .icon-button:hover { background: rgb(0 0 0 / 4%); }
+.notification-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 24px 16px; border-bottom: 1px solid rgb(0 0 0 / 4%); background: rgb(255 255 255 / 40%); }
+.notification-header-left { display: flex; flex-direction: column; gap: 4px; }
+.notification-header .eyebrow { color: var(--ink-ter); font: 600 11px/1.4 var(--font-sans); letter-spacing: .5px; text-transform: uppercase; }
+.notification-title { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ink); font-size: 18px; font-weight: 600; line-height: 24px; }
+.notification-close { width: 32px; height: 32px; border-color: rgb(0 0 0 / 4%); border-radius: 8px; background: rgb(255 255 255 / 60%); color: var(--ink-muted); box-shadow: 0 2px 4px rgb(0 0 0 / 2%); }
+.notification-close:hover { border-color: var(--line); background: var(--paper); color: var(--ink); box-shadow: 0 4px 8px rgb(0 0 0 / 4%); transform: translateY(-1px); }
 .notification-list { margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; gap: 0; align-content: start; }
-.notification-list li { display: flex; align-items: flex-start; gap: 12px; padding: 16px; border-bottom: 1px solid rgb(0 0 0 / 3%); transition: background 160ms ease; }
-.notification-list li:hover { background: rgb(0 0 0 / 2%); }
-.notification-copy { display: flex; min-width: 0; flex: 1; align-items: flex-start; gap: 12px; padding: 0; border-radius: 0; text-align: left; }
-.notification-copy > svg { flex: 0 0 auto; margin-top: 2px; color: var(--ink-ter); }
+.notification-list li { display: flex; align-items: flex-start; gap: 16px; padding: 20px 24px; border-bottom: 1px solid rgb(0 0 0 / 4%); transition: background 160ms ease; }
+.notification-list li:last-child { border-bottom: 0; }
+.notification-list li:hover { background: rgb(255 255 255 / 60%); }
+.notification-copy { display: flex; min-width: 0; flex: 1; align-items: flex-start; gap: 16px; padding: 0; border-radius: 0; text-align: left; }
+/* 左侧文档图标块：原型 .doc-icon（18px 图标、2% 底、3% 描边、8px 圆角）。 */
+.notification-icon { display: grid; flex: none; place-items: center; margin-top: 2px; padding: 6px; border: 1px solid rgb(0 0 0 / 3%); border-radius: 8px; background: rgb(0 0 0 / 2%); color: var(--ink-ter); }
 .notification-copy:hover { background: transparent; }
 .notification-copy span { display: grid; min-width: 0; flex: 1; gap: 6px; }
-.notification-copy small { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; color: var(--ink-muted); font-size: 11px; line-height: 16px; white-space: nowrap; }
-.notification-copy strong { display: -webkit-box; overflow: hidden; color: var(--ink); font-size: 13px; font-weight: 500; line-height: 1.4; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.kind-pill { flex: 0 0 auto; padding: 2px 6px; border-radius: 10px; font-size: 10px; font-style: normal; font-weight: 600; line-height: 14px; }
-.notification-panel .kind-pill[data-kind='knowledge'] { background: rgba(var(--rgb-prj), .08); color: var(--c-prj); }
-.notification-panel .kind-pill[data-kind='acceptance'] { background: rgba(var(--rgb-mem), .08); color: var(--c-mem); }
-.notification-panel .kind-pill[data-kind='review'] { background: rgba(var(--rgb-acc), .08); color: var(--c-acc); }
-.notification-list .icon-button { width: 28px; height: 28px; border-radius: 6px; border-color: rgb(0 0 0 / 10%); background: #ffffff; color: var(--accent); }
-.notification-list .icon-button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: #ffffff; }
-.notification-panel .memo-notifications { display: grid; flex: 0 1 auto; gap: 8px; min-height: 0; padding: 12px 0 0; overflow-y: auto; border-top: 1px solid rgb(0 0 0 / 3%); }
-.notification-panel .memo-notifications .eyebrow { padding: 0 16px; }
+.notification-copy small { display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; color: var(--ink-muted); font-size: 13px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.notification-copy strong { display: -webkit-box; overflow: hidden; color: var(--ink); font-size: 14px; font-weight: 600; line-height: 1.5; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.kind-pill { flex: 0 0 auto; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-style: normal; font-weight: 600; line-height: 16px; letter-spacing: .2px; }
+.notification-panel .kind-pill[data-kind='knowledge'] { background: rgba(var(--rgb-prj), .06); color: var(--c-prj); }
+.notification-panel .kind-pill[data-kind='acceptance'] { background: rgba(var(--rgb-mem), .06); color: var(--c-mem); }
+.notification-panel .kind-pill[data-kind='review'] { background: rgba(var(--rgb-acc), .06); color: var(--c-acc); }
+/* 条目右侧「直接通过」勾选钮：原型 .check-btn —— 32×32、翡翠绿 30% 描边、半透白底，
+   hover 转纯白 + 实心描边 + 弥散阴影 + 1.05 放大。 */
+.notification-list .icon-button { width: 32px; height: 32px; border: 1px solid rgba(var(--rgb-fea), .3); border-radius: 8px; background: rgb(255 255 255 / 50%); color: var(--accent); transition: all .2s; }
+.notification-list .icon-button:hover:not(:disabled) { border-color: var(--accent); background: #ffffff; box-shadow: 0 4px 12px rgba(var(--rgb-fea), .1); transform: scale(1.05); }
+/* 列表滚动条：原型 4px 细条（禁用 base.css 的 9px + 透明边框配方，否则只剩 0px 可见）。 */
+.notification-list::-webkit-scrollbar { width: 4px; }
+.notification-list::-webkit-scrollbar-thumb { border: 0; border-radius: 2px; background: rgb(0 0 0 / 5%); }
+.notification-list:hover::-webkit-scrollbar-thumb { background: rgb(0 0 0 / 10%); }
+.notification-panel .memo-notifications { display: grid; flex: 0 1 auto; gap: 8px; min-height: 0; padding: 12px 0 0; overflow-y: auto; border-top: 1px solid rgb(0 0 0 / 4%); }
+.notification-panel .memo-notifications .eyebrow { padding: 0 24px; }
 .success-icon { color: var(--accent); }
-.empty-notifications { margin: 0; padding: 30px 18px; color: var(--ink-muted); text-align: center; font-size: 12px; }
+.empty-notifications { margin: 0; padding: 30px 24px; color: var(--ink-muted); text-align: center; font-size: 12px; }
 @keyframes notification-pop-in { from { opacity: 0; transform: scale(.95); } }
 
 .tool-window {
@@ -1372,7 +1383,7 @@
   border-radius: 4px;
   background: transparent;
   color: inherit;
-  font: 700 18px/1 'IBM Plex Mono', monospace;
+  font: 700 18px/1 var(--font-mono);
   cursor: pointer;
 }
 
@@ -1404,8 +1415,8 @@
   --detail-hairline: rgb(0 0 0 / 6%);
   --detail-dash: rgb(0 0 0 / 10%);
   --detail-fill: rgb(0 0 0 / 2%);
-  --detail-font: 'Inter Variable', system-ui, sans-serif;
-  --detail-mono: 'IBM Plex Mono', monospace;
+  --detail-font: var(--font-sans);
+  --detail-mono: var(--font-mono);
   grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
   border: 1px solid #ffffff;
   border-radius: 16px;
@@ -1456,6 +1467,7 @@
 .detail-panel.task-detail-panel [data-type='task'] { --card-rgb: var(--rgb-tsk); --card-color: var(--c-tsk); }
 .detail-panel.task-detail-panel [data-type='acceptance'] { --card-rgb: var(--rgb-acc); --card-color: var(--c-acc); }
 .detail-panel.task-detail-panel [data-type='memo'] { --card-rgb: var(--rgb-mem); --card-color: var(--c-mem); }
+.detail-panel.task-detail-panel [data-type='version'] { --card-rgb: var(--rgb-fea); --card-color: var(--c-fea); }
 
 /* 卡片编号：原型头部 .c-id —— 纯灰 mono 文字，无底色无描边。
    必须把基础规则（shell.css 的胶囊：padding/边框/999 圆角/灰底）逐项清零，否则胶囊还在。 */

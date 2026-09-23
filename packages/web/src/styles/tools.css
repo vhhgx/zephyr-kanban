@@ -10,7 +10,7 @@
   bottom: 0;
   left: 0;
   display: flex;
-  min-height: 44px;
+  min-height: var(--dock-height);
   align-items: center;
   gap: 12px;
   padding: 0 14px;
@@ -73,7 +73,7 @@
   border: 1px solid #e3e8e2;
   border-radius: 14px;
   background: var(--paper);
-  box-shadow: 0 18px 48px rgb(24 34 27 / 18%);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 13%);
 }
 
 .sheet-sessions {
@@ -120,7 +120,7 @@
   gap: 12px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
-  background: #fbfcfa;
+  background: var(--paper);
 }
 
 .panel-header h2,
@@ -322,7 +322,7 @@
   border-radius: 5px;
   background: #ffffff;
   color: var(--ink);
-  font: 12px/19px 'Manrope Variable', sans-serif;
+  font: 12px/19px var(--font-sans);
   resize: vertical;
 }
 
@@ -344,7 +344,7 @@
 
 .comment-list span {
   color: var(--ink-muted);
-  font: 10px/18px 'IBM Plex Mono', monospace;
+  font: 10px/18px var(--font-mono);
 }
 
 .comment-list p {
@@ -387,34 +387,58 @@
   top: 0;
   right: 0;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
-  width: min(720px, calc(100vw - 24px));
-  height: 100dvh;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  width: min(880px, calc(100vw - 24px));
+  height: calc(100dvh - var(--dock-height));
   overflow: hidden;
   pointer-events: auto;
-  border: 1px solid #e7ebe6;
+  border: 1px solid var(--line);
   border-right: 0;
   border-radius: 0;
-  background: #fbfcfa;
-  box-shadow: -18px 0 48px rgb(22 31 25 / 18%);
+  background: var(--paper);
+  box-shadow: -18px 0 48px rgb(0 0 0 / 13%);
 }
 
-.knowledge-positioner { z-index: var(--z-knowledge); pointer-events: none; }
-.knowledge-purpose { margin: 0; padding: 10px 18px; border-bottom: 1px solid #f0f2ef; color: var(--ink-muted); font-size: 10px; line-height: 16px; }
-.knowledge-preview-bar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid #f0f2ef; background: #f2f5f1; }
-.knowledge-context-preview { max-height: 180px; margin: 0; padding: 10px 12px; overflow: auto; border-top: 1px solid #f0f2ef; background: #ffffff; color: var(--ink-muted); font: 10px/15px 'IBM Plex Mono', monospace; white-space: pre-wrap; }
+/* 必须给 position: fixed：否则它是 static，z-index 根本不生效，
+   抽屉（fixed, z-index auto）会被看板卡片（z-index: 1）盖住——项目知识库图里
+   卡片叠在文件列表上就是这个原因。与 .document-positioner 同一写法。 */
+.knowledge-positioner { position: fixed; z-index: var(--z-knowledge); pointer-events: none; }
+
+/* 抽屉头：原型 .kl-header / .kl-header-top / .kl-icon / .kl-subtitle / .kl-title / .kl-desc。 */
+.knowledge-header { padding: 20px 24px 16px; border-bottom: 1px solid var(--line); background: rgb(255 255 255 / 60%); }
+.knowledge-header-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.knowledge-title-wrap { display: flex; align-items: center; gap: 12px; }
+.knowledge-icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border: 1px solid rgb(0 0 0 / 4%); border-radius: 10px; background: rgb(0 0 0 / 3%); color: var(--ink); }
+.knowledge-title-text { display: flex; flex-direction: column; gap: 2px; }
+.knowledge-subtitle { color: var(--ink-ter); font: 600 10px/1.4 var(--font-sans); letter-spacing: .5px; text-transform: uppercase; }
+.knowledge-title { margin: 0; color: var(--ink); font-size: 20px; font-weight: 600; line-height: 26px; }
+.knowledge-purpose { margin: 12px 0 0; color: var(--ink-muted); font-size: 12.5px; line-height: 1.6; }
+.knowledge-preview-bar { display: flex; align-items: center; gap: 8px; padding: 16px 24px; border-top: 1px solid var(--line); background: rgb(250 250 250 / 90%); }
+/* 底部动作按钮：原型 .kl-footer .d-btn —— 60% 白底、无描边、ink-ter 字。 */
+.knowledge-preview-bar .button { justify-self: start; min-height: 0; padding: 8px 16px; border-color: transparent; background: rgb(255 255 255 / 60%); color: var(--ink-ter); font-size: 12.5px; font-weight: 500; }
+.knowledge-preview-bar .button:hover:not(:disabled) { border-color: var(--line); background: var(--paper); color: var(--ink-muted); }
+.knowledge-context-preview { max-height: 180px; margin: 0; padding: 10px 12px; overflow: auto; border-top: 1px solid var(--line); background: var(--paper); color: var(--ink-muted); font: 10px/15px var(--font-mono); white-space: pre-wrap; }
 .knowledge-notice { margin: 0 0 8px; padding: 8px 12px; border: 1px solid #d9e8de; border-radius: 9px; background: #eff6f1; color: #35624a; font-size: 11px; }
-.knowledge-doc-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.knowledge-doc-hint { color: var(--ink-muted); font-size: 11px; }
-.knowledge-editor { min-height: 50dvh; padding: 12px 14px; font: 12px/1.7 'IBM Plex Mono', monospace; }
+.knowledge-doc-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.knowledge-doc-actions .composer-ghost { height: 28px; padding: 0 10px; border-radius: 8px; color: var(--ink-muted); font-size: 12.5px; }
+.knowledge-doc-actions .composer-ghost:hover { background: rgb(0 0 0 / 4%); color: var(--ink); }
+.knowledge-doc-hint { color: var(--ink-muted); font-size: 12.5px; }
+.knowledge-editor { min-height: 50dvh; padding: 12px 14px; font: 12px/1.7 var(--font-mono); }
 .knowledge-editor-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+/* 编辑态：隐藏左侧文件列表（含归档导航），textarea 通栏并撑满抽屉高度；
+   保存/取消后 editing 类移除，恢复 280px + 正文的两栏布局。 */
+.knowledge-body.editing { grid-template-columns: minmax(0, 1fr); }
+.knowledge-body.editing nav { display: none; }
+.knowledge-body.editing .knowledge-document { display: flex; flex-direction: column; }
+.knowledge-body.editing .knowledge-editor { flex: 1 1 auto; min-height: 0; resize: none; }
+/* 注入开关：原型 .toggle-switch —— 32×18 轨道、14px 滑块、选中转 --accent。 */
 .injected-switch { display: inline-flex; flex: none; align-items: center; cursor: pointer; }
 .injected-switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.injected-switch i { position: relative; display: inline-block; width: 26px; height: 15px; border-radius: 999px; background: #d7ded8; transition: background 160ms ease; }
-.injected-switch i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #ffffff; transition: transform 160ms ease; }
+.injected-switch i { position: relative; display: inline-block; width: 32px; height: 18px; border-radius: 20px; background: rgb(0 0 0 / 15%); box-shadow: inset 0 1px 2px rgb(0 0 0 / 10%); transition: background 160ms ease; }
+.injected-switch i::after { content: ''; position: absolute; bottom: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #ffffff; box-shadow: 0 2px 4px rgb(0 0 0 / 15%); transition: transform 160ms ease; }
 .injected-switch.on i { background: var(--accent); }
-.injected-switch.on i::after { transform: translateX(11px); }
-.archive-title { display: flex; align-items: center; gap: 5px; margin: 10px 0 2px; padding: 0 10px; color: #8a948c; font: 700 9px/16px 'IBM Plex Mono', monospace; letter-spacing: 0.05em; text-transform: uppercase; }
+.injected-switch.on i::after { transform: translateX(14px); }
+.archive-title { display: flex; align-items: center; gap: 5px; margin: 10px 0 2px; padding: 0 10px; color: #8a948c; font: 700 9px/16px var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
 .archive-item { color: #8a948c !important; }
 .archive-item.active, .archive-item:hover { color: #5f6961 !important; }
 
@@ -439,54 +463,83 @@
 
 .knowledge-body {
   display: grid;
-  grid-template-columns: 210px minmax(0, 1fr);
+  grid-template-columns: 280px minmax(0, 1fr);
   min-height: 0;
 }
 
+/* 左栏文件列表：原型 .kl-sidebar + .file-item（8px 圆角、透明描边、选中转纯白卡片）。 */
 .knowledge-body nav {
-  padding: 10px;
+  padding: 16px 12px;
   overflow-y: auto;
   border-right: 1px solid var(--line);
-  background: #f2f4f0;
+  background: rgb(0 0 0 / 1.5%);
 }
 
 .knowledge-body nav button {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  grid-template-columns: 14px minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   width: 100%;
-  min-height: 38px;
-  padding: 6px 8px;
-  border: 0;
+  padding: 10px 12px;
+  border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
-  color: #566058;
-  font-size: 11px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background 150ms ease;
+  transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.knowledge-body nav button > svg { color: var(--ink-ter); }
+
+/* 中文名 + 用途描述两行：中文名占主，描述（或原始文件名）作小字。 */
+.knowledge-body nav button .fi-main {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  text-align: left;
+}
+.knowledge-body nav button .fi-main strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.knowledge-body nav button:not(.active) .fi-main strong { color: var(--ink-muted); }
+.knowledge-body nav button .fi-main small {
+  overflow: hidden;
+  color: var(--ink-ter);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .knowledge-body nav button:hover {
-  background: #e9efe9;
+  background: rgb(0 0 0 / 3%);
 }
 
 .knowledge-body nav button.active {
-  background: #e2ece4;
-  color: #1e3226;
-  font-weight: 750;
+  border-color: rgb(0 0 0 / 5%);
+  background: var(--paper);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 2%);
+  color: var(--ink);
 }
 
 .knowledge-body nav small {
-  color: #8b938c;
-  font: 9px/14px 'IBM Plex Mono', monospace;
+  color: var(--ink-ter);
+  font: 11px/14px var(--font-mono);
 }
 
 .knowledge-document {
   min-width: 0;
-  padding: 22px 28px;
+  padding: 32px 48px;
   overflow-y: auto;
+  background: var(--paper);
 }
 
 /* 悬浮终端卡片：原型 .floating-panel.terminal-panel —— 36px 深色标题条 + 16px 留白的 xterm 体。
@@ -569,7 +622,7 @@
   border-radius: 6px;
   background: rgb(255 255 255 / 6%);
   color: rgb(255 255 255 / 82%);
-  font: 10px/1 'IBM Plex Mono', monospace;
+  font: 10px/1 var(--font-mono);
 }
 
 .tool-project-select .app-select-caret { color: rgb(255 255 255 / 40%); }
@@ -578,7 +631,7 @@
   min-width: 40px;
   flex: 1 1 auto;
   color: rgb(255 255 255 / 34%);
-  font: 10px/14px 'IBM Plex Mono', monospace;
+  font: 10px/14px var(--font-mono);
 }
 
 .tool-path,
@@ -649,7 +702,7 @@
 .agent-heading small {
   flex: none;
   color: var(--ink-ter);
-  font: 10px/14px 'IBM Plex Mono', monospace;
+  font: 10px/14px var(--font-mono);
 }
 
 .agent-panel .agent-header .icon-button {
@@ -679,7 +732,7 @@
   min-width: 80px;
   flex: 1 1 120px;
   color: var(--ink-ter);
-  font: 10px/14px 'IBM Plex Mono', monospace;
+  font: 10px/14px var(--font-mono);
   text-align: right;
 }
 
@@ -719,7 +772,7 @@
   background: var(--accent);
   color: #fff;
 }
-.agent-message .chat-bubble > p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.5 'Inter Variable', system-ui, sans-serif; }
+.agent-message .chat-bubble > p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.5 var(--font-sans); }
 /* 助手气泡的 Markdown 容器是 markstream 的 .markstream-vue（旧 .vp-doc 分支已废弃）：
    它的字号 / 行高 / 内含规则在 styles/markstream.css 里，与 --doc-* 契约同一处维护。 */
 .agent-message.dimmed { opacity: .38; }
@@ -736,7 +789,7 @@
   border-radius: 999px;
   background: transparent;
   color: var(--ink-ter);
-  font: 500 11px/1.6 'Inter Variable', system-ui, sans-serif;
+  font: 500 11px/1.6 var(--font-sans);
   cursor: pointer;
   transition: background .2s ease, color .2s ease;
 }
@@ -787,7 +840,7 @@
   border: 0;
   background: transparent;
   color: var(--ink);
-  font: 13px/20px 'Inter Variable', system-ui, sans-serif;
+  font: 13px/20px var(--font-sans);
   resize: none;
   outline: none;
 }
@@ -829,37 +882,65 @@
 .agent-history { min-height: 0; max-height: 116px; padding: 0 14px 10px; overflow: auto; border-top: 1px solid var(--line); }
 .agent-history h3 { margin: 8px 0 6px; display: flex; gap: 6px; align-items: center; font-size: 11px; }
 .agent-history h3 button { margin-left: auto; color: var(--ink-muted); }
-.agent-history li { display: grid; grid-template-columns: 72px 70px minmax(0, 1fr) auto; gap: 8px; padding: 5px 7px; border-top: 1px solid var(--line); font: 9px/15px 'IBM Plex Mono', monospace; }
+.agent-history li { display: grid; grid-template-columns: 72px 70px minmax(0, 1fr) auto; gap: 8px; padding: 5px 7px; border-top: 1px solid var(--line); font: 9px/15px var(--font-mono); }
 .agent-history li.selected { background: rgb(0 0 0 / 3%); }
 .agent-history li > span { text-transform: uppercase; }
 
 .document-positioner { position: fixed; z-index: var(--z-document); inset: 0; pointer-events: none; }
-.document-positioner[data-mode='modal'] { display: grid; place-items: center; padding: 18px; }
-.document-review-panel { position: fixed; top: 60px; right: 14px; display: grid; grid-template-rows: auto auto minmax(0, 1fr); width: min(980px, calc(100vw - 28px)); height: min(720px, calc(100dvh - 76px)); overflow: hidden; pointer-events: auto; border: 1px solid #e7ebe6; border-radius: 14px; background: #f8f9f6; box-shadow: 0 24px 64px rgb(18 25 20 / 22%), 0 4px 16px rgb(18 25 20 / 10%); }
-.document-review-panel[data-mode='modal'] { position: relative; top: auto; right: auto; width: min(1440px, 100%); height: min(900px, calc(100dvh - 36px)); box-shadow: 0 26px 76px rgb(18 25 20 / 27%); }
-.document-review-panel[data-mode='drawer'] { top: 0; right: 0; width: min(1040px, calc(100vw - 24px)); height: 100dvh; border-block: 0; border-right: 0; border-radius: 0; box-shadow: -18px 0 52px rgb(24 34 27 / 16%); }
+/* 文档审阅固定为右侧满高抽屉（原 floating/modal 形态已随 viewMode 一并移除）。 */
+.document-review-panel { position: fixed; top: 0; right: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); width: min(1040px, calc(100vw - 24px)); height: calc(100dvh - var(--dock-height)); overflow: hidden; pointer-events: auto; border: 1px solid var(--line); border-block: 0; border-right: 0; border-radius: 0; background: var(--paper); box-shadow: -18px 0 52px rgb(0 0 0 / 12%); }
 .document-review-header,
-.document-header-actions { display: flex; align-items: center; gap: 7px; }
-.document-review-header { justify-content: space-between; }
+.document-header-actions { display: flex; align-items: center; gap: 8px; }
+.document-review-header { justify-content: space-between; padding: 16px 24px; background: rgb(255 255 255 / 50%); }
+.document-review-header .panel-title { gap: 12px; }
+.document-review-header .panel-title h2 { margin: 0; color: var(--ink); font-size: 16px; font-weight: 600; line-height: 20px; }
+/* 头部图标盒 / 副标题：原型 .h-icon（32×32、3% 底、4% 描边）与 .m-subtitle（10px/600/ink-ter）。 */
+.document-header-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border: 1px solid rgb(0 0 0 / 4%); border-radius: 8px; background: rgb(0 0 0 / 3%); color: var(--ink); }
+.document-review-header .eyebrow { margin-bottom: 2px; color: var(--ink-ter); font: 600 10px/1.4 var(--font-sans); letter-spacing: .5px; text-transform: uppercase; }
 .document-error { padding: 8px 18px; border-bottom: 1px solid var(--line); }
-.document-index-view { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: 0; }
-.document-config { min-height: 0; padding: 16px; overflow: auto; border-right: 1px solid var(--line); background: #f1f3ef; }
-.document-config > label { display: grid; gap: 5px; margin-bottom: 18px; color: var(--ink-muted); font-size: 10px; }
+.document-index-view { display: grid; grid-template-columns: 320px minmax(0, 1fr); min-height: 0; }
+/* 左栏配置区：原型 .split-sidebar —— 320px、1.5% 中性底、24px 内边距、28px 块间距。 */
+.document-config { display: flex; flex-direction: column; gap: 28px; min-height: 0; padding: 24px; overflow: auto; border-right: 1px solid var(--line); background: rgb(0 0 0 / 1.5%); }
+.document-config > label { display: grid; gap: 8px; color: var(--ink); font-size: 12.5px; font-weight: 600; }
+/* 「文档位置」分组：区块之间虚线分隔；内部 12px 间距（原型 .add-location-box）。 */
+.document-location-group { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; border-top: 1px dashed var(--line); }
+.document-config .section-heading h3 { color: var(--ink); font-size: 12.5px; font-weight: 600; line-height: 18px; }
+.document-config .document-count-badge { padding: 2px 6px; border-radius: 12px; background: rgb(0 0 0 / 5%); color: var(--ink-muted); font: 600 11px/16px var(--font-mono); }
+/* 输入框：原型 .std-input —— 10px 14px 内边距、8px 圆角、70% 白底、inset 1px 阴影；
+   聚焦转纯白 + 30% 翡翠绿描边 + 3px 10% 光环。line-height 由本规则钉死：
+   否则 input 会继承面板的 24px 行高，把 40px 的控件撑到 46px。 */
 .document-config .app-select-trigger,
-.document-root-form input { min-height: 36px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 4px; background: #ffffff; }
-.document-root-list { margin-top: 8px; }
+.document-root-form input { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: rgb(255 255 255 / 70%); color: var(--ink); font-size: 13px; font-weight: 400; line-height: 18px; box-shadow: inset 0 1px 2px rgb(0 0 0 / 1%); }
+.document-config .app-select-trigger:hover:not(:disabled) { border-color: rgb(0 0 0 / 22%); }
+.document-config .app-select-trigger:focus-visible,
+.document-config .app-select.open .app-select-trigger,
+.document-root-form input:focus { border-color: rgba(var(--rgb-fea), .3); background: var(--paper); box-shadow: 0 0 0 3px rgba(var(--rgb-fea), .1); outline: none; }
+.document-root-form input::placeholder { color: var(--ink-ter); }
+.document-root-list { margin: 0; }
 .document-root-list li { display: grid; grid-template-columns: minmax(0, 1fr) 28px; gap: 5px; padding: 8px 0; border-top: 1px solid var(--line); }
 .document-root-list span { display: grid; min-width: 0; }
 .document-root-list strong { font-size: 11px; }
-.document-root-list small { overflow: hidden; color: var(--ink-muted); font: 9px/15px 'IBM Plex Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
-.document-root-form { display: grid; gap: 7px; margin-top: 14px; }
-.document-file-browser { min-height: 0; padding: 16px 20px; overflow: auto; }
+.document-root-list small { overflow: hidden; color: var(--ink-muted); font: 9px/15px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.document-root-form { display: grid; gap: 12px; }
+/* 「＋ 添加位置」：原型 .btn-dashed —— 虚线描边、透明底、整宽居中。 */
+.document-root-form button { justify-content: center; gap: 8px; width: 100%; min-height: 0; padding: 10px 16px; border: 1px dashed rgb(0 0 0 / 15%); border-radius: 8px; background: transparent; color: var(--ink-muted); font-size: 13px; font-weight: 500; }
+.document-root-form button:hover:not(:disabled) { border-color: rgb(0 0 0 / 25%); background: rgb(0 0 0 / 2%); color: var(--ink); }
+/* 右栏：原型 .main-header（14px/600 小标题 + 幽灵刷新键）与 .empty-state（64px 虚线框空状态）。 */
+.document-file-browser { display: flex; flex-direction: column; min-height: 0; padding: 16px 24px; overflow: auto; }
+.document-file-browser .section-heading { flex: none; }
+.document-file-browser .section-heading h3 { color: var(--ink); font-size: 14px; font-weight: 600; line-height: 20px; }
+.document-file-browser .section-heading button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--ink-ter); }
+.document-file-browser .section-heading button:hover { background: rgb(0 0 0 / 4%); color: var(--ink); }
+.document-empty-state { display: grid; flex: 1; align-content: center; justify-items: center; gap: 16px; padding: 40px; text-align: center; }
+.document-empty-icon { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 8px; border: 1px dashed rgb(0 0 0 / 8%); border-radius: 16px; background: rgb(0 0 0 / 2%); color: var(--ink-ter); }
+.document-empty-title { display: block; color: var(--ink); font-size: 14px; font-weight: 600; }
+.document-empty-desc { max-width: 320px; margin: 6px 0 0; color: var(--ink-muted); font-size: 13px; line-height: 1.6; }
 .document-file-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0; margin-top: 12px; border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
 .document-file-list li { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .document-file-list button { display: grid; width: 100%; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 8px; padding: 12px; text-align: left; }
 .document-file-list span { display: grid; gap: 3px; min-width: 0; }
 .document-file-list strong { overflow: hidden; color: var(--ink); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.document-file-list small { color: var(--ink-muted); font: 9px/14px 'IBM Plex Mono', monospace; }
+.document-file-list small { color: var(--ink-muted); font: 9px/14px var(--font-mono); }
 .document-review-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: 0; }
 .review-document { min-height: 0; padding: 0 34px 40px; overflow: auto; background: #ffffff; }
 .review-file-bar { position: sticky; z-index: 2; top: 0; display: flex; min-height: 42px; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -34px 24px; padding: 0 18px; border-bottom: 1px solid var(--line); background: #fafbf9; }
@@ -867,13 +948,13 @@
 .review-document .vp-doc { max-width: 820px; margin: 0 auto; user-select: text; }
 .review-document .document-annotation-mark { padding: 1px 2px; border-radius: 2px; background: #ffe59b; box-shadow: inset 0 -2px #c28a1e; cursor: pointer; }
 .review-document .document-annotation-mark[data-zk-annotation] { scroll-margin-block: 90px; }
-.annotation-rail { display: grid; align-content: start; min-height: 0; padding: 16px; overflow: auto; border-left: 1px solid var(--line); background: #f1f3ef; }
+.annotation-rail { display: grid; align-content: start; min-height: 0; padding: 16px; overflow: auto; border-left: 1px solid var(--line); background: rgb(0 0 0 / 1.5%); }
 .annotation-hint { margin: 6px 0 14px; color: var(--ink-muted); font-size: 11px; line-height: 17px; }
 .annotation-list { display: grid; gap: 8px; }
 .annotation-list li { padding: 10px; border: 1px solid var(--line); border-radius: 5px; background: #ffffff; }
 .annotation-list li[data-status='resolved'] { opacity: .56; }
 .annotation-list blockquote,
-.selection-comment blockquote { margin: 0 0 8px; padding-left: 9px; border-left: 2px solid var(--warning); color: #555d57; font: 10px/16px 'IBM Plex Mono', monospace; }
+.selection-comment blockquote { margin: 0 0 8px; padding-left: 9px; border-left: 2px solid var(--warning); color: #555d57; font: 10px/16px var(--font-mono); }
 .annotation-list blockquote { cursor: pointer; }
 .annotation-list p { margin: 0 0 8px; font-size: 11px; line-height: 17px; white-space: pre-wrap; }
 .annotation-list button { padding: 0; color: var(--accent); font-size: 10px; }
