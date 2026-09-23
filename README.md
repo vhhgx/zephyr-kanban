@@ -55,7 +55,7 @@ zephyr-kanban web
 代码层面已兼容（数据目录走 `%LOCALAPPDATA%`、PTY 走 ConPTY、npm CLI 的 `.cmd` 可执行体、taskkill 进程树），运行前只需满足：
 
 - **Node.js `>=22.19.0`**（与 Linux 一致）与 **Git for Windows**（工作树与自动提交都调 `git` CLI）。
-- 三个原生依赖（`better-sqlite3` / `argon2` / `node-pty`）自带 Windows 预编译二进制，`npm i` 通常直接可用；若 Node 版本超出预编译范围回落本地编译，需安装 **Visual Studio Build Tools**（含 C++ 工作负载）。`node-pty` 在 Windows 上基本必走编译。
+- 三个原生依赖（`better-sqlite3` / `argon2` / `node-pty`）自带 Windows 预编译二进制，安装时**不需要** Visual Studio Build Tools——`package.json` 已配置 `ignoredBuiltDependencies` 跳过本地编译，直接吃包内预编译产物。
 - Agent CLI（codex / claude 等）按各自文档安装即可，`.cmd` 可执行体已由启动器自动适配，无需额外配置。
 
 ## CLI
