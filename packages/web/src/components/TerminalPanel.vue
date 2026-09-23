@@ -11,6 +11,8 @@ const props = defineProps<{
   projects: readonly Project[]
   initialProjectId: string
   sessionId?: string | null | undefined
+  /** 用户自选的终端启动目录；缺省时服务端用项目路径。 */
+  cwd?: string | undefined
   windowIndex: number
   layer: number
   minimized?: boolean
@@ -140,7 +142,8 @@ async function connect(): Promise<void> {
   fit()
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const sessionQuery = sessionId.value === null ? '' : `&sessionId=${encodeURIComponent(sessionId.value)}`
-  socket = new WebSocket(`${protocol}//${location.host}/ws/terminal?projectId=${encodeURIComponent(projectId.value)}&cols=${instance.cols}&rows=${instance.rows}${sessionQuery}`)
+  const cwdQuery = props.cwd === undefined || props.cwd === '' ? '' : `&cwd=${encodeURIComponent(props.cwd)}`
+  socket = new WebSocket(`${protocol}//${location.host}/ws/terminal?projectId=${encodeURIComponent(projectId.value)}&cols=${instance.cols}&rows=${instance.rows}${sessionQuery}${cwdQuery}`)
   socket.addEventListener('open', () => instance.focus())
   socket.addEventListener('message', event => {
     const message = JSON.parse(String(event.data)) as { type?: string; data?: string; exitCode?: number }

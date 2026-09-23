@@ -10,6 +10,8 @@ export interface ToolWindow {
   readonly minimized: boolean
   readonly layer: number
   readonly sessionId?: string | null
+  /** 终端启动目录：用户在打开时自选的路径（缺省 = 项目路径）。 */
+  readonly cwd?: string
   /** 用户在平铺行里拖出来的宽度；缺省时取 TOOL_WINDOW_SIZE_RULE 里的默认值。 */
   readonly width?: number
   /** 同上，高度。 */
@@ -117,9 +119,11 @@ export const useWindowsStore = defineStore('windows', () => {
     localStorage.setItem(TERMINAL_WINDOWS_KEY, JSON.stringify(resumable))
   }, { deep: true })
 
-  function openTerminal(projectId: string): void {
+  /** cwd 为用户自选的启动目录；缺省时服务端回落到项目路径。 */
+  function openTerminal(projectId: string, cwd?: string): void {
     terminalWindows.value = [...terminalWindows.value, {
       id: uuid(), projectId, minimized: false, layer: allocateLayer(),
+      ...(cwd === undefined || cwd === '' ? {} : { cwd }),
     }]
   }
 

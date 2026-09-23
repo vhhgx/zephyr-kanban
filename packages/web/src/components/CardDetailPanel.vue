@@ -6,6 +6,7 @@ import {
   Activity,
   AlignLeft,
   Archive,
+  Bot,
   ArrowRightLeft,
   Calendar,
   Check,
@@ -57,7 +58,7 @@ const props = defineProps<{
   card: Card
   projectName?: string
   projects?: readonly Project[]
-  currentProjectId?: string | null
+  defaultProjectId?: string | null
   anchor?: HTMLElement | null
   layerIndex?: number
   preferredSide?: 'left' | 'right'
@@ -69,10 +70,12 @@ const emit = defineEmits<{
   openDocument: [reviewId: string]
   move: [cardId: string, target: ColumnKey]
   setActive: [projectId: string]
+  /** 打开该卡绑定的 Agent GUI 窗口（再次执行 / 查看会话输出的统一入口）。 */
+  openAgent: [card: Card]
 }>()
 
 const projectPath = computed(() => props.projects?.find(project => project.id === props.card.projectId)?.path ?? null)
-const isOperatingProject = computed(() => props.currentProjectId === props.card.projectId)
+const isDefaultProject = computed(() => props.defaultProjectId === props.card.projectId)
 
 const title = ref('')
 const body = ref('')
@@ -857,6 +860,7 @@ onBeforeUnmount(() => {
             @archive="archiveCard"
           >
             <template #actions>
+              <button class="icon-button" type="button" title="打开 Agent GUI" aria-label="打开 Agent GUI" @click="emit('openAgent', card)"><Bot :size="18" /></button>
               <button ref="moreButton" class="icon-button" type="button" title="更多操作" aria-label="更多操作" @click="toggleMoreMenu"><MoreHorizontal :size="18" /></button>
             </template>
           </DetailHeader>
@@ -967,7 +971,7 @@ onBeforeUnmount(() => {
               <DetailApproval
                 v-model:rejection="rejection"
                 :show-project-active="card.type === 'project' && props.projects !== undefined"
-                :is-operating-project="isOperatingProject"
+                :is-default-project="isDefaultProject"
                 :can-review="canReview"
                 :is-acceptance="detail.card.type === 'acceptance'"
                 :can-convert-requirement="canConvertRequirement"

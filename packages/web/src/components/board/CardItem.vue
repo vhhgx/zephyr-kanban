@@ -135,9 +135,9 @@ function openFromTap(): void {
     return
   }
   if (root.value === null) return
-  // 需求池卡片点击直达该卡会话的 Agent GUI；其余卡片与长按菜单「打开卡片详情」仍开详情浮窗。
-  if (props.card.type === 'requirement' && props.card.columnKey === 'backlog') emit('openSession', props.card)
-  else emit('open', props.card, root.value, false)
+  // 统一点击语义：任何卡片点击都开详情浮窗（含需求池的需求卡）——
+  // 打开 Agent GUI / 再次执行的动作在浮窗内有专门入口，不搞点击直达。
+  emit('open', props.card, root.value, false)
 }
 
 function teardownDragAndDrop(): void {

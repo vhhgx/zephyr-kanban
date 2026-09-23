@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify'
 import websocket from '@fastify/websocket'
 import { spawn as spawnPty } from 'node-pty'
 import { randomUUID } from 'node:crypto'
+import { isAbsolute, resolve } from 'node:path'
+import { statSync } from 'node:fs'
 import { pendingApprovals } from './routes/notifications.js'
 
 interface TerminalQuery {
@@ -10,6 +12,8 @@ interface TerminalQuery {
   sessionId?: string
   cols?: string
   rows?: string
+  /** 用户自选的终端启动目录；缺省或非法时回落到项目路径。 */
+  cwd?: string
 }
 
 interface EventQuery {
@@ -52,11 +56,19 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
     }
     if (session === undefined) {
       const shell = process.platform === 'win32' ? process.env.ComSpec ?? 'powershell.exe' : process.env.SHELL ?? '/bin/sh'
+      // 启动目录：用户自选 cwd 优先（必须是已存在的绝对目录），否则项目路径。
+      const requestedCwd = request.query.cwd?.trim()
+      let cwd = project.path
+      if (requestedCwd !== undefined && requestedCwd !== '') {
+        try {
+          if (isAbsolute(requestedCwd) && statSync(requestedCwd).isDirectory()) cwd = resolve(requestedCwd)
+        } catch { /* 目录不可达：静默回落到项目路径 */ }
+      }
       const terminal = spawnPty(shell, [], {
         name: 'xterm-256color',
         cols: positiveInteger(request.query.cols, 100, 400),
         rows: positiveInteger(request.query.rows, 30, 200),
-        cwd: project.path,
+        cwd,
         env: { ...process.env, TERM: 'xterm-256color' },
       })
       session = { id: randomUUID(), projectId: project.id, terminal, clients: new Set(), output: [], outputBytes: 0, exited: false, exitCode: null }

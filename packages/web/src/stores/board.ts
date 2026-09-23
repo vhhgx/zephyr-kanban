@@ -11,7 +11,7 @@ function errorMessage(error: unknown): string {
 
 export const useBoardStore = defineStore('board', () => {
   const projects = ref<readonly Project[]>([])
-  const currentProjectId = ref<string | null>(null)
+  const defaultProjectId = ref<string | null>(null)
   const board = ref<GlobalBoardSnapshot | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -19,7 +19,9 @@ export const useBoardStore = defineStore('board', () => {
   const reviewRequestIds = new Map<string, string>()
   let refreshGeneration = 0
 
-  const currentProject = computed(() => projects.value.find(project => project.id === currentProjectId.value) ?? null)
+  // 「默认项目」：新建卡片 / 终端的归属兜底与初始焦点，没有任何交互切换入口——
+// 多项目并行运行时不存在「正在操作的项目」这个概念。
+const defaultProject = computed(() => projects.value.find(project => project.id === defaultProjectId.value) ?? null)
 
   async function initialize(): Promise<void> {
     loading.value = true
@@ -28,7 +30,7 @@ export const useBoardStore = defineStore('board', () => {
       board.value = await api.globalBoard()
       projects.value = board.value.projects
       const first = projects.value[0]
-      if (first !== undefined) currentProjectId.value = first.id
+      if (first !== undefined) defaultProjectId.value = first.id
     } catch (cause) {
       error.value = errorMessage(cause)
     } finally {
@@ -36,8 +38,9 @@ export const useBoardStore = defineStore('board', () => {
     }
   }
 
-  async function selectProject(projectId: string): Promise<void> {
-    currentProjectId.value = projectId
+  /** 设为默认项目（右键菜单入口）：只改新建卡片/终端的归属兜底，不切换任何视图。 */
+  function setDefaultProject(projectId: string): void {
+    defaultProjectId.value = projectId
   }
 
   async function refresh(): Promise<void> {
@@ -90,7 +93,7 @@ export const useBoardStore = defineStore('board', () => {
       }
       onStage?.('registered')
       await refresh()
-      currentProjectId.value = project.id
+      defaultProjectId.value = project.id
       // 文档位置由后端在建项目时自动挂 `<项目>/docs`，前端不再补挂文档根。
       if (input.startReview) {
         onStage?.('starting-review')
@@ -120,7 +123,7 @@ export const useBoardStore = defineStore('board', () => {
     acceptanceCriteria?: string
     columnKey?: ColumnKey
   }): Promise<Card | null> {
-    const projectId = input.projectId ?? currentProjectId.value
+    const projectId = input.projectId ?? defaultProjectId.value
     if (projectId === null) return null
     error.value = null
     try {
@@ -228,16 +231,16 @@ export const useBoardStore = defineStore('board', () => {
   }
 
   async function setProjectStatus(status: ProjectStatus, projectId?: string): Promise<void> {
-    const target = projectId ?? currentProjectId.value
+    const target = projectId ?? defaultProjectId.value
     if (target === null) return
     const updated = await api.setProjectStatus(target, status)
     await refresh()
-    if (projectId === undefined) currentProjectId.value = updated.id
+    if (projectId === undefined) defaultProjectId.value = updated.id
   }
 
   async function releaseProject(version?: string): Promise<void> {
-    if (currentProjectId.value === null) return
-    await api.releaseProject(currentProjectId.value, version)
+    if (defaultProjectId.value === null) return
+    await api.releaseProject(defaultProjectId.value, version)
     await refresh()
   }
 
@@ -249,15 +252,15 @@ export const useBoardStore = defineStore('board', () => {
 
   return {
     projects,
-    currentProjectId,
-    currentProject,
+    defaultProjectId,
+    defaultProject,
     board,
     loading,
     error,
     movingCards,
     initialize,
     refresh,
-    selectProject,
+    setDefaultProject,
     createProject,
     createCard,
     canMove,

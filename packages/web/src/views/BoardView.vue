@@ -34,6 +34,7 @@ import {
 import { useOverlayStack } from '../use-overlay-stack.ts'
 import BoardColumn from '../components/board/BoardColumn.vue'
 import CreateVersionDialog from '../components/board/CreateVersionDialog.vue'
+import DirectoryPickerDialog from '../components/DirectoryPickerDialog.vue'
 import CreateProjectDialog, { type ProjectWizardStage } from '../components/CreateProjectDialog.vue'
 import CardDetailPanel from '../components/CardDetailPanel.vue'
 import KnowledgePanel from '../components/KnowledgePanel.vue'
@@ -163,6 +164,7 @@ const terminalWindowViews = computed(() => windowsStore.terminalWindows.map((ite
   id: item.id,
   projectId: item.projectId,
   sessionId: item.sessionId ?? null,
+  cwd: item.cwd,
   minimized: item.minimized,
   layer: item.layer,
   index,
@@ -296,7 +298,7 @@ async function cancelQueued(cardId: string): Promise<void> {
   }
 }
 
-watch(() => store.currentProjectId, projectId => {
+watch(() => store.defaultProjectId, projectId => {
   if (projectId !== null) ui.toolProjectId = projectId
 })
 
@@ -359,31 +361,20 @@ function showToast(message: string): void {
   toastTimer = setTimeout(() => { toastMessage.value = null }, 2_200)
 }
 
-async function selectProject(projectId: string): Promise<void> {
-  if (projectId) await store.selectProject(projectId)
-}
-
 async function refreshBoard(): Promise<void> {
   await store.refresh()
 }
 
 async function openNotification(card: Card): Promise<void> {
-  if (card.projectId !== store.currentProjectId) await store.selectProject(card.projectId)
   if (card.type === 'memo') markMemoSeen(card.id)
   overlays.openLayer({ card, anchor: null })
   ui.notificationsOpen = false
 }
 
+// 统一点击语义：任何卡片（含项目卡）点击都开详情/概览浮窗。
+// 多项目并行运行，不存在「正在操作的项目」——切换归属的动作全部从点击路径移除。
 function openCard(card: Card, anchor: HTMLElement | null = null, forceOverview = false): void {
   if (card.type === 'memo') markMemoSeen(card.id)
-  // 项目卡 = 项目中心。左键点击的语义按场景分流：
-  // 多项目且点的不是当前操作项目 → 切换操作项目（高频操作，保留）；
-  // 单项目、或点的就是当前项目 → 切换无意义，直接开项目概览浮窗。
-  if (card.type === 'project' && !forceOverview
-    && store.projects.length > 1 && card.projectId !== store.currentProjectId) {
-    void selectProject(card.projectId).then(() => showToast(`操作项目:${projectNameOf(card)}`))
-    return
-  }
   overlays.openLayer({ card, anchor })
 }
 
@@ -392,14 +383,16 @@ function projectNameOf(card: Card): string {
 }
 
 function projectSetActive(projectId: string): void {
-  void selectProject(projectId).then(() => showToast(`操作项目:${store.projects.find(item => item.id === projectId)?.name ?? projectId}`))
+  // 并行运行时代理「设为默认项目」：只影响新建卡片/终端的归属兜底，不拦截任何点击。
+  if (projectId === '') return
+  store.setDefaultProject(projectId)
+  showToast(`默认项目:${store.projects.find(item => item.id === projectId)?.name ?? projectId}`)
 }
 
-// 供工作树管理等面板按 id 打开卡片（跨项目时先切换当前项目）。
+// 供工作树管理等面板按 id 打开卡片（并行运行，无需也不切换项目）。
 async function openCardById(cardId: string): Promise<void> {
   const cached = store.board?.cards.find(item => item.id === cardId)
   const card = cached ?? (await api.card(cardId)).card
-  if (card.projectId !== store.currentProjectId) await store.selectProject(card.projectId)
   openCard(card, null)
 }
 
@@ -446,6 +439,7 @@ async function releaseWithVersion(): Promise<void> {
 // —— 版本容器卡（BL-38 一期）——
 const createVersionOpen = ref(false)
 const versionReleasingId = ref<string | null>(null)
+const terminalPickerOpen = ref(false)
 
 // 各项目的版本基准：最新版本卡（已发布优先，其次未发布）；没有则 0.0.0。
 // 弹窗内可切换目标项目，档位基准按所选项目实时重算。
@@ -534,7 +528,8 @@ function handleProjectAction(action: 'review' | 'toggle-status' | 'archive' | 's
   const project = store.projects.find(item => item.id === projectId)
   if (project === undefined) return
   if (action === 'set-active') {
-    void selectProject(projectId).then(() => showToast(`操作项目:${project.name}`))
+    store.setDefaultProject(projectId)
+    showToast(`默认项目:${project.name}`)
     return
   }
   if (action === 'review') {
@@ -570,11 +565,23 @@ async function archiveCard(cardId: string): Promise<void> {
   })
 }
 
-function openTerminal(projectId?: string | null): void {
-  const target = typeof projectId === 'string' ? projectId : store.currentProjectId
+function openTerminal(projectId?: string | null, cwd?: string): void {
+  const target = typeof projectId === 'string' ? projectId : store.defaultProjectId
   if (target === null) return
   ui.mobileDockOpen = false
-  windowsStore.openTerminal(target)
+  windowsStore.openTerminal(target, cwd)
+}
+
+// 坞里的「新终端」：先让用户自选启动目录（缺省指向默认项目路径），再开窗。
+// 右键卡片/项目菜单的「在项目终端中打开」仍直接用项目路径，不走选择器。
+function openTerminalWithPicker(): void {
+  if (store.defaultProjectId === null) return
+  terminalPickerOpen.value = true
+}
+
+function confirmTerminalPath(path: string): void {
+  terminalPickerOpen.value = false
+  openTerminal(store.defaultProjectId, path)
 }
 
 function requestToolLaunch(kind: 'terminal' | 'agent', projectId?: string | null): void {
@@ -599,7 +606,7 @@ function confirmToolLaunch(input: ToolLaunchInput): void {
 }
 
 function openAgent(projectId?: string | null, initialCardId?: string, options: AgentRunOptions = {}): void {
-  const target = typeof projectId === 'string' ? projectId : store.currentProjectId
+  const target = typeof projectId === 'string' ? projectId : store.defaultProjectId
   if (target === null) return
   ui.mobileDockOpen = false
   windowsStore.openAgent(target, initialCardId, options)
@@ -607,7 +614,7 @@ function openAgent(projectId?: string | null, initialCardId?: string, options: A
 
 function openRequirementAgent(): void {
   // 需求入口先进入 Agent GUI；需求卡在“形成需求”后再创建。
-  openAgent(store.currentProjectId ?? store.projects[0]?.id ?? null)
+  openAgent(store.defaultProjectId ?? store.projects[0]?.id ?? null)
 }
 
 async function createProject(input: {
@@ -648,7 +655,7 @@ function closeDocumentReviewPanel(): void {
 }
 
 function openKnowledgePanel(): void {
-  if (!store.currentProjectId) return
+  if (!store.defaultProjectId) return
   ui.knowledgeOpen = true
   overlays.openPanel('knowledge')
 }
@@ -724,7 +731,7 @@ async function onWorktreeAttached(): Promise<void> {
       <div class="topbar-flex" />
 
       <div class="topbar-tools">
-        <button class="tool-button" type="button" title="打开知识库" aria-label="知识库" :disabled="!store.currentProjectId" @click="openKnowledgePanel"><BookOpenText :size="16" /></button>
+        <button class="tool-button" type="button" title="打开知识库" aria-label="知识库" :disabled="!store.defaultProjectId" @click="openKnowledgePanel"><BookOpenText :size="16" /></button>
         <button class="tool-button" type="button" title="文档审阅" aria-label="文档审阅" @click="openDocumentReview()"><FileSearch :size="16" /></button>
         <button class="tool-button" type="button" title="卡片归档" aria-label="卡片归档" @click="ui.archivedCardsOpen = true"><ArchiveRestore :size="16" /></button>
         <button class="tool-button" type="button" title="工作树管理" aria-label="工作树管理" @click="worktreeManagerOpen = true"><GitBranch :size="16" /></button>
@@ -761,7 +768,7 @@ async function onWorktreeAttached(): Promise<void> {
           <span>{{ approvalBadgeCount }}</span>
         </button>
         <button
-          v-if="store.currentProjectId"
+          v-if="store.defaultProjectId"
           type="button"
           class="icon-button refresh-action"
           aria-label="刷新看板"
@@ -805,7 +812,7 @@ async function onWorktreeAttached(): Promise<void> {
               :projects="store.projects"
               :mobile-active="ui.mobileColumn === column.key"
               :card-activity="store.board.cardActivity"
-              :active-project-id="store.currentProjectId"
+              :active-project-id="store.defaultProjectId"
               :releasing-version-id="versionReleasingId"
               @move="requestMove"
               @open="(card, anchor, force) => openCard(card, anchor, force)"
@@ -848,8 +855,8 @@ async function onWorktreeAttached(): Promise<void> {
     </main>
     <footer v-if="store.projects.length" class="tools-dock" aria-label="执行工作区">
       <div class="dock-launcher">
-        <button class="dock-launch" type="button" title="在当前项目新建终端" @click="requestToolLaunch('terminal', store.currentProjectId)"><TerminalSquare :size="15" /><span>新终端</span></button>
-        <button class="dock-launch" type="button" title="在当前项目新建 Agent GUI" @click="requestToolLaunch('agent', store.currentProjectId)"><Bot :size="15" /><span>新 Agent GUI</span></button>
+        <button class="dock-launch" type="button" title="在当前项目新建终端" @click="requestToolLaunch('terminal', store.defaultProjectId)"><TerminalSquare :size="15" /><span>新终端</span></button>
+        <button class="dock-launch" type="button" title="在当前项目新建 Agent GUI" @click="requestToolLaunch('agent', store.defaultProjectId)"><Bot :size="15" /><span>新 Agent GUI</span></button>
       </div>
       <div class="dock-flex" />
       <nav class="window-pills" aria-label="已打开的执行窗口">
@@ -887,8 +894,8 @@ async function onWorktreeAttached(): Promise<void> {
           :class="{ minimized: window.minimized, shown: !window.minimized }"
           @click="windowsStore.focus('agent', window.id)"
         ><Bot :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · A{{ window.index + 1 }}</span></button>
-        <button type="button" @click="openTerminal(store.currentProjectId)"><TerminalSquare :size="14" /><span>新终端</span></button>
-        <button type="button" @click="openAgent(store.currentProjectId)"><Bot :size="14" /><span>新 Agent GUI</span></button>
+        <button type="button" @click="openTerminalWithPicker"><TerminalSquare :size="14" /><span>新终端</span></button>
+        <button type="button" @click="openAgent(store.defaultProjectId)"><Bot :size="14" /><span>新 Agent GUI</span></button>
       </nav>
     </footer>
     <button
@@ -905,10 +912,19 @@ async function onWorktreeAttached(): Promise<void> {
     <CreateProjectDialog v-model:open="ui.createProjectOpen" :create-project="createProject" hide-trigger />
     <!-- 版本容器弹窗：入口在待发布列的「创建新版本」触发卡。 -->
     <!-- 版本容器弹窗：入口在待发布列的「创建新版本」触发卡，可选目标项目。 -->
+    <!-- 新终端启动目录选择器：坞里「新终端」的必经一步，缺省指向默认项目路径。 -->
+    <DirectoryPickerDialog
+      v-model:open="terminalPickerOpen"
+      title="选择终端启动目录"
+      eyebrow="TERMINAL DIRECTORY"
+      :initial-path="store.defaultProject?.path"
+      confirm-label="在此目录打开终端"
+      @confirm="confirmTerminalPath"
+    />
     <CreateVersionDialog
       v-model:open="createVersionOpen"
       :projects="store.projects"
-      :active-project-id="store.currentProjectId"
+      :active-project-id="store.defaultProjectId"
       :base-version-by-project="versionBaseByProject"
       @confirm="confirmCreateVersion"
     />
@@ -957,18 +973,19 @@ async function onWorktreeAttached(): Promise<void> {
       v-bind="layer.side === undefined ? {} : { preferredSide: layer.side }"
       :project-name="store.projects.find(project => project.id === layer.card.projectId)?.name ?? '未知项目'"
       :projects="store.projects"
-      :current-project-id="store.currentProjectId"
+      :default-project-id="store.defaultProjectId"
       @close="closeCardLayer(index)"
       @set-active="projectSetActive"
+      @open-agent="openCardSession"
       @changed="refreshBoard"
       @open-subtask="(card, anchor, side) => openSubtask(card, anchor, side, index)"
       @open-document="openDocumentReview"
       @move="(cardId, target) => { closeAllCardLayers(); requestMove(cardId, target) }"
     />
     <KnowledgePanel
-      v-if="ui.knowledgeOpen && store.currentProjectId"
-      :project-id="store.currentProjectId"
-      :card-id="store.board?.cards.find(card => card.projectId === store.currentProjectId && card.type === 'project')?.id ?? null"
+      v-if="ui.knowledgeOpen && store.defaultProjectId"
+      :project-id="store.defaultProjectId"
+      :card-id="store.board?.cards.find(card => card.projectId === store.defaultProjectId && card.type === 'project')?.id ?? null"
       @close="closeKnowledgePanel"
     />
     <TerminalPanel
@@ -977,6 +994,7 @@ async function onWorktreeAttached(): Promise<void> {
       :projects="store.projects"
       :initial-project-id="window.projectId"
       :session-id="window.sessionId"
+      :cwd="window.cwd"
       :window-index="window.index"
       :layer="window.layer"
       :minimized="window.minimized"
@@ -1015,7 +1033,7 @@ async function onWorktreeAttached(): Promise<void> {
     <DocumentReviewPanel
       v-if="ui.documentReviewOpen"
       :projects="store.projects"
-      :current-project-id="store.currentProjectId"
+      :default-project-id="store.defaultProjectId"
       :initial-review-id="ui.initialDocumentReviewId"
       @close="closeDocumentReviewPanel"
       @changed="refreshBoard"
@@ -1030,7 +1048,7 @@ async function onWorktreeAttached(): Promise<void> {
     <ArchivedCardsPanel
       v-if="ui.archivedCardsOpen"
       :projects="store.projects"
-      :current-project-id="store.currentProjectId"
+      :default-project-id="store.defaultProjectId"
       @close="ui.archivedCardsOpen = false"
       @changed="refreshBoard"
     />
@@ -1075,7 +1093,7 @@ async function onWorktreeAttached(): Promise<void> {
       v-if="ui.pendingToolLaunch"
       :kind="ui.pendingToolLaunch"
       :projects="store.projects"
-      :initial-project-id="ui.toolProjectId || store.currentProjectId"
+      :initial-project-id="ui.toolProjectId || store.defaultProjectId"
       @cancel="ui.pendingToolLaunch = null"
       @launch="confirmToolLaunch"
     />

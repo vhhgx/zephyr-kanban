@@ -3,7 +3,8 @@ import { Check, CircleDot, FileText, RotateCcw } from '@lucide/vue'
 
 defineProps<{
   showProjectActive: boolean
-  isOperatingProject: boolean
+  /** 本卡所属项目是否为当前默认项目（决定「设为默认项目」按钮的禁用态）。 */
+  isDefaultProject: boolean
   canReview: boolean
   isAcceptance: boolean
   canConvertRequirement: boolean
@@ -37,10 +38,10 @@ function convertDocument(): void {
 
 <template>
             <section v-if="showProjectActive" class="approval-section project-active-section">
-              <h3><CircleDot :size="14" /> 操作项目</h3>
-              <p class="muted-copy">终端、Agent 与新建卡片都作用于操作项目;项目概览即本浮窗。</p>
-              <button class="button button-primary" type="button" :disabled="isOperatingProject" @click="setActive">
-                <CircleDot :size="16" /> {{ isOperatingProject ? '当前操作项目' : '设为操作项目' }}
+              <h3><CircleDot :size="14" /> 默认项目</h3>
+              <p class="muted-copy">多项目并行运行，此设置只决定新建卡片与终端的归属兜底;项目概览即本浮窗。</p>
+              <button class="button button-primary" type="button" :disabled="isDefaultProject" @click="setActive">
+                <CircleDot :size="16" /> {{ isDefaultProject ? '当前默认项目' : '设为默认项目' }}
               </button>
             </section>
             <section v-if="canReview" class="approval-section">
