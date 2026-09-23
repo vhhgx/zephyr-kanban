@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type {
   AgentAdapter,
@@ -9,6 +9,18 @@ import type {
   AgentStreamKind,
   AgentTask,
 } from '@zephyr-kanban/core'
+
+/**
+ * 终止子进程：POSIX 发 SIGTERM（子进程可自行清理后代）；Windows 没有进程组信号，
+ * kill 只杀直接子进程、CLI 派生的孙进程会变孤儿——改用 taskkill 杀整棵进程树。
+ */
+function terminateChild(child: ChildProcess): void {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true })
+    return
+  }
+  child.kill('SIGTERM')
+}
 
 interface CommandInvocation {
   readonly command: string
@@ -79,7 +91,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       : [this.processes.get(sessionId)].filter((value): value is ChildProcess => value !== undefined)
     for (const child of targets) {
       if (child.exitCode !== null || child.killed) continue
-      child.kill('SIGTERM')
+      terminateChild(child)
       const timer = setTimeout(() => {
         if (child.exitCode === null) child.kill('SIGKILL')
       }, 3_000)
@@ -100,7 +112,10 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     const child = spawn(invocation.command, [...invocation.args], {
       cwd,
       env: { ...process.env, NO_COLOR: '1', ...invocation.env },
-      shell: false,
+      // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法直接执行
+      // （ENOENT）。开 shell 让系统解析；参数不拼字符串而是走 spawn 的转义数组，
+      // 不引入注入面（git 等真 .exe 不受影响）。
+      shell: process.platform === 'win32',
       // Codex 0.144 treats an ignored stdin as an unfinished additional
       // prompt even when a positional prompt is supplied. Open and close the
       // pipe explicitly so it receives EOF instead of waiting indefinitely.
@@ -128,7 +143,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
         stalled = true
         if (child.exitCode === null) {
           onEvent({ type: 'stderr', text: `[zephyr] 静默超时 ${Math.round(this.silenceTimeoutMs / 1000)}s 无输出，疑似等待人工输入，已终止执行\n` })
-          child.kill('SIGTERM')
+          terminateChild(child)
         }
       }, this.silenceTimeoutMs)
       silenceTimer.unref()
@@ -172,7 +187,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
         // a never-ending stdin/worker lifecycle.
         try {
           const event = JSON.parse(line) as { type?: unknown }
-          if (event.type === 'turn.completed') setTimeout(() => { if (child.exitCode === null) child.kill('SIGTERM') }, 50).unref()
+          if (event.type === 'turn.completed') setTimeout(() => { if (child.exitCode === null) terminateChild(child) }, 50).unref()
         } catch { /* non-JSON output is handled above */ }
       }
       discoverSession(line)

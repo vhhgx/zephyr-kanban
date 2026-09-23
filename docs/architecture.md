@@ -13,9 +13,11 @@ DSH overlay ───┘                    ├─ .zephyr/knowledge/*.md
 
 core 不依赖 Vue、Fastify、Capacitor 或任何 `@deepseek-ai/*` 包。各客户端只投影 Host 权威状态，不能绕过状态机直接改写 SQLite。
 
+web **只允许以 `import type` 从 `@zephyr-kanban/core` 根入口取类型**。根入口会连带 `storage` / `application` 层，而 core 的 dependencies 含 `better-sqlite3` 与 `argon2`（Node 原生模块）；一旦在 web 里写成值导入，这些包就会被打进浏览器包，运行时抛 `process is not defined`。需要运行时的纯逻辑时走 `exports` 里的子路径（现已有 `./domain/git`、`./domain/version`），它们只依赖纯 domain 文件。
+
 ## 权威数据与隔离
 
-SQLite schema 当前版本为 23。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`knowledge_entries`、`document_roots`、`document_reviews` 与 `document_annotations`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
+SQLite schema 当前版本为 25。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`knowledge_entries`、`document_roots`、`document_reviews` 与 `document_annotations`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
 
 每个项目的 `.zephyr/knowledge/` 固定包含：
 

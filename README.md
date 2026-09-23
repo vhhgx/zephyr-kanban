@@ -50,6 +50,14 @@ zephyr-kanban web
 
 `setup` 初始化数据目录并打印一次性 setup token。`web` 默认监听 `127.0.0.1:4178`，在浏览器打开该地址即可使用由 CLI 托管的 GUI。数据默认存入平台用户数据目录；可通过 `ZEPHYR_KANBAN_DATA_DIR` 或各命令的 `--database` 指定隔离位置。
 
+### Windows 注意事项
+
+代码层面已兼容（数据目录走 `%LOCALAPPDATA%`、PTY 走 ConPTY、npm CLI 的 `.cmd` 可执行体、taskkill 进程树），运行前只需满足：
+
+- **Node.js `>=22.19.0`**（与 Linux 一致）与 **Git for Windows**（工作树与自动提交都调 `git` CLI）。
+- 三个原生依赖（`better-sqlite3` / `argon2` / `node-pty`）自带 Windows 预编译二进制，`npm i` 通常直接可用；若 Node 版本超出预编译范围回落本地编译，需安装 **Visual Studio Build Tools**（含 C++ 工作负载）。`node-pty` 在 Windows 上基本必走编译。
+- Agent CLI（codex / claude 等）按各自文档安装即可，`.cmd` 可执行体已由启动器自动适配，无需额外配置。
+
 ## CLI
 
 ```sh
