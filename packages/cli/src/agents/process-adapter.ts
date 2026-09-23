@@ -1,5 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type {
   AgentAdapter,
   AgentContext,
@@ -23,16 +25,80 @@ function terminateChild(child: ChildProcess): void {
 }
 
 /**
- * Windows 上经 cmd.exe /d /s /c 执行 .cmd 可执行体。
+ * Windows 启动命令解析：目标是**不经过 shell** 把参数原样传给目标进程。
+ *
+ * cmd.exe 这层不可靠——Node 对 shell:true 只拼接不转义，而手写的 cmd 转义又要
+ * 精确踩中 /d /s /c 的引号规则（实测把 7 个参数原样带引号喂给 CLI，报
+ * "Expected 1 argument but got 7"）。分级处理：
+ *
+ * 1. 解析出真实可执行体（where / 绝对路径）。找不到就原样返回，交给系统报 ENOENT。
+ * 2. 原生 .exe/.com（如 command-code 的 cmdc）→ 直接 spawn，参数数组原样传递。
+ * 3. .cmd/.bat（npm 全局 CLI 的 shim）→ 解析出它内部的 node 脚本入口，
+ *    改写为 spawn(node, [脚本, ...args])，同样零 shell 零转义。
+ * 4. 解析不出入口时，退回 cmd.exe /d /s /c 兜底（此时至少能跑，参数有转义）。
+ */
+function resolveWindowsInvocation(invocation: CommandInvocation): CommandInvocation {
+  const located = locateExecutable(invocation.command)
+  if (located === null) return invocation
+  if (/\.(exe|com)$/i.test(located)) return { ...invocation, command: located }
+  if (!/\.(cmd|bat)$/i.test(located)) return { ...invocation, command: located }
+  const shim = parseNodeShim(located)
+  if (shim === null || !existsSync(shim.script)) {
+    const fallback = toWindowsShellInvocation({ ...invocation, command: located })
+    return {
+      command: fallback.command,
+      args: fallback.args,
+      ...(invocation.stdin === undefined ? {} : { stdin: invocation.stdin }),
+      ...(invocation.env === undefined ? {} : { env: invocation.env }),
+    }
+  }
+  return { ...invocation, command: shim.node, args: [shim.script, ...invocation.args] }
+}
+
+/** where <command>（或直接判定绝对路径）拿第一个命中；找不到返回 null。 */
+function locateExecutable(command: string): string | null {
+  if (command.includes('\\') || command.includes('/')) {
+    return existsSync(command) ? command : null
+  }
+  const result = spawnSync('where', [command], { encoding: 'utf8', timeout: 3_000, windowsHide: true })
+  if (result.status !== 0) return null
+  const first = (result.stdout ?? '').split(/\r?\n/).map(line => line.trim()).find(line => line !== '')
+  return first ?? null
+}
+
+/**
+ * 从 .cmd/.bat shim 里解析出 node 脚本入口（只做解析，不校验脚本是否存在——
+ * 存在性由调用方判定，解析本身跨平台可测）。
+ * npm / pnpm 生成的 shim 末行形如
+ *   "%_prog%"  "%dp0%\node_modules\<pkg>\<bin.js>" %*
+ * 取其中的脚本路径（%dp0% = shim 所在目录），node 优先用同目录的 node.exe。
+ */
+export function parseNodeShim(shimPath: string): { node: string; script: string } | null {
+  let content: string
+  try {
+    content = readFileSync(shimPath, 'utf8')
+  } catch {
+    return null
+  }
+  const base = dirname(shimPath)
+  const match = content.match(/"((?:%~?dp0%?)[^"]*\.(?:js|cjs|mjs))"/i)
+    ?? content.match(/"([^"]*node_modules[^"]*\.(?:js|cjs|mjs))"/i)
+  if (match === null || match[1] === undefined) return null
+  const script = match[1]
+    .replace(/%~?dp0%?/i, base)
+    .replace(/%(?:cd|CD)%/g, process.cwd())
+  const localNode = join(base, 'node.exe')
+  return { node: existsSync(localNode) ? localNode : 'node', script }
+}
+
+/**
+ * 兜底：经 cmd.exe /d /s /c 执行 .cmd 可执行体（仅在解析不出 node 入口时使用）。
  *
  * 命令行构造遵循最保守形式，避开 cmd 的引号地雷：
- * - 命令名不含空格时裸写（cmdc/codex/claude/kimi 都是）——开头带引号会被
- *   cmd 当成名为 '"cmdc"' 的不存在程序（实测报「不是内部或外部命令」）
- * - 参数逐个双引号包裹，内部双引号双写、% 双写防变量展开（& | > < ^ 在引号内安全）
+ * - 命令名不含空格时裸写——开头带引号会被 cmd 当成名为 '"cmdc"' 的不存在程序
+ * - 参数逐个双引号包裹，内部双引号双写、% 双写防变量展开
  * - 命令名含空格（自定义 executable 路径）时才给命令名加引号，并把整条命令
- *   再套一层外层引号——cmd /s /c 会剥掉这层，使带引号的命令名得以正确解析
- *
- * 导出以便单测直接验证生成结果（Windows 分支在 POSIX 上跑不到）。
+ *   再套一层外层引号——cmd /s /c 会剥掉这层
  */
 export function toWindowsShellInvocation(invocation: CommandInvocation): { command: string; args: string[] } {
   const quoted = (value: string): string => `"${value.replaceAll('"', '""').replaceAll('%', '%%')}"`
@@ -133,10 +199,9 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     let currentSessionId = fallbackSessionId
     this.prepare?.(cwd)
     // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法直接执行
-    // （ENOENT），spawn 的 shell:true 又只拼接不转义（官方 DeprecationWarning 明示），
-    // 长 prompt 里的 & | > ^ % " 会被 cmd.exe 拆成多个参数。因此显式改写为经
-    // cmd.exe /d /s /c 执行、每个 token 自行转义；POSIX 原样透传。
-    const shelled = process.platform === 'win32' ? toWindowsShellInvocation(invocation) : invocation
+    // （ENOENT），shell:true 又只拼接不转义。这里解析出真实可执行体／shim 的 node
+    // 入口后直接 spawn（零 shell 零转义），详见 resolveWindowsInvocation。
+    const shelled = process.platform === 'win32' ? resolveWindowsInvocation(invocation) : invocation
     const child = spawn(shelled.command, [...shelled.args], {
       cwd,
       env: { ...process.env, NO_COLOR: '1', ...invocation.env },

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentContext, AgentEvent, AgentTask } from '@zephyr-kanban/core'
 import { ClaudeCodeAdapter } from '../src/agents/claude-adapter.js'
@@ -10,7 +10,7 @@ import { CodexAdapter, detectCodexSandbox } from '../src/agents/codex-adapter.js
 import { CommandCodeAdapter } from '../src/agents/command-code-adapter.js'
 import { HarnessBridgeAdapter } from '../src/agents/harness-bridge-adapter.js'
 import { KimiAdapter } from '../src/agents/kimi-adapter.js'
-import { toWindowsShellInvocation } from '../src/agents/process-adapter.js'
+import { parseNodeShim, toWindowsShellInvocation } from '../src/agents/process-adapter.js'
 import { OpencodeAdapter } from '../src/agents/opencode-adapter.js'
 import { PiAdapter } from '../src/agents/pi-adapter.js'
 
@@ -443,6 +443,37 @@ describe('CLI Agent adapters', () => {
     // 由 cmd /s /c 剥掉外层后解析带引号的命令名。
     const spaced = toWindowsShellInvocation({ command: 'C:\\Program Files\\cli\\cmdc.cmd', args: ['--version'] })
     expect(spaced.args[3]).toBe('""C:\\Program Files\\cli\\cmdc.cmd" "--version""')
+  })
+
+  it('parses npm/pnpm shim files into a direct node invocation', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-shim-'))
+    directories.push(directory)
+    const scriptPath = join(directory, 'node_modules', 'command-code', 'bin', 'cmdc.js')
+    mkdirSync(dirname(scriptPath), { recursive: true })
+    writeFileSync(scriptPath, 'console.log("cli")\n')
+    // npm 生成的 .cmd shim 末行形态（%dp0% = shim 所在目录）。
+    const shim = join(directory, 'cmdc.cmd')
+    writeFileSync(shim, [
+      '@ECHO off',
+      'SETLOCAL',
+      'CALL :find_dp0',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\command-code\\bin\\cmdc.js" %*',
+      '',
+    ].join('\r\n'))
+
+    const parsed = parseNodeShim(shim)
+    expect(parsed).not.toBeNull()
+    // 同目录没有 node.exe 时回落 PATH 里的 node；脚本路径由 %dp0% 展开为绝对路径
+    // （保留 shim 里的反斜杠分隔符，Windows 上才是合法路径）。
+    expect(parsed!.node).toBe('node')
+    // %dp0% 展开为 shim 所在目录，后缀保留 shim 里的反斜杠形态（Windows 上才是合法路径）。
+    expect(parsed!.script.startsWith(directory)).toBe(true)
+    expect(parsed!.script.endsWith('cmdc.js')).toBe(true)
+    expect(parsed!.script).toContain('node_modules')
+
+    // 不是 node shim（没有 js 入口）时解析为 null，调用方走 cmd 兜底。
+    writeFileSync(shim, '@ECHO off\r\nnode --version\r\n')
+    expect(parseNodeShim(shim)).toBeNull()
   })
 
   it('falls back to danger-full-access when the bwrap sandbox is unavailable', () => {
