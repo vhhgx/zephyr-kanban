@@ -23,18 +23,29 @@ function terminateChild(child: ChildProcess): void {
 }
 
 /**
- * Windows 上经 cmd.exe /d /s /c 执行 .cmd 可执行体，并按 cmd 规则自行转义：
- * 每个 token 用双引号包裹（/s 下最外层引号特殊处理，内部 & | > < ^ 不被解释），
- * token 内部双引号双写、% 双写防变量展开。
- * 返回的 command/args 直接摊进 spawn 选项（shell 保持 false）。
+ * Windows 上经 cmd.exe /d /s /c 执行 .cmd 可执行体。
+ *
+ * 命令行构造遵循最保守形式，避开 cmd 的引号地雷：
+ * - 命令名不含空格时裸写（cmdc/codex/claude/kimi 都是）——开头带引号会被
+ *   cmd 当成名为 '"cmdc"' 的不存在程序（实测报「不是内部或外部命令」）
+ * - 参数逐个双引号包裹，内部双引号双写、% 双写防变量展开（& | > < ^ 在引号内安全）
+ * - 命令名含空格（自定义 executable 路径）时才给命令名加引号，并把整条命令
+ *   再套一层外层引号——cmd /s /c 会剥掉这层，使带引号的命令名得以正确解析
+ *
+ * 导出以便单测直接验证生成结果（Windows 分支在 POSIX 上跑不到）。
  */
-function toWindowsShellInvocation(invocation: CommandInvocation): { command: string; args: string[] } {
-  const escape = (value: string): string => `"${value.replaceAll('"', '""').replaceAll('%', '%%')}"`
-  const line = [invocation.command, ...invocation.args].map(escape).join(' ')
-  return { command: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', line] }
+export function toWindowsShellInvocation(invocation: CommandInvocation): { command: string; args: string[] } {
+  const quoted = (value: string): string => `"${value.replaceAll('"', '""').replaceAll('%', '%%')}"`
+  const commandNeedsQuotes = invocation.command.includes(' ')
+  const command = commandNeedsQuotes ? quoted(invocation.command) : invocation.command
+  const line = [command, ...invocation.args.map(quoted)].join(' ')
+  return {
+    command: process.env.ComSpec ?? 'cmd.exe',
+    args: ['/d', '/s', '/c', commandNeedsQuotes ? `"${line}"` : line],
+  }
 }
 
-interface CommandInvocation {
+export interface CommandInvocation {
   readonly command: string
   readonly args: readonly string[]
   readonly stdin?: string

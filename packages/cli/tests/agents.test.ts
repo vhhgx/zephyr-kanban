@@ -10,6 +10,7 @@ import { CodexAdapter, detectCodexSandbox } from '../src/agents/codex-adapter.js
 import { CommandCodeAdapter } from '../src/agents/command-code-adapter.js'
 import { HarnessBridgeAdapter } from '../src/agents/harness-bridge-adapter.js'
 import { KimiAdapter } from '../src/agents/kimi-adapter.js'
+import { toWindowsShellInvocation } from '../src/agents/process-adapter.js'
 import { OpencodeAdapter } from '../src/agents/opencode-adapter.js'
 import { PiAdapter } from '../src/agents/pi-adapter.js'
 
@@ -421,6 +422,27 @@ describe('CLI Agent adapters', () => {
     writeFileSync(join(worktree, '.commandcode', 'settings.json'), '{"permissions":{"allow":["custom"]}}\n', 'utf8')
     adapter.prepare(worktree)
     expect(readFileSync(join(worktree, '.commandcode', 'settings.json'), 'utf8')).toContain('custom')
+  })
+
+  it('builds a cmd-safe Windows command line for .cmd executables', () => {
+    // 命令名裸写：开头带引号会被 cmd 当成名为 '"cmdc"' 的不存在程序。
+    const plain = toWindowsShellInvocation({
+      command: 'cmdc',
+      args: ['-p', '--output-format', 'json', '多行\n含 & | > ^ 的 prompt'],
+    })
+    expect(plain.args[0]).toBe('/d')
+    expect(plain.args[1]).toBe('/s')
+    expect(plain.args[2]).toBe('/c')
+    expect(plain.args[3]).toBe('cmdc "-p" "--output-format" "json" "多行\n含 & | > ^ 的 prompt"')
+
+    // 参数里的双引号双写、% 双写：防止 cmd 提前结束引号段或做变量展开。
+    const escaped = toWindowsShellInvocation({ command: 'cmdc', args: ['say "hi" 100%'] })
+    expect(escaped.args[3]).toBe('cmdc "say ""hi"" 100%%"')
+
+    // 命令名含空格（自定义路径）时才加引号，并把整条命令再套一层外层引号，
+    // 由 cmd /s /c 剥掉外层后解析带引号的命令名。
+    const spaced = toWindowsShellInvocation({ command: 'C:\\Program Files\\cli\\cmdc.cmd', args: ['--version'] })
+    expect(spaced.args[3]).toBe('""C:\\Program Files\\cli\\cmdc.cmd" "--version""')
   })
 
   it('falls back to danger-full-access when the bwrap sandbox is unavailable', () => {
