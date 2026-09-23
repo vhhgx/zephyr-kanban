@@ -21,12 +21,12 @@ import DirectoryPickerDialog from './DirectoryPickerDialog.vue'
 
 const props = defineProps<{
   projects: readonly Project[]
-  currentProjectId: string | null
+  defaultProjectId: string | null
   initialReviewId?: string | null
 }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 
-const projectId = ref(props.currentProjectId ?? props.projects[0]?.id ?? '')
+const projectId = ref(props.defaultProjectId ?? props.projects[0]?.id ?? '')
 const roots = ref<readonly DocumentRoot[]>([])
 const files = ref<readonly DocumentFile[]>([])
 const review = ref<DocumentReviewDetail | null>(null)

@@ -6,7 +6,7 @@ import { api } from '../api/client.ts'
 import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
-const props = defineProps<{ projects: readonly Project[]; currentProjectId: string | null }>()
+const props = defineProps<{ projects: readonly Project[]; defaultProjectId: string | null }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const projectId = ref('')
 const cards = ref<readonly Card[]>([])
@@ -41,7 +41,7 @@ async function restore(card: Card): Promise<void> {
 }
 
 onMounted(() => {
-  projectId.value = props.currentProjectId ?? ''
+  projectId.value = props.defaultProjectId ?? ''
   void load()
 })
 </script>
