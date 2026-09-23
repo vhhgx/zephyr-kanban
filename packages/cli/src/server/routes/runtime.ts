@@ -10,6 +10,30 @@ const PROBE_COMMANDS: Readonly<Record<string, string>> = {
 
 const AVAILABILITY_TTL_MS = 60_000
 
+/**
+ * CLI 可用性探测。Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理，
+ * shell:false 直接 ENOENT；先跑 `where`（System32 内的真二进制，稳）
+ * 判断存在性，再跑 `--version` 取版本号（版本取不到不影响 available）。
+ */
+function probeCommand(command: string): { available: boolean; version: string | null } {
+  if (process.platform === 'win32') {
+    const located = spawnSync('where', [command], { encoding: 'utf8', timeout: 3_000, windowsHide: true })
+    if (located.status !== 0) return { available: false, version: null }
+    const version = spawnSync(command, ['--version'], {
+      encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: true,
+    })
+    return {
+      available: true,
+      version: version.status === 0 ? (version.stdout || version.stderr).trim().split(/\r?\n/)[0] || null : null,
+    }
+  }
+  const result = spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 2_000, windowsHide: true })
+  return {
+    available: result.status === 0,
+    version: result.status === 0 ? (result.stdout || result.stderr).trim().split(/\r?\n/)[0] || null : null,
+  }
+}
+
 export function registerRuntimeRoutes(server: FastifyInstance, core: KanbanCore): void {
   // 探测会 spawnSync 阻塞事件循环：结果带 60s TTL 缓存，避免每次请求都探测。
   const availability = new Map<string, { at: number; available: boolean; version: string | null }>()
@@ -22,17 +46,8 @@ export function registerRuntimeRoutes(server: FastifyInstance, core: KanbanCore)
       if (status === undefined) {
         if (type === 'harness') status = { at: Date.now(), available: true, version: null }
         else {
-          const result = spawnSync(PROBE_COMMANDS[type] ?? type, ['--version'], {
-            encoding: 'utf8', timeout: 2_000, windowsHide: true,
-            // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法执行
-            // （ENOENT），会被误判为「未安装」。开 shell 让系统解析，POSIX 不受影响。
-            shell: process.platform === 'win32',
-          })
-          status = {
-            at: Date.now(),
-            available: result.status === 0,
-            version: result.status === 0 ? (result.stdout || result.stderr).trim().split(/\r?\n/)[0] || null : null,
-          }
+          const probed = probeCommand(PROBE_COMMANDS[type] ?? type)
+          status = { at: Date.now(), available: probed.available, version: probed.version }
         }
         availability.set(type, status)
       }

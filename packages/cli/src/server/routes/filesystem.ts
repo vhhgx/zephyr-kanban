@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { isAbsolute, dirname, resolve, parse as parsePath } from 'node:path'
-import { readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { DomainError } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
 
@@ -10,17 +10,15 @@ import type { FastifyInstance } from 'fastify'
  */
 function listRoots(): readonly { name: string; path: string }[] {
   if (process.platform === 'win32') {
-    const drives = new Set<string>()
-    try {
-      // Windows 上 readdirSync('/') 返回盘符项（如 'C:\\'）。
-      for (const entry of readdirSync('/', { withFileTypes: true })) {
-        if (entry.isDirectory() && /^[a-z]:\\?$/i.test(entry.name)) drives.add(`${entry.name[0]!.toUpperCase()}:\\`)
-      }
-    } catch { /* 权限异常时靠回退 */ }
-    for (const candidate of [process.env.SystemDrive, parsePath(process.cwd()).root]) {
-      if (candidate !== undefined && /^[a-z]:\\?$/i.test(candidate)) drives.add(`${candidate[0]!.toUpperCase()}:\\`)
+    // readdirSync('/') 在不同 Node 版本/权限下返回的盘符集合不稳定（可能为空或不全），
+    // 这里直接对 A-Z 逐个 existsSync 探测：只依赖文件系统本身，结果稳定。
+    const drives: string[] = []
+    for (let code = 65; code <= 90; code += 1) {
+      const root = `${String.fromCharCode(code)}:\\`
+      if (existsSync(root)) drives.push(root)
     }
-    return [...drives].sort().map(path => ({ name: path.replace('\\', ''), path }))
+    if (drives.length === 0) drives.push(parsePath(process.cwd()).root)
+    return drives.map(path => ({ name: path.replace('\\', ''), path }))
   }
   return [{ name: '/', path: '/' }]
 }
