@@ -12,7 +12,7 @@
  * shortcuts 四个字段正好对应地址栏、向上按钮、列表与快捷导航。
  */
 import { ref, watch } from 'vue'
-import { ArrowUp } from '@lucide/vue'
+import { ArrowUp, Star, X } from '@lucide/vue'
 import { api, type DirectoryListing } from '../api/client.ts'
 import BaseDialog from './BaseDialog.vue'
 
@@ -40,6 +40,31 @@ const selectedPath = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)
 
+/** 常用路径（本机固定）：localStorage 持久化，跨会话保留；上限 8 条防失控。 */
+const FAVORITES_KEY = 'zephyr.directory-picker.favorites'
+const favorites = ref<readonly string[]>([])
+function loadFavorites(): void {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]') as unknown
+    favorites.value = Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string').slice(0, 8) : []
+  } catch { favorites.value = [] }
+}
+function saveFavorites(): void {
+  try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites.value)) } catch { /* 隐私模式忽略 */ }
+}
+function toggleFavorite(path: string): void {
+  favorites.value = favorites.value.includes(path)
+    ? favorites.value.filter(item => item !== path)
+    : [...favorites.value, path].slice(-8)
+  saveFavorites()
+}
+/** 常用 chip 的展示名：取路径末段（Windows 盘符根如 C:\ 保留原样）。 */
+function favoriteName(path: string): string {
+  const trimmed = path.replace(/[/\\]+$/, '')
+  const segment = trimmed.split(/[/\\]/).at(-1)
+  return segment === undefined || segment === '' ? path : segment
+}
+
 async function browse(path?: string): Promise<void> {
   busy.value = true
   error.value = null
@@ -56,6 +81,7 @@ async function browse(path?: string): Promise<void> {
 async function initialize(): Promise<void> {
   selectedPath.value = ''
   error.value = null
+  loadFavorites()
   await browse(props.initialPath === undefined || props.initialPath === '' ? undefined : props.initialPath)
 }
 
@@ -107,6 +133,27 @@ function confirm(): void {
 
       <div class="directory-shortcuts">
         <button
+          v-for="root in listing?.roots ?? []"
+          :key="root.path"
+          type="button"
+          :class="{ active: root.path === listing?.path }"
+          :disabled="busy"
+          :title="`切换到 ${root.path}`"
+          @click="browse(root.path)"
+        >{{ root.name }}</button>
+        <span v-if="(listing?.roots?.length ?? 0) > 0" class="directory-shortcuts-divider" aria-hidden="true" />
+        <button
+          v-for="favorite in favorites"
+          :key="favorite"
+          type="button"
+          :class="{ active: favorite === listing?.path }"
+          :disabled="busy"
+          :title="`${favorite}（点击跳转，列表内星标取消固定）`"
+          @click="browse(favorite)"
+        >
+          <Star :size="11" aria-hidden="true" /> {{ favoriteName(favorite) }}
+        </button>
+        <button
           v-for="shortcut in listing?.shortcuts ?? []"
           :key="shortcut.path"
           type="button"
@@ -121,6 +168,16 @@ function confirm(): void {
           <button type="button" class="directory-select" @click="selectedPath = directory.path">
             <span class="f-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" /></svg></span>
             <span class="f-name">{{ directory.name }}</span>
+          </button>
+          <button
+            type="button"
+            class="directory-favorite"
+            :class="{ active: favorites.includes(directory.path) }"
+            :aria-label="favorites.includes(directory.path) ? `取消固定 ${directory.name}` : `固定 ${directory.name}`"
+            :title="favorites.includes(directory.path) ? '取消固定' : '固定为常用路径'"
+            @click="toggleFavorite(directory.path)"
+          >
+            <Star :size="13" />
           </button>
           <button
             type="button"

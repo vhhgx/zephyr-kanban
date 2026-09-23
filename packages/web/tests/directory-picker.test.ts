@@ -10,6 +10,7 @@ vi.mock('../src/api/client.ts', () => {
       parent: '/',
       directories: [{ name: 'atlas', path: '/workspace/atlas' }],
       shortcuts: [{ name: 'Home', path: '/home/u' }],
+      roots: [{ name: '/', path: '/' }],
     },
     '/workspace/atlas': {
       path: '/workspace/atlas',
@@ -17,8 +18,8 @@ vi.mock('../src/api/client.ts', () => {
       directories: [{ name: 'src', path: '/workspace/atlas/src' }],
       shortcuts: [],
     },
-    '/': { path: '/', parent: null, directories: [], shortcuts: [{ name: 'Home', path: '/home/u' }] },
-    '/home/u': { path: '/home/u', parent: '/home', directories: [], shortcuts: [] },
+    '/': { path: '/', parent: null, directories: [], shortcuts: [{ name: 'Home', path: '/home/u' }], roots: [{ name: '/', path: '/' }] },
+    '/home/u': { path: '/home/u', parent: '/home', directories: [], shortcuts: [], roots: [{ name: '/', path: '/' }] },
   }
   return { api: { directories: vi.fn(async (path?: string) => listings[path ?? '/workspace']) } }
 })
@@ -79,7 +80,11 @@ describe('DirectoryPickerDialog', () => {
     // 根目录没有 parent：向上按钮禁用。
     expect(wrapper.get('.directory-address .icon-button').attributes('disabled')).toBeDefined()
 
+    // 快捷行第一个按钮是根切换（roots），其后才是服务端 shortcuts（Home）。
     await wrapper.get('.directory-shortcuts button').trigger('click')
+    await flushPromises()
+    expect(directories).toHaveBeenLastCalledWith('/')
+    await wrapper.findAll('.directory-shortcuts button')[1]!.trigger('click')
     await flushPromises()
     expect(directories).toHaveBeenLastCalledWith('/home/u')
   })
@@ -108,5 +113,29 @@ describe('DirectoryPickerDialog', () => {
     await cancel!.trigger('click')
     expect(wrapper.emitted('confirm')).toBeUndefined()
     expect(wrapper.emitted('update:open')?.at(-1)).toEqual([false])
+  })
+
+  it('根切换与常用路径：盘符 chip 直达，行内星标固定后出现在快捷行', async () => {
+    localStorage.clear()
+    const wrapper = mountPicker()
+    await flushPromises()
+    const directories = vi.mocked(api.directories)
+
+    // 行内星标：固定后进入快捷行（localStorage），再点取消。
+    await wrapper.get('.directory-favorite').trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem('zephyr.directory-picker.favorites')).toContain('/workspace/atlas')
+    const favoriteChip = wrapper.findAll('.directory-shortcuts button').find(item => item.text().includes('atlas'))
+    expect(favoriteChip).toBeDefined()
+
+    await wrapper.get('.directory-favorite').trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem('zephyr.directory-picker.favorites')).not.toContain('/workspace/atlas')
+
+    // 根切换 chip（服务端 roots）排在最前，点击直达根目录。
+    await wrapper.get('.directory-shortcuts button').trigger('click')
+    await flushPromises()
+    expect(directories).toHaveBeenLastCalledWith('/')
+    wrapper.unmount()
   })
 })

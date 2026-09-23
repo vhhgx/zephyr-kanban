@@ -683,6 +683,10 @@
 }
 .directory-shortcuts button:hover { border-color: rgb(0 0 0 / 6%); background: #fff; box-shadow: 0 2px 4px rgb(0 0 0 / 2%); }
 .directory-shortcuts button.active { border-color: rgb(0 0 0 / 8%); background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 2%); }
+/* 常用路径 chip 带星标（与根切换 chip 同语言，只多一个 11px 图标）。 */
+.directory-shortcuts button svg { flex: none; }
+/* 根切换（盘符/文件系统根）与常用路径之间的分隔：一根 1px 竖线，沿用中性线色。 */
+.directory-shortcuts-divider { width: 1px; align-self: stretch; margin: 2px 2px; background: var(--line-strong); }
 
 /* 文件列表：原型 .folder-list —— 独立选择器那份是 flex:1 撑满面板
    （内联挂件才用 max-height:200px；照搬会把 500px 面板底部留出空档）。
@@ -694,9 +698,9 @@
 /* 文件夹行：原型 .folder-item（独立选择器：padding 8px 12px / 圆角 8px）。 */
 .directory-list li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 22px;
+  grid-template-columns: minmax(0, 1fr) 22px 22px;
   align-items: center;
-  gap: 12px;
+  gap: 4px;
   padding: 8px 12px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -740,6 +744,27 @@
 }
 .f-arrow { font-size: 14px; line-height: 1; color: rgb(0 0 0 / 20%); }
 .directory-list li:hover .f-arrow { color: rgb(0 0 0 / 40%); }
+
+/* 行内固定钮：默认隐形（三级墨色），hover 显形；已固定时星标填色。
+   与进入箭头同为 22px 网格单元，不撑行高、不改原型行结构。 */
+.directory-list .directory-favorite {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgb(0 0 0 / 22%);
+  cursor: pointer;
+  opacity: 0;
+  transition: .2s;
+}
+.directory-list li:hover .directory-favorite { opacity: 1; }
+.directory-list .directory-favorite:hover { color: var(--accent-dark); }
+.directory-list .directory-favorite.active { color: var(--accent); opacity: 1; }
+.directory-list .directory-favorite.active svg { fill: currentColor; }
 
 /* 底部路径栏：原型 .finder-footer / .path-preview。 */
 .directory-picker-footer {
