@@ -10,7 +10,7 @@ import { CodexAdapter, detectCodexSandbox } from '../src/agents/codex-adapter.js
 import { CommandCodeAdapter } from '../src/agents/command-code-adapter.js'
 import { HarnessBridgeAdapter } from '../src/agents/harness-bridge-adapter.js'
 import { KimiAdapter } from '../src/agents/kimi-adapter.js'
-import { parseNodeShim, toWindowsShellInvocation } from '../src/agents/process-adapter.js'
+import { parseNodeShim, pickWindowsExecutable, toWindowsShellInvocation } from '../src/agents/process-adapter.js'
 import { OpencodeAdapter } from '../src/agents/opencode-adapter.js'
 import { PiAdapter } from '../src/agents/pi-adapter.js'
 
@@ -443,6 +443,20 @@ describe('CLI Agent adapters', () => {
     // 由 cmd /s /c 剥掉外层后解析带引号的命令名。
     const spaced = toWindowsShellInvocation({ command: 'C:\\Program Files\\cli\\cmdc.cmd', args: ['--version'] })
     expect(spaced.args[3]).toBe('""C:\\Program Files\\cli\\cmdc.cmd" "--version""')
+  })
+
+  it('picks an executable from where-candidates by PATHEXT priority', () => {
+    // npm 全局包在 prefix 目录同时生成三个文件，where 第一个返回无扩展名的 Unix
+    // shim（Windows 不可执行，spawn 会 ENOENT）——必须跳过它选 .cmd。
+    const nodePrefix = 'C:\\Program Files\\nodejs\\'
+    expect(pickWindowsExecutable([`${nodePrefix}cmdc`, `${nodePrefix}cmdc.cmd`, `${nodePrefix}cmdc.ps1`]))
+      .toBe(`${nodePrefix}cmdc.cmd`)
+    // 原生 exe 优先于 .cmd。
+    expect(pickWindowsExecutable(['C:\\tools\\cmdc.cmd', 'C:\\tools\\cmdc.exe']))
+      .toBe('C:\\tools\\cmdc.exe')
+    // 只有不可执行形态时返回 null，调用方不再拿它去 spawn。
+    expect(pickWindowsExecutable([`${nodePrefix}cmdc`, `${nodePrefix}cmdc.ps1`])).toBeNull()
+    expect(pickWindowsExecutable([])).toBeNull()
   })
 
   it('parses npm/pnpm shim files into a direct node invocation', () => {

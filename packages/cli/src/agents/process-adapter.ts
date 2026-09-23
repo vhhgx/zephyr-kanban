@@ -55,15 +55,29 @@ function resolveWindowsInvocation(invocation: CommandInvocation): CommandInvocat
   return { ...invocation, command: shim.node, args: [shim.script, ...invocation.args] }
 }
 
-/** where <command>（或直接判定绝对路径）拿第一个命中；找不到返回 null。 */
+/**
+ * 从候选可执行体里按 Windows 优先级挑选：原生 .exe/.com 优先，其次 .cmd/.bat。
+ * 必须跳过无扩展名项——npm 全局包在 prefix 目录会同时生成 `cmdc`（Unix shim，
+ * 无扩展名，Windows 不可执行）、`cmdc.cmd`、`cmdc.ps1`，而 where 第一个返回的
+ * 往往是无扩展名那个（实测 spawn C:\Program Files\nodejs\cmdc ENOENT）。
+ * 导出以便单测（Windows 分支在 POSIX 上跑不到）。
+ */
+export function pickWindowsExecutable(candidates: readonly string[]): string | null {
+  return candidates.find(path => /\.(exe|com)$/i.test(path))
+    ?? candidates.find(path => /\.(cmd|bat)$/i.test(path))
+    ?? null
+}
+
+/** where <command>（或绝对路径）解析真实可执行体；按 PATHEXT 优先级挑选，找不到返回 null。 */
 function locateExecutable(command: string): string | null {
   if (command.includes('\\') || command.includes('/')) {
-    return existsSync(command) ? command : null
+    // 绝对路径：本身不可执行时按 PATHEXT 补全（调用方给的可能是无扩展名的 shim 名）。
+    return pickWindowsExecutable([command, `${command}.exe`, `${command}.com`, `${command}.cmd`, `${command}.bat`].filter(existsSync))
   }
   const result = spawnSync('where', [command], { encoding: 'utf8', timeout: 3_000, windowsHide: true })
   if (result.status !== 0) return null
-  const first = (result.stdout ?? '').split(/\r?\n/).map(line => line.trim()).find(line => line !== '')
-  return first ?? null
+  const candidates = (result.stdout ?? '').split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
+  return pickWindowsExecutable(candidates)
 }
 
 /**
