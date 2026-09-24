@@ -24,6 +24,12 @@ function terminateChild(child: ChildProcess): void {
   child.kill('SIGTERM')
 }
 
+/** 静默看门狗超时：默认 10 分钟，环境变量 ZEPHYR_AGENT_SILENCE_TIMEOUT_MS 可覆盖。 */
+function readSilenceTimeout(): number {
+  const raw = Number.parseInt(process.env.ZEPHYR_AGENT_SILENCE_TIMEOUT_MS ?? '', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : 600_000
+}
+
 /**
  * Windows 启动命令解析：目标是**不经过 shell** 把参数原样传给目标进程。
  *
@@ -150,8 +156,14 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
   /**
    * 静默看门狗：后台执行长时间无任何输出，通常意味着 CLI 卡在权限询问或
    * 交互等待上。超时后终止进程并在结果摘要里标注原因。
+   *
+   * 不能设太短：command-code 之类的 CLI 只在模型吐字或工具事件时输出，
+   * 工具执行阶段（跑构建、检索大仓库、等模型响应）可能连续数分钟没有任何
+   * stdout/stderr——120s 会把仍在正常干活的执行误杀，报「疑似等待人工输入」
+   * 而进程其实正跑着工具（实测：审查任务跑到一半被终止）。默认 10 分钟，
+   * 可用 ZEPHYR_AGENT_SILENCE_TIMEOUT_MS 覆盖（毫秒）。
    */
-  protected silenceTimeoutMs = 120_000
+  protected silenceTimeoutMs = readSilenceTimeout()
 
   protected abstract runInvocation(task: AgentTask, context: AgentContext): CommandInvocation
   protected abstract resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext): CommandInvocation
@@ -245,7 +257,12 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       silenceTimer = setTimeout(() => {
         stalled = true
         if (child.exitCode === null) {
-          onEvent({ type: 'stderr', text: `[zephyr] 静默超时 ${Math.round(this.silenceTimeoutMs / 1000)}s 无输出，疑似等待人工输入，已终止执行\n` })
+          onEvent({
+            type: 'stderr',
+            text: `[zephyr] 静默超时 ${Math.round(this.silenceTimeoutMs / 1000)}s 无输出，已终止执行；`
+              + '常见原因：CLI 在等待人工输入，或某个工具调用（构建/测试/大仓库检索）耗时过长。'
+              + '确属长任务时可用环境变量 ZEPHYR_AGENT_SILENCE_TIMEOUT_MS 调大超时。\n',
+          })
           terminateChild(child)
         }
       }, this.silenceTimeoutMs)
