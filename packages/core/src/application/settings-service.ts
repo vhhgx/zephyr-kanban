@@ -5,6 +5,7 @@ import type { KanbanRepository } from '../storage/repositories.js'
 export type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+export type TerminalCursorStyle = 'block' | 'underline' | 'bar'
 
 /**
  * 无沙箱 / 全放行的权限档：只允许回环请求或 admin scope 令牌使用。
@@ -33,6 +34,14 @@ export interface GlobalSettings {
   readonly gitAutoCommitNonWorktree: boolean
   /** 自动提交的 commit message 模板；支持 {type} {scope} {title} 占位符。 */
   readonly gitCommitTemplate: string
+  /** 终端等宽字体族（VS Code 式）：填入本机已安装字体名，未安装回退默认栈；null 用默认。 */
+  readonly terminalFontFamily: string | null
+  /** 终端字号（px），6..40；null 用默认。 */
+  readonly terminalFontSize: number | null
+  /** 终端光标样式；null 用默认（block）。 */
+  readonly terminalCursorStyle: TerminalCursorStyle | null
+  /** 终端光标是否闪烁；null 用默认（true）。 */
+  readonly terminalCursorBlink: boolean | null
 }
 
 export interface UpdateSettingsInput {
@@ -45,6 +54,10 @@ export interface UpdateSettingsInput {
   readonly preferredFont?: string | null
   readonly gitAutoCommitNonWorktree?: boolean
   readonly gitCommitTemplate?: string | null
+  readonly terminalFontFamily?: string | null
+  readonly terminalFontSize?: number | null
+  readonly terminalCursorStyle?: TerminalCursorStyle | null
+  readonly terminalCursorBlink?: boolean | null
 }
 
 export interface UpdateSettingsOptions {
@@ -65,11 +78,16 @@ export const DEFAULT_PERMISSION_MODES_KEY = 'defaultPermissionModes'
 export const PREFERRED_FONT_KEY = 'preferredFont'
 export const GIT_AUTO_COMMIT_NON_WORKTREE_KEY = 'gitAutoCommitNonWorktree'
 export const GIT_COMMIT_TEMPLATE_KEY = 'gitCommitTemplate'
+export const TERMINAL_FONT_FAMILY_KEY = 'terminalFontFamily'
+export const TERMINAL_FONT_SIZE_KEY = 'terminalFontSize'
+export const TERMINAL_CURSOR_STYLE_KEY = 'terminalCursorStyle'
+export const TERMINAL_CURSOR_BLINK_KEY = 'terminalCursorBlink'
 /** 自动提交的默认 message 模板：约定式提交头，占位符在执行时按卡片渲染。 */
 export const DEFAULT_GIT_COMMIT_TEMPLATE = '{type}({scope}): {title}'
 const CODEX_SANDBOX_MODES: readonly CodexSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
 const GIT_SPLIT_GRANULARITIES: readonly GitSplitGranularity[] = ['task', 'feature', 'document']
 const WORKTREE_RETENTIONS: readonly WorktreeRetention[] = ['keep', 'merge-and-delete']
+const TERMINAL_CURSOR_STYLES: readonly TerminalCursorStyle[] = ['block', 'underline', 'bar']
 const ADAPTER_TYPE_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/i
 // 字体名最终会被注入 CSS 变量：禁止会破坏 CSS 语法或构成注入的字符（分号、花括号、尖括号等）。
 const FONT_NAME_PATTERN = /^[^{};\n\r<>&$`\\]{1,200}$/
@@ -98,7 +116,36 @@ export class SettingsService {
       preferredFont: this.readPreferredFont(),
       gitAutoCommitNonWorktree: this.repository.getSetting(GIT_AUTO_COMMIT_NON_WORKTREE_KEY) === 'true',
       gitCommitTemplate: this.readCommitTemplate(),
+      terminalFontFamily: this.readTerminalFontFamily(),
+      terminalFontSize: this.readTerminalFontSize(),
+      terminalCursorStyle: this.readTerminalCursorStyle(),
+      terminalCursorBlink: this.readTerminalCursorBlink(),
     }
+  }
+
+  private readTerminalFontFamily(): string | null {
+    const raw = this.repository.getSetting(TERMINAL_FONT_FAMILY_KEY)
+    if (raw === null || raw.trim() === '') return null
+    return raw.trim()
+  }
+
+  private readTerminalFontSize(): number | null {
+    const raw = this.repository.getSetting(TERMINAL_FONT_SIZE_KEY)
+    if (raw === null || raw.trim() === '') return null
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isInteger(parsed) && parsed >= 6 && parsed <= 40 ? parsed : null
+  }
+
+  private readTerminalCursorStyle(): TerminalCursorStyle | null {
+    const raw = this.repository.getSetting(TERMINAL_CURSOR_STYLE_KEY)
+    return TERMINAL_CURSOR_STYLES.find(item => item === raw) ?? null
+  }
+
+  private readTerminalCursorBlink(): boolean | null {
+    const raw = this.repository.getSetting(TERMINAL_CURSOR_BLINK_KEY)
+    if (raw === 'true') return true
+    if (raw === 'false') return false
+    return null
   }
 
   private readCommitTemplate(): string {
@@ -176,6 +223,26 @@ export class SettingsService {
       invariant(value === '' || (value.length <= 200 && !value.includes('\n') && !value.includes('\r')), 'validation', '提交模板必须是 200 字符以内的单行文本')
       // 空值表示恢复默认模板：清库让 read 侧回落 DEFAULT_GIT_COMMIT_TEMPLATE。
       this.repository.setSetting(GIT_COMMIT_TEMPLATE_KEY, value)
+    }
+    if ('terminalFontFamily' in input) {
+      const value = input.terminalFontFamily?.trim() ?? ''
+      invariant(value === '' || FONT_NAME_PATTERN.test(value), 'validation', '终端字体名称不合法：长度 200 字符以内，且不能包含分号、花括号等特殊字符')
+      this.repository.setSetting(TERMINAL_FONT_FAMILY_KEY, value)
+    }
+    if ('terminalFontSize' in input) {
+      const value = input.terminalFontSize ?? null
+      invariant(value === null || (Number.isInteger(value) && value >= 6 && value <= 40), 'validation', '终端字号必须是 6..40 之间的整数')
+      this.repository.setSetting(TERMINAL_FONT_SIZE_KEY, value === null ? '' : String(value))
+    }
+    if ('terminalCursorStyle' in input) {
+      const value = input.terminalCursorStyle ?? null
+      invariant(value === null || TERMINAL_CURSOR_STYLES.includes(value), 'validation', '终端光标样式必须是 block、underline 或 bar')
+      this.repository.setSetting(TERMINAL_CURSOR_STYLE_KEY, value ?? '')
+    }
+    if ('terminalCursorBlink' in input) {
+      const value = input.terminalCursorBlink ?? null
+      invariant(value === null || typeof value === 'boolean', 'validation', '终端光标闪烁必须是布尔值')
+      this.repository.setSetting(TERMINAL_CURSOR_BLINK_KEY, value === null ? '' : value ? 'true' : 'false')
     }
     return this.get()
   }

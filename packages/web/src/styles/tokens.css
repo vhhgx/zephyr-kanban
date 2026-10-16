@@ -13,7 +13,7 @@
   --font-sans: var(--font-user, 'Inter Variable'), 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
     'HarmonyOS Sans SC', 'Noto Sans SC', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', system-ui, sans-serif;
   /* 等宽栈：编号、版本号、时间、代码。中文极少落到等宽区，但兜底照常带上。 */
-  --font-mono: 'IBM Plex Mono', 'SF Mono', 'Consolas', 'PingFang SC', 'Microsoft YaHei',
+  --font-mono: 'IBM Plex Mono', 'Cascadia Mono', 'JetBrains Mono', 'Fira Code', 'SF Mono', 'Consolas', 'PingFang SC', 'Microsoft YaHei',
     'Noto Sans SC', monospace;
   font-family: var(--font-sans);
   color: var(--ink);

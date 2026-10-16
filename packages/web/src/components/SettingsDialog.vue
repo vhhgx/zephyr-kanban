@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import { ChevronDown, Copy, KeyRound, LogOut, Settings, Trash2, X } from '@lucide/vue'
 import type { GitSplitGranularity } from '@zephyr-kanban/core'
 import { api, type AccessTokenInfo, type AuthStatus, type RuntimeInfo } from '../api/client.ts'
 import { adapterName, adapterSelectOptions } from '../agent-options.ts'
 import { applyPreferredFont } from '../fonts.ts'
+import { useTerminalPrefsStore } from '../stores/terminal-prefs.ts'
 import AppSelect from './AppSelect.vue'
+
+const terminalPrefs = useTerminalPrefsStore()
+type TerminalCursorStyle = 'block' | 'underline' | 'bar'
 
 const emit = defineEmits<{ close: [] }>()
 const defaultAdapter = ref('')
@@ -18,6 +22,11 @@ const worktreeRetention = ref<'keep' | 'merge-and-delete'>('keep')
 const preferredFont = ref('')
 const gitAutoCommitNonWorktree = ref(false)
 const gitCommitTemplate = ref('')
+// 终端外观：本地 ref 承担输入框的即时预览（空串/NaN 不能直接进 store），落库时归一化。
+const terminalFontFamily = ref('')
+const terminalFontSize = ref<string | number>('')
+const terminalCursorStyle = ref<TerminalCursorStyle>('block')
+const terminalCursorBlink = ref(true)
 const runtime = ref<RuntimeInfo | null>(null)
 const authStatus = ref<AuthStatus | null>(null)
 const tokens = ref<readonly AccessTokenInfo[]>([])
@@ -73,6 +82,16 @@ onMounted(async () => {
     applyPreferredFont(settings.preferredFont)
     gitAutoCommitNonWorktree.value = settings.gitAutoCommitNonWorktree
     gitCommitTemplate.value = settings.gitCommitTemplate
+    terminalFontFamily.value = settings.terminalFontFamily ?? ''
+    terminalFontSize.value = settings.terminalFontSize === null ? '' : String(settings.terminalFontSize)
+    terminalCursorStyle.value = settings.terminalCursorStyle ?? 'block'
+    terminalCursorBlink.value = settings.terminalCursorBlink ?? true
+    terminalPrefs.hydrate({
+      fontFamily: settings.terminalFontFamily,
+      fontSize: settings.terminalFontSize,
+      cursorStyle: settings.terminalCursorStyle,
+      cursorBlink: settings.terminalCursorBlink,
+    })
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取全局设置'
   }
@@ -112,6 +131,10 @@ async function runPersist(): Promise<void> {
       preferredFont: preferredFont.value.trim() === '' ? null : preferredFont.value.trim(),
       gitAutoCommitNonWorktree: gitAutoCommitNonWorktree.value,
       gitCommitTemplate: gitCommitTemplate.value.trim() === '' ? null : gitCommitTemplate.value.trim(),
+      terminalFontFamily: terminalFontFamily.value.trim() === '' ? null : terminalFontFamily.value.trim(),
+      terminalFontSize: parseFontSize(terminalFontSize.value),
+      terminalCursorStyle: terminalCursorStyle.value,
+      terminalCursorBlink: terminalCursorBlink.value,
     })
     saved.value = true
   } catch (cause) {
@@ -138,6 +161,36 @@ function setSplitGranularity(value: GitSplitGranularity): void {
 function setWorktreeRetention(value: 'keep' | 'merge-and-delete'): void {
   if (worktreeRetention.value === value) return
   worktreeRetention.value = value
+  persist()
+}
+
+/** 字号输入归一化：非整数或越界（6..40）一律视为「跟随默认」，回 null。
+ *  `v-model` 在 type=number 上会直接给出 number，空串则给 ''，两种都要接住。 */
+function parseFontSize(input: string | number): number | null {
+  if (typeof input === 'number') return Number.isInteger(input) && input >= 6 && input <= 40 ? input : null
+  const parsed = Number.parseInt(input.trim(), 10)
+  return Number.isInteger(parsed) && parsed >= 6 && parsed <= 40 ? parsed : null
+}
+
+// 终端外观：输入即预览（改 store 立见效果，已开终端即时套用），change 时才写回服务端。
+// 预览走 watch 而不是 input 事件——v-model 与自定义 @input 的执行顺序没有保证，
+// 在 @input 里读 ref 可能读到上一次的值。
+watch([terminalFontFamily, terminalFontSize, terminalCursorStyle, terminalCursorBlink], () => {
+  terminalPrefs.set({
+    fontFamily: terminalFontFamily.value.trim() === '' ? null : terminalFontFamily.value.trim(),
+    fontSize: parseFontSize(terminalFontSize.value),
+    cursorStyle: terminalCursorStyle.value,
+    cursorBlink: terminalCursorBlink.value,
+  })
+})
+
+function persistTerminal(): void {
+  persist()
+}
+
+function setCursorStyle(value: TerminalCursorStyle): void {
+  if (terminalCursorStyle.value === value) return
+  terminalCursorStyle.value = value
   persist()
 }
 
@@ -263,6 +316,52 @@ async function logout(): Promise<void> {
                 @change="persistFont"
               />
               <small class="settings-field-hint">填入本机已安装的字体名称即全局优先生效（如：思源黑体、霞鹜文楷、JetBrains Sans）；未安装时自动回退默认栈。输入即预览，失焦保存。本应用不加载任何字体文件，字体全部来自你的系统。</small>
+            </label>
+            <label class="settings-field">
+              <span>终端字体</span>
+              <input
+                v-model="terminalFontFamily"
+                class="std-input"
+                placeholder="留空使用默认等宽栈"
+                maxlength="200"
+                aria-label="终端字体"
+                @change="persistTerminal"
+              />
+              <small class="settings-field-hint">终端专用等宽字体（如：Cascadia Mono、JetBrains Mono、Fira Code）。留空使用内置等宽栈；未安装时回退。汉字始终用内置 CJK 等宽回退保持 2 格对齐。</small>
+            </label>
+            <div class="settings-field">
+              <span>终端字号</span>
+              <input
+                v-model="terminalFontSize"
+                class="std-input"
+                type="number"
+                min="6"
+                max="40"
+                step="1"
+                placeholder="默认 12"
+                aria-label="终端字号"
+                @change="persistTerminal"
+              />
+              <small class="settings-field-hint">6–40 px，留空或越界按默认 12 计。改字号后终端会自动重新计算行列。</small>
+            </div>
+            <div class="settings-field">
+              <span>终端光标样式</span>
+              <div class="segmented segmented-three" role="radiogroup" aria-label="终端光标样式">
+                <button type="button" role="radio" :aria-checked="terminalCursorStyle === 'block'" :class="{ active: terminalCursorStyle === 'block' }" @click="setCursorStyle('block')">方块</button>
+                <button type="button" role="radio" :aria-checked="terminalCursorStyle === 'underline'" :class="{ active: terminalCursorStyle === 'underline' }" @click="setCursorStyle('underline')">下划线</button>
+                <button type="button" role="radio" :aria-checked="terminalCursorStyle === 'bar'" :class="{ active: terminalCursorStyle === 'bar' }" @click="setCursorStyle('bar')">竖线</button>
+              </div>
+              <small class="settings-field-hint">方块 / 下划线（_）/ 竖线。已打开的终端即时切换。</small>
+            </div>
+            <label class="settings-field settings-toggle">
+              <span class="settings-toggle-copy">
+                <span>终端光标闪烁</span>
+                <small class="settings-field-hint">关闭后光标常亮不闪。</small>
+              </span>
+              <span class="toggle-switch">
+                <input v-model="terminalCursorBlink" type="checkbox" @change="persistTerminal" />
+                <span class="toggle-slider" aria-hidden="true" />
+              </span>
             </label>
             <label class="settings-field settings-toggle">
               <span class="settings-toggle-copy">

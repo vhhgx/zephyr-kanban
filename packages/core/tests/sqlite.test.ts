@@ -246,17 +246,17 @@ describe('SQLite storage', () => {
 
   it('persists global settings with validation', () => {
     const core = createKanbanCore(':memory:')
-    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
+    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}', terminalFontFamily: null, terminalFontSize: null, terminalCursorStyle: null, terminalCursorBlink: null })
 
     // 危险档（无沙箱/全放行）只有回环或 admin 令牌可写：默认拒绝，显式 privileged 才放行。
     expect(() => core.settings.update({ codexSandbox: 'danger-full-access' })).toThrow('仅限本机或管理员令牌使用')
     expect(() => core.settings.update({ defaultPermissionModes: { codex: 'danger-full-access' } })).toThrow('仅限本机或管理员令牌使用')
 
     core.settings.update({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {} }, { allowDangerousPermissionModes: true })
-    expect(core.settings.get()).toEqual({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
+    expect(core.settings.get()).toEqual({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}', terminalFontFamily: null, terminalFontSize: null, terminalCursorStyle: null, terminalCursorBlink: null })
 
     core.settings.update({ codexSandbox: null, defaultAdapter: null })
-    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
+    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}', terminalFontFamily: null, terminalFontSize: null, terminalCursorStyle: null, terminalCursorBlink: null })
 
     // 非危险档不受特权限制。
     core.settings.update({ defaultPermissionModes: { codex: 'workspace-write' } })
@@ -279,6 +279,11 @@ describe('SQLite storage', () => {
     expect(() => core.settings.update({ gitAutoCommitNonWorktree: 'yes' as never })).toThrow('gitAutoCommitNonWorktree 必须是布尔值')
     // 模板必须是单行且不超长：换行会让 commit message 结构被破坏
     expect(() => core.settings.update({ gitCommitTemplate: 'a\nb' })).toThrow('提交模板必须是 200 字符以内的单行文本')
+    // 终端设置：字体名同样走 CSS 注入防线，字号限 6..40，光标样式限枚举。
+    expect(() => core.settings.update({ terminalFontFamily: 'Bad;Font' })).toThrow('终端字体名称不合法')
+    expect(() => core.settings.update({ terminalFontSize: 3 })).toThrow('终端字号必须是 6..40 之间的整数')
+    expect(() => core.settings.update({ terminalFontSize: 12.5 })).toThrow('终端字号必须是 6..40 之间的整数')
+    expect(() => core.settings.update({ terminalCursorStyle: 'bogus' as never })).toThrow('终端光标样式必须是')
 
     // 空值表示「回落到默认」：字体为 null，提交模板回到内置约定式提交头
     expect(core.settings.update({ preferredFont: '   ' }).preferredFont).toBeNull()
@@ -287,6 +292,11 @@ describe('SQLite storage', () => {
     expect(core.settings.update({ preferredFont: 'Fira Code' }).preferredFont).toBe('Fira Code')
     expect(core.settings.update({ gitAutoCommitNonWorktree: true }).gitAutoCommitNonWorktree).toBe(true)
     expect(core.settings.update({ defaultAdapter: '' }).defaultAdapter).toBeNull()
+
+    // 终端设置读写与回落。
+    expect(core.settings.update({ terminalFontFamily: 'JetBrains Mono', terminalFontSize: 14, terminalCursorStyle: 'bar', terminalCursorBlink: false }).terminalFontFamily).toBe('JetBrains Mono')
+    expect(core.settings.get()).toMatchObject({ terminalFontFamily: 'JetBrains Mono', terminalFontSize: 14, terminalCursorStyle: 'bar', terminalCursorBlink: false })
+    expect(core.settings.update({ terminalFontFamily: '   ', terminalFontSize: null, terminalCursorStyle: null, terminalCursorBlink: null })).toMatchObject({ terminalFontFamily: null, terminalFontSize: null, terminalCursorStyle: null, terminalCursorBlink: null })
     core.close()
   })
 

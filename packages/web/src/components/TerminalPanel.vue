@@ -4,6 +4,7 @@ import { Maximize2, TerminalSquare, X } from '@lucide/vue'
 import { Terminal } from '@xterm/xterm'
 import type { Project } from '@zephyr-kanban/core'
 import { clampToolWindowSize } from '../stores/windows.ts'
+import { useTerminalPrefsStore } from '../stores/terminal-prefs.ts'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
@@ -37,6 +38,32 @@ let terminal: Terminal | null = null
 let socket: WebSocket | null = null
 let observer: ResizeObserver | null = null
 const sessionId = ref<string | null>(props.sessionId ?? null)
+const terminalPrefs = useTerminalPrefsStore()
+
+/**
+ * IBM Plex Mono 无汉字字形；无论用户选哪种等宽字体，末尾都追加 tools.css 里 size-adjust 校正过的
+ * 'Zephyr CJK Mono'，让汉字恰好占 2 个西文单元格。用户字体未安装时也照常回退到内置栈。
+ */
+const TERMINAL_FONT_FALLBACK = "'Zephyr CJK Mono', 'SF Mono', Consolas, monospace"
+const DEFAULT_TERMINAL_FONT = "'IBM Plex Mono', 'Cascadia Mono', 'JetBrains Mono', 'Fira Code'"
+const DEFAULT_TERMINAL_FONT_SIZE = 12
+
+function resolveTerminalFontFamily(): string {
+  const custom = terminalPrefs.fontFamily?.trim()
+  return custom === undefined || custom === '' ? `${DEFAULT_TERMINAL_FONT}, ${TERMINAL_FONT_FALLBACK}` : `${JSON.stringify(custom)}, ${TERMINAL_FONT_FALLBACK}`
+}
+
+function resolveTerminalFontSize(): number {
+  return terminalPrefs.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE
+}
+
+function resolveCursorStyle(): 'block' | 'underline' | 'bar' {
+  return terminalPrefs.cursorStyle ?? 'block'
+}
+
+function resolveCursorBlink(): boolean {
+  return terminalPrefs.cursorBlink ?? true
+}
 
 // 平铺尺寸：以容器下发的值为准（切窗、自动最小化、视口变化都会重新下发），拖拽期间用本地值即时反馈。
 const size = ref({ width: props.tileWidth, height: props.tileHeight })
@@ -46,6 +73,9 @@ watch(() => [props.tileWidth, props.tileHeight] as const, ([width, height]) => {
 const resizable = computed(() => props.tileRight !== null)
 const panelStyle = computed(() => ({
   '--tool-layer': String(props.layer),
+  // 测量元素 / 输入法锚点文本框靠这两个变量与 xterm 的 fontFamily/fontSize 保持一致。
+  '--term-font-family': resolveTerminalFontFamily(),
+  '--term-font-size': `${resolveTerminalFontSize()}px`,
   ...(props.tileRight === null ? {} : {
     right: `${props.tileRight}px`,
     width: `${size.value.width}px`,
@@ -147,12 +177,13 @@ async function connect(): Promise<void> {
   await nextTick()
   if (host.value === null) return
   const instance = new Terminal({
-    cursorBlink: true,
-    // IBM Plex Mono 无汉字字形；回退到 tools.css 里用 size-adjust 校正过的 'Zephyr CJK Mono'，
-    // 让汉字恰好占 2 个西文单元格。否则汉字按比例字体度量（约 1.67 格），xterm 的网格、
-    // 光标与输入法合成框都会错位、并把终端往右撑。
-    fontFamily: "'IBM Plex Mono', 'Zephyr CJK Mono', 'SF Mono', Consolas, monospace",
-    fontSize: 12,
+    cursorBlink: resolveCursorBlink(),
+    cursorStyle: resolveCursorStyle(),
+    // IBM Plex Mono 无汉字字形；无论用户选哪种等宽字体，末尾都追加 tools.css 里 size-adjust
+    // 校正过的 'Zephyr CJK Mono'，让汉字恰好占 2 个西文单元格。否则汉字按比例字体度量
+    // （约 1.67 格），xterm 的网格、光标与输入法合成框都会错位、并把终端往右撑。
+    fontFamily: resolveTerminalFontFamily(),
+    fontSize: resolveTerminalFontSize(),
     theme: { background: '#121613', foreground: '#dce4dd', cursor: '#70d29b', selectionBackground: '#335a46' },
   })
   instance.open(host.value)
@@ -230,6 +261,20 @@ watch(projectId, value => {
   emit('projectChange', value)
   void connect()
 })
+
+// 终端外观偏好改动：已打开的终端即时套用；字体/字号变化会改单元格尺寸，需重算行列。
+watch(
+  () => [terminalPrefs.fontFamily, terminalPrefs.fontSize, terminalPrefs.cursorStyle, terminalPrefs.cursorBlink] as const,
+  ([, , cursorStyle, cursorBlink]) => {
+    if (terminal === null) return
+    terminal.options.fontFamily = resolveTerminalFontFamily()
+    terminal.options.fontSize = resolveTerminalFontSize()
+    terminal.options.cursorStyle = cursorStyle ?? 'block'
+    terminal.options.cursorBlink = cursorBlink ?? true
+    // 字体尺寸变了，测量元素要到下一帧才反映新值；重排后再 fit，列数才准。
+    void nextTick(() => requestAnimationFrame(() => fit()))
+  },
+)
 </script>
 
 <template>
