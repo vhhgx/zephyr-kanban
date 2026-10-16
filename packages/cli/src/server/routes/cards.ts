@@ -83,13 +83,16 @@ function gitOptions(body: { gitIsolation?: unknown; gitBranch?: unknown; gitBase
     && body.gitGranularity !== 'task' && body.gitGranularity !== 'feature' && body.gitGranularity !== 'document') {
     throw new DomainError('validation', 'gitGranularity must be task, feature or document')
   }
-  // 分支名格式在此前置校验：非法名称不得进入卡片（审计加固）。
+  // 分支名与基线格式在此前置校验：非法名称不得进入卡片，也不能被当成 argv 交给 git
+  // （`-` 开头的基线会被 git 解析成选项）。
   const gitBranch = typeof body.gitBranch === 'string' && body.gitBranch.trim() !== '' ? body.gitBranch.trim() : undefined
   if (gitBranch !== undefined) new GitService().assertValidBranch(gitBranch)
+  const gitBase = typeof body.gitBase === 'string' && body.gitBase.trim() !== '' ? body.gitBase.trim() : undefined
+  if (gitBase !== undefined) new GitService().assertValidBranch(gitBase)
   return {
     ...(body.gitIsolation === undefined ? {} : { gitIsolation: body.gitIsolation }),
     ...(gitBranch === undefined ? {} : { gitBranch }),
-    ...(typeof body.gitBase === 'string' && body.gitBase.trim() !== '' ? { gitBase: body.gitBase.trim() } : {}),
+    ...(gitBase === undefined ? {} : { gitBase }),
     ...(body.gitGranularity === undefined ? {} : { gitGranularity: body.gitGranularity }),
   }
 }

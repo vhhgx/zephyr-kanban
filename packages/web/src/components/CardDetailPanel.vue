@@ -109,7 +109,7 @@ const viewport = ref({ width: window.innerWidth, height: window.innerHeight })
 const positionRevision = ref(0)
 
 // 数据层：详情读取、忙碌/错误状态，以及「执行操作 → 重载详情 → 通知外层」的 action 包装。
-const { detail, busy, error, tagPool, columnNames, allowedTargets, load, action } = useCardDetail({
+const { detail, busy, error, tagPool, columnNames, allowedTargets, alreadyConverted, load, action } = useCardDetail({
   cardId: () => props.card.id,
   onLoaded: next => {
     syncForm()
@@ -139,8 +139,15 @@ const { liveOutput } = useCardLiveEvents({
   },
 })
 
-const canReview = computed(() => detail.value?.card.columnKey === 'review'
-  || (detail.value?.card.type === 'acceptance' && detail.value.card.columnKey === 'test'))
+// 审批按钮只对后端 `approve` 真正接受的卡型显示：requirement 审阅卡、文档审阅卡、
+// 知识提案卡，以及待在「待测试」列的验收卡。其它卡型被拖进待审阅列时后端会直接
+// 抛「Only requirement review cards can be approved」，按钮不该先给出去。
+const canReview = computed(() => {
+  const card = detail.value?.card ?? props.card
+  if (card.type === 'acceptance') return card.columnKey === 'test'
+  if (card.columnKey !== 'review') return false
+  return card.reviewKind !== null || card.type === 'requirement'
+})
 const activeExecution = computed(() => detail.value?.executions.some(item => item.status === 'pending' || item.status === 'running') ?? false)
 
 function columnName(key: string): string {
@@ -163,7 +170,12 @@ const sandboxIssue = computed(() => (latestExecution.value?.resultSummary ?? '')
 
 // 待审阅卡：正文是 Agent 产出的审阅文档，按 Markdown 只读渲染，不提供 Todo 转换。
 const isReviewCard = computed(() => (detail.value?.card.columnKey ?? props.card.columnKey) === 'review')
-const canConvertRequirement = computed(() => detail.value?.card.type === 'requirement' && detail.value.card.columnKey === 'backlog' && detail.value.card.body.trim().length > 0)
+// 「转换为需求文档」的后端前置条件：backlog 需求卡 + 正文非空 + **尚未转换过**
+// （看板上没有指向它的卡）。少了最后一条按钮会给出必然失败的入口。
+const canConvertRequirement = computed(() => detail.value?.card.type === 'requirement'
+  && detail.value.card.columnKey === 'backlog'
+  && detail.value.card.body.trim().length > 0
+  && !alreadyConverted.value)
 const renderedBody = ref('')
 const selectionQuote = ref<{ quote: string; x: number; y: number } | null>(null)
 const selectionComment = ref('')
@@ -523,7 +535,9 @@ async function moveTo(value: string): Promise<void> {
     emit('move', props.card.id, target)
     return
   }
-  await action(() => api.moveCard(props.card.id, target, uuid()).then(() => undefined))
+  // 详情面板改状态是显式人工动作，不是拖拽：写 'manual' 才能让活动流与
+  // transitions.triggered_by 如实反映来源。
+  await action(() => api.moveCard(props.card.id, target, uuid(), { triggeredBy: 'manual' }).then(() => undefined))
 }
 
 async function addComment(): Promise<void> {

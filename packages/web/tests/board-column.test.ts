@@ -1,7 +1,7 @@
-import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Card, Column } from '@zephyr-kanban/core'
 import BoardColumn from '../src/components/board/BoardColumn.vue'
+import { mountProbed } from './support/mount.ts'
 
 const column: Column = {
   id: 'column-release',
@@ -66,8 +66,8 @@ afterEach(() => {
 
 function mountColumn(cards: readonly Card[]) {
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
-  return mount(BoardColumn, {
-    attachTo: document.body,
+  // 事件断言走 support/mount.ts（当前 VTU 的 emitted() 不记录组件 emit）。
+  return mountProbed(BoardColumn, {
     props: {
       column,
       cards,
@@ -79,6 +79,7 @@ function mountColumn(cards: readonly Card[]) {
       projects: [{ id: 'project-1', name: 'Atlas', path: '/workspace/atlas', knowledgeDirectory: '', status: 'active', createdAt: 1, updatedAt: 1, revision: 0, devBranch: null }],
       cardActivity: {},
     },
+    events: ['createVersion', 'releaseVersion', 'open', 'move', 'reorder', 'archive', 'assign', 'unassign', 'moveAndAssign'],
   })
 }
 
@@ -105,8 +106,7 @@ describe('BoardColumn release column', () => {
     expect(wrapper.emitted('createVersion')).toEqual([[]])
 
     // 其它列没有这张触发卡（项目列的「添加项目」保持原样）。
-    const backlog = mount(BoardColumn, {
-      attachTo: document.body,
+    const backlog = mountProbed(BoardColumn, {
       props: {
         column: { ...column, id: 'column-backlog', key: 'backlog', name: '需求池' },
         cards: [],
@@ -118,6 +118,7 @@ describe('BoardColumn release column', () => {
         projects: [],
         cardActivity: {},
       },
+      events: ['createVersion', 'releaseVersion', 'open', 'move', 'reorder', 'archive', 'assign', 'unassign', 'moveAndAssign'],
     })
     expect(backlog.find('.create-version-card').exists()).toBe(false)
     expect(backlog.find('.add-project-card').exists()).toBe(false)

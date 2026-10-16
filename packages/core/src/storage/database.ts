@@ -25,6 +25,7 @@ import { ANNOTATION_CONTEXT_MIGRATION } from './migrations/022-annotation-contex
 import { REVIEW_SOURCE_URL_MIGRATION } from './migrations/023-review-source-url.js'
 import { REQUIREMENT_MESSAGE_CHANNEL_MIGRATION } from './migrations/024-requirement-message-channel.js'
 import { VERSION_CARD_MIGRATION } from './migrations/025-version-card.js'
+import { TRIGGER_GIT_BASE_MIGRATION } from './migrations/026-trigger-git-base.js'
 
 interface Migration {
   readonly version: number
@@ -57,49 +58,65 @@ export function migrateDatabase(database: KanbanDatabase): void {
     );
   `)
 
-  const current = database.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations').get() as {
-    version: number
-  }
+  // 按「该版本是否已登记」判断，而不是 `version <= MAX(version)`：增量迁移会在下面补记
+  // 12–25 号，用 MAX 比较会让未来新增的小于等于 25 的版本号被静默跳过（17 号还是空号）。
+  const applied = new Set(
+    (database.prepare('SELECT version FROM schema_migrations').all() as readonly { version: number }[])
+      .map(row => row.version),
+  )
   const apply = database.transaction((migration: Migration) => {
     database.exec(migration.sql)
     database.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
       .run(migration.version, migration.name, Date.now())
   })
 
-  let appliedVersion = current.version
   for (const migration of MIGRATIONS) {
-    if (migration.version <= appliedVersion) continue
+    if (applied.has(migration.version)) continue
     apply(migration)
-    appliedVersion = migration.version
   }
+
+  /**
+   * 增量迁移的通用执行器：单条语句失败不影响其余，但「列已存在」以外的错误必须抛出。
+   * 整段包在事务里 —— 历史实现是裸 `exec`，中途失败会留下半应用状态，而补列的守卫
+   * 只看第一列，于是「memo_analysis 加了、memo_format 没加」这类状态永远不再重试。
+   */
+  const runMigration = (sql: string): void => {
+    database.transaction(() => {
+      for (const statement of sql.split(';').map(item => item.trim()).filter(item => item !== '')) {
+        try {
+          database.exec(statement)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (!/duplicate column name/i.test(message)) throw error
+        }
+      }
+    })()
+  }
+  const hasColumn = (table: string, column: string): boolean =>
+    (database.pragma(`table_info(${table})`) as readonly { name: string }[]).some(item => item.name === column)
+  /** 目标列里有任意一列缺失就跑一次（脚本本身容忍已存在的列），从而自愈半应用的旧库。 */
+  const ensureColumns = (table: string, columns: readonly string[], sql: string): void => {
+    if (columns.every(column => hasColumn(table, column))) return
+    runMigration(sql)
+  }
+
   // Session tables are additive and kept outside the versioned list so older
   // databases receive them without changing the established schema version.
   database.exec(FEATURE_CARD_MIGRATION)
   // 卡片编号同样为增量迁移：ALTER 语句按列存在性幂等，回填与索引语句自身幂等。
-  const cardColumns = database.pragma('table_info(cards)') as readonly { name: string }[]
-  if (!cardColumns.some(column => column.name === 'card_number')) {
-    database.exec(CARD_NUMBER_MIGRATION)
-  } else {
-    database.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_project_number ON cards(project_id, card_number)')
-  }
+  ensureColumns('cards', ['card_number'], CARD_NUMBER_MIGRATION)
   // 011 曾被原地修改加入 checklist status 列而版本号未变，老库不会重放该语句；
-  // 这里按列存在性补齐，历史已完成项回填为 passed。
-  const checklistColumns = database.pragma('table_info(checklist_items)') as readonly { name: string }[]
-  if (!checklistColumns.some(column => column.name === 'status')) {
-    database.exec(`
+  // 这里按列存在性补齐，历史已完成项回填为 passed（该回填不可重复执行，故必须带守卫）。
+  if (!hasColumn('checklist_items', 'status')) {
+    runMigration(`
       ALTER TABLE checklist_items ADD COLUMN status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','passed','failed','na'));
       UPDATE checklist_items SET status = 'passed' WHERE completed = 1;
     `)
   }
   // 备忘分析字段同样是增量迁移：新库由 001+ 建出，老库按列存在性补齐。
-  if (!cardColumns.some(column => column.name === 'memo_analysis')) {
-    database.exec(MEMO_FIELDS_MIGRATION)
-  }
+  ensureColumns('cards', ['memo_analysis', 'memo_format'], MEMO_FIELDS_MIGRATION)
   // 知识条目的注入开关：INDEX.md 默认不注入。
-  const knowledgeColumns = database.pragma('table_info(knowledge_entries)') as readonly { name: string }[]
-  if (!knowledgeColumns.some(column => column.name === 'injected')) {
-    database.exec(KNOWLEDGE_INJECTED_MIGRATION)
-  }
+  ensureColumns('knowledge_entries', ['injected'], KNOWLEDGE_INJECTED_MIGRATION)
   // cards 的 type CHECK 白名单不含 memo 时整体重建表（SQLite 无法修改 CHECK）。
   // 重建须在 memo 列补齐之后执行，并临时关闭 foreign_keys（DROP 被引用表所必需）。
   const cardsDefinition = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'").get() as { sql: string }
@@ -112,38 +129,17 @@ export function migrateDatabase(database: KanbanDatabase): void {
     }
   }
   // 卡片 Git 隔离列：增量迁移，按列存在性幂等（须在表重建之后检查）。
-  const cardColumnsAfterRebuild = database.pragma('table_info(cards)') as readonly { name: string }[]
-  if (!cardColumnsAfterRebuild.some(column => column.name === 'git_branch')) {
-    database.exec(CARD_GIT_MIGRATION)
-  }
+  ensureColumns('cards', ['git_branch', 'worktree_path'], CARD_GIT_MIGRATION)
   // 多模型审查批次列：同样按列存在性幂等补齐。
-  const executionColumns = database.pragma('table_info(executions)') as readonly { name: string }[]
-  if (!executionColumns.some(column => column.name === 'review_batch_id')) {
-    database.exec(REVIEW_BATCH_MIGRATION)
-  }
-  const triggerColumns = database.pragma('table_info(triggers)') as readonly { name: string }[]
-  if (!triggerColumns.some(column => column.name === 'review_adapters_json')) {
-    database.exec(REVIEW_TRIGGER_ADAPTERS_MIGRATION)
-  }
-  const projectColumns = database.pragma('table_info(projects)') as readonly { name: string }[]
-  if (!projectColumns.some(column => column.name === 'dev_branch')) {
-    database.exec(PROJECT_DEV_BRANCH_MIGRATION)
-  }
-  if (!cardColumnsAfterRebuild.some(column => column.name === 'review_batch_id')) {
-    database.exec(CARD_REVIEW_BATCH_MIGRATION)
-  }
-  const reviewColumns = database.pragma('table_info(document_reviews)') as readonly { name: string }[]
-  if (!reviewColumns.some(column => column.name === 'source_url')) {
-    database.exec(REVIEW_SOURCE_URL_MIGRATION)
-  }
-  const annotationColumns = database.pragma('table_info(document_annotations)') as readonly { name: string }[]
-  if (!annotationColumns.some(column => column.name === 'context_before')) {
-    database.exec(ANNOTATION_CONTEXT_MIGRATION)
-  }
-  const requirementMessageColumns = database.pragma('table_info(requirement_session_messages)') as readonly { name: string }[]
-  if (!requirementMessageColumns.some(column => column.name === 'channel')) {
-    database.exec(REQUIREMENT_MESSAGE_CHANNEL_MIGRATION)
-  }
+  ensureColumns('executions', ['review_batch_id', 'review_role'], REVIEW_BATCH_MIGRATION)
+  ensureColumns('triggers', ['review_adapters_json'], REVIEW_TRIGGER_ADAPTERS_MIGRATION)
+  ensureColumns('projects', ['dev_branch'], PROJECT_DEV_BRANCH_MIGRATION)
+  ensureColumns('cards', ['review_batch_id'], CARD_REVIEW_BATCH_MIGRATION)
+  ensureColumns('document_reviews', ['source_url'], REVIEW_SOURCE_URL_MIGRATION)
+  ensureColumns('document_annotations', ['context_before', 'context_after'], ANNOTATION_CONTEXT_MIGRATION)
+  ensureColumns('requirement_session_messages', ['channel'], REQUIREMENT_MESSAGE_CHANNEL_MIGRATION)
+  // 触发器 Git 基线列：per-trigger 持久化，排队/恢复执行不再丢失显式基线。
+  ensureColumns('triggers', ['git_base'], TRIGGER_GIT_BASE_MIGRATION)
   // 版本容器卡：cards.type 白名单不含 version 时整体重建表并追加 version_card_id
   // （须在 016/021 的增量列补齐之后执行，INSERT ... SELECT 直接引用它们）。
   const cardsDefinitionForVersion = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'").get() as { sql: string }
@@ -176,6 +172,7 @@ const ADDITIVE_MIGRATIONS: readonly (readonly [number, string])[] = [
   [23, 'review-source-url'],
   [24, 'requirement-message-channel'],
   [25, 'version-card'],
+  [26, 'trigger-git-base'],
 ]
 
 export function openDatabase(filename: string): KanbanDatabase {

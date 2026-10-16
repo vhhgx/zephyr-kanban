@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Card } from '../domain/card.js'
 import { DomainError } from '../domain/errors.js'
-import { suggestBranchName, worktreeSlug, ZEPHYR_DIR, WORKTREES_SUBDIR } from '../domain/git.js'
+import { isValidRefName, suggestBranchName, worktreeSlug, ZEPHYR_DIR, WORKTREES_SUBDIR } from '../domain/git.js'
 import { worktreesDirectoryFor } from './project-layout.js'
 
 export interface GitInfo {
@@ -80,10 +80,13 @@ export class GitService {
   createBranch(repoPath: string, branch: string, base?: string): void {
     const trimmed = branch.trim()
     this.assertValidBranch(trimmed)
+    // 基线同样要过格式校验：它会作为 argv 直接交给 git，`-` 开头的值会被当成选项解析。
+    const baseRef = base?.trim() ?? ''
+    if (baseRef !== '') this.assertValidBranch(baseRef)
     if (this.branchExists(repoPath, trimmed)) {
       throw new DomainError('conflict', '分支已存在', { branch: trimmed })
     }
-    const result = this.git(['branch', trimmed, base?.trim() || this.defaultBase(repoPath) || 'HEAD'], repoPath)
+    const result = this.git(['branch', trimmed, baseRef !== '' ? baseRef : this.defaultBase(repoPath) || 'HEAD'], repoPath)
     if (result.status !== 0) {
       throw new DomainError('conflict', `创建分支失败：${result.stderr.trim() || result.stdout.trim()}`, { branch: trimmed })
     }
@@ -169,7 +172,7 @@ export class GitService {
 
   /** 分支名格式校验：在写库/建树前统一调用，非法名称不得进入卡片。 */
   assertValidBranch(branch: string): void {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes('..') || branch.endsWith('/')) {
+    if (!isValidRefName(branch)) {
       throw new DomainError('validation', '分支名不合法', { branch })
     }
   }
@@ -182,10 +185,13 @@ export class GitService {
   createWorktree(repoPath: string, branch: string, base?: string): string {
     const trimmed = branch.trim()
     this.assertValidBranch(trimmed)
+    // 基线同样过格式校验（会被当成 argv 交给 git），显式基线优先于自动探测。
+    const requestedBase = base?.trim() ?? ''
+    if (requestedBase !== '') this.assertValidBranch(requestedBase)
     const worktreePath = this.worktreePathFor(repoPath, trimmed)
     if (this.worktreeExists(worktreePath)) return worktreePath
     mkdirSync(worktreesDirectoryFor(repoPath), { recursive: true })
-    const baseRef = base?.trim() || this.defaultBase(repoPath) || 'HEAD'
+    const baseRef = requestedBase !== '' ? requestedBase : this.defaultBase(repoPath) || 'HEAD'
     const args = this.branchExists(repoPath, trimmed)
       ? ['worktree', 'add', worktreePath, trimmed]
       : ['worktree', 'add', '-b', trimmed, worktreePath, baseRef]

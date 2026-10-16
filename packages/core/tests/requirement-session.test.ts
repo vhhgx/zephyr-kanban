@@ -27,4 +27,18 @@ describe('RequirementSessionService', () => {
     expect(() => core.requirementSessions.updateMessage(session.id, 'missing-message', '内容')).toThrow('Requirement session message not found')
     core.close()
   })
+
+  it('validates session status and project before writing to the database', () => {
+    core = createKanbanCore(':memory:', { id: ids(), now: () => 2_000 })
+    const session = core.requirementSessions.create(null, '校验会话')
+
+    // 越界状态与不存在的会话都必须是可读的领域错误，不能撞上 SQLite CHECK 变成 500
+    expect(() => core.requirementSessions.update(session.id, 'bogus' as never, '草稿')).toThrow('Requirement session status is invalid')
+    expect(() => core.requirementSessions.update('missing-session', 'formed', '草稿')).toThrow('Requirement session not found')
+    expect(() => core.requirementSessions.get('missing-session')).toThrow('Requirement session not found')
+    expect(() => core.requirementSessions.create('missing-project', '悬空项目')).toThrow('Project not found')
+
+    expect(core.requirementSessions.update(session.id, 'formed', '草稿正文').status).toBe('formed')
+    core.close()
+  })
 })

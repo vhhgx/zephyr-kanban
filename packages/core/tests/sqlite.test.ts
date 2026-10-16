@@ -37,8 +37,8 @@ describe('SQLite storage', () => {
       'transitions',
       'triggers',
     ]))
-    // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史（含 016 卡片 Git、018 审查批次、025 版本容器卡等）。
-    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 25 })
+    // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史（含 016 卡片 Git、018 审查批次、025 版本容器卡、026 触发器 Git 基线等）。
+    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 26 })
     core.close()
   })
 
@@ -248,15 +248,45 @@ describe('SQLite storage', () => {
     const core = createKanbanCore(':memory:')
     expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
 
-    core.settings.update({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {} })
+    // 危险档（无沙箱/全放行）只有回环或 admin 令牌可写：默认拒绝，显式 privileged 才放行。
+    expect(() => core.settings.update({ codexSandbox: 'danger-full-access' })).toThrow('仅限本机或管理员令牌使用')
+    expect(() => core.settings.update({ defaultPermissionModes: { codex: 'danger-full-access' } })).toThrow('仅限本机或管理员令牌使用')
+
+    core.settings.update({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {} }, { allowDangerousPermissionModes: true })
     expect(core.settings.get()).toEqual({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
 
     core.settings.update({ codexSandbox: null, defaultAdapter: null })
     expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}' })
 
+    // 非危险档不受特权限制。
+    core.settings.update({ defaultPermissionModes: { codex: 'workspace-write' } })
+    expect(core.settings.get().defaultPermissionModes).toEqual({ codex: 'workspace-write' })
+
     expect(() => core.settings.update({ codexSandbox: 'bogus' as never })).toThrow('Codex 沙箱模式必须是')
     expect(() => core.settings.update({ gitSplitGranularity: 'bogus' as never })).toThrow('工作树拆分维度必须是')
     expect(() => core.settings.update({ worktreeRetention: 'bogus' as never })).toThrow('工作树留存策略必须是')
+    core.close()
+  })
+
+  it('validates the remaining settings fields and normalizes empty values', () => {
+    const core = createKanbanCore(':memory:')
+
+    expect(() => core.settings.update({ defaultAdapter: 'Bad Name' })).toThrow('默认 CLI Agent 必须是合法的 adapter 类型名')
+    expect(() => core.settings.update({ gitGuideDismissed: 'yes' as never })).toThrow('gitGuideDismissed 必须是布尔值')
+    expect(() => core.settings.update({ defaultPermissionModes: [] as never })).toThrow('默认权限模式必须是对象')
+    expect(() => core.settings.update({ defaultPermissionModes: { codex: '' } })).toThrow('默认权限模式的键或值不合法')
+    expect(() => core.settings.update({ preferredFont: 'Bad;Font' })).toThrow('字体名称不合法')
+    expect(() => core.settings.update({ gitAutoCommitNonWorktree: 'yes' as never })).toThrow('gitAutoCommitNonWorktree 必须是布尔值')
+    // 模板必须是单行且不超长：换行会让 commit message 结构被破坏
+    expect(() => core.settings.update({ gitCommitTemplate: 'a\nb' })).toThrow('提交模板必须是 200 字符以内的单行文本')
+
+    // 空值表示「回落到默认」：字体为 null，提交模板回到内置约定式提交头
+    expect(core.settings.update({ preferredFont: '   ' }).preferredFont).toBeNull()
+    expect(core.settings.update({ gitCommitTemplate: '   ' }).gitCommitTemplate).toBe('{type}({scope}): {title}')
+    expect(core.settings.update({ gitCommitTemplate: 'fix({scope}): {title}' }).gitCommitTemplate).toBe('fix({scope}): {title}')
+    expect(core.settings.update({ preferredFont: 'Fira Code' }).preferredFont).toBe('Fira Code')
+    expect(core.settings.update({ gitAutoCommitNonWorktree: true }).gitAutoCommitNonWorktree).toBe(true)
+    expect(core.settings.update({ defaultAdapter: '' }).defaultAdapter).toBeNull()
     core.close()
   })
 
@@ -324,7 +354,7 @@ describe('SQLite storage', () => {
     expect(after.repository.getCard(task.id)).toMatchObject({ title: 'Legacy task', columnKey: 'ready', versionCardId: null })
     const version = after.cards.create({ projectId: project.id, type: 'version', title: 'v2.0' })
     expect(version).toMatchObject({ title: '2.0.0', columnKey: 'release' })
-    expect(after.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 25 })
+    expect(after.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 26 })
     after.close()
   })
 })

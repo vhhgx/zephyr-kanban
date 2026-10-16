@@ -1,5 +1,7 @@
 import { ref, type Ref } from 'vue'
 import type { ColumnKey } from '@zephyr-kanban/core'
+import { COLUMN_KEYS } from '@zephyr-kanban/core/domain/column'
+import { canMoveCard } from '@zephyr-kanban/core/domain/state-machine'
 import { api, type CardDetail } from '../../api/client.ts'
 
 export interface UseCardDetailOptions {
@@ -16,6 +18,8 @@ export interface CardDetailStore {
   readonly tagPool: Ref<readonly string[]>
   readonly columnNames: Ref<Record<string, string>>
   readonly allowedTargets: Ref<readonly ColumnKey[]>
+  /** 本卡是否已经转换过（看板上已有指向它的卡）：与后端 convertRequirementToDocument 的判据一致。 */
+  readonly alreadyConverted: Ref<boolean>
   load: () => Promise<void>
   action: (operation: () => Promise<void>) => Promise<void>
 }
@@ -28,6 +32,7 @@ export function useCardDetail(options: UseCardDetailOptions): CardDetailStore {
   const tagPool = ref<readonly string[]>([])
   const columnNames = ref<Record<string, string>>({})
   const allowedTargets = ref<readonly ColumnKey[]>([])
+  const alreadyConverted = ref(false)
 
   async function load(): Promise<void> {
     error.value = null
@@ -36,7 +41,10 @@ export function useCardDetail(options: UseCardDetailOptions): CardDetailStore {
       detail.value = next
       tagPool.value = [...new Set(board.cards.flatMap(item => item.tags))]
       columnNames.value = Object.fromEntries(board.columns.map(column => [column.key, column.name]))
-      allowedTargets.value = board.allowedTransitions[next.card.columnKey]
+      // 与后端同一个状态机判据（含版本卡等按卡型才有的限制），不再只查静态列矩阵。
+      allowedTargets.value = COLUMN_KEYS.filter(key => canMoveCard(next.card, key))
+      // 后端 `convertRequirementToDocument` 用「看板上没有指向本卡的卡」判定已转换。
+      alreadyConverted.value = board.cards.some(card => card.sourceCardId === next.card.id)
       options.onLoaded?.(next)
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '无法读取卡片'
@@ -58,5 +66,5 @@ export function useCardDetail(options: UseCardDetailOptions): CardDetailStore {
     }
   }
 
-  return { detail, busy, error, tagPool, columnNames, allowedTargets, load, action }
+  return { detail, busy, error, tagPool, columnNames, allowedTargets, alreadyConverted, load, action }
 }

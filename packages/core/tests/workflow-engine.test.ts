@@ -1304,4 +1304,352 @@ describe('WorkflowEngine', () => {
     expect(core.repository.getCard(second.id)?.columnKey).toBe('test')
     core.close()
   })
+
+  it('does not let a plain move out of the review column skip the approval side effects', async () => {
+    const { core, project } = fixture()
+    const requirement = core.cards.create({ projectId: project.id, type: 'requirement', title: 'Audit export' })
+    await core.workflow.move(requirement.id, { toColumnKey: 'review', requestId: 'to-review' })
+
+    // 直连 transitions（write scope）也走 workflow.move：到不了 done，也不再触发拆卡
+    await expect(core.workflow.move(requirement.id, { toColumnKey: 'done', requestId: 'sneak-done' }))
+      .rejects.toThrow('Cannot move card from review to done')
+    await expect(core.workflow.move(requirement.id, { toColumnKey: 'ready', requestId: 'sneak-ready' }))
+      .rejects.toThrow('Cannot move card from review to ready')
+    expect(core.repository.getCard(requirement.id)?.columnKey).toBe('review')
+    expect(core.repository.findCardsBySource(requirement.id, 'task')).toHaveLength(0)
+
+    // 审批动作仍然放行，并且照常拆卡
+    core.workflow.approve(requirement.id, 'approve-requirement')
+    await core.workflow.waitForIdle()
+    expect(core.repository.getCard(requirement.id)?.columnKey).toBe('ready')
+    expect(core.repository.findCardsBySource(requirement.id, 'task')).toHaveLength(1)
+    core.close()
+  })
+
+  it('replays an acceptance approval for the same request id instead of duplicating side effects', async () => {
+    const { core, project } = fixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Ship export', acceptanceCriteria: 'Tests pass' })
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-1' })
+    await core.workflow.waitForIdle()
+    const acceptance = core.repository.findCardsBySource(card.id, 'acceptance')[0]!
+    expect(acceptance.columnKey).toBe('test')
+
+    const first = core.workflow.approve(acceptance.id, 'approve-once')
+    expect(first.replayed).toBe(false)
+    const second = core.workflow.approve(acceptance.id, 'approve-once')
+
+    // 同 requestId 重放：不再重复落评论与验收事件，且明确标记为回放
+    expect(second.replayed).toBe(true)
+    expect(core.repository.listComments(card.id).filter(comment => comment.body.startsWith('[验收通过]'))).toHaveLength(1)
+    expect(core.repository.listCardChanges(card.id).filter(change => change.action === 'acceptance.passed')).toHaveLength(1)
+    expect(core.repository.getCard(card.id)?.columnKey).toBe('release')
+    core.close()
+  })
+
+  it('replays an acceptance rejection for the same request id instead of duplicating feedback', async () => {
+    const { core, project } = fixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Ship export', acceptanceCriteria: 'Tests pass' })
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-1' })
+    await core.workflow.waitForIdle()
+    const acceptance = core.repository.findCardsBySource(card.id, 'acceptance')[0]!
+
+    core.workflow.reject(acceptance.id, 'reject-once', '返工：导出列缺失', { resumeDevelopment: false })
+    core.workflow.reject(acceptance.id, 'reject-once', '返工：导出列缺失', { resumeDevelopment: false })
+    await core.workflow.waitForIdle()
+
+    expect(core.repository.listComments(card.id).filter(comment => comment.body.startsWith('[验收驳回]'))).toHaveLength(1)
+    expect(core.repository.listCardChanges(card.id).filter(change => change.action === 'acceptance.rejected')).toHaveLength(1)
+    core.close()
+  })
+
+  it('releases only the cards that belong to no version container', async () => {
+    const { core, project } = fixture()
+    const loose = core.cards.create({ projectId: project.id, type: 'task', title: 'Loose release' })
+    const version = core.cards.create({ projectId: project.id, type: 'version', title: '1.4.0' })
+    const member = core.cards.create({ projectId: project.id, type: 'task', title: 'Batched release', versionCardId: version.id })
+
+    // 三张卡都在待发布列
+    for (const id of [loose.id, member.id]) {
+      core.repository.updateCardColumn(id, 'release', 10, 2_000)
+    }
+
+    const released = core.workflow.releaseProject(project.id, 'release-loose')
+    expect(released.map(card => card.id)).toEqual([loose.id])
+    expect(core.repository.getCard(version.id)?.columnKey).toBe('release')
+    expect(core.repository.getCard(member.id)?.columnKey).toBe('release')
+    core.close()
+  })
+
+  it('refuses to release or approve on a paused project', async () => {
+    const { core, project } = fixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Paused release' })
+    core.repository.updateCardColumn(card.id, 'release', 10, 2_000)
+    core.projects.setStatus(project.id, 'paused')
+
+    expect(() => core.workflow.releaseProject(project.id, 'paused-release')).toThrow('Project is not active')
+
+    const acceptance = core.cards.create({ projectId: project.id, type: 'acceptance', title: '验收：暂停项目', columnKey: 'test' })
+    expect(() => core.workflow.approve(acceptance.id, 'paused-approve')).toThrow('Project is not active')
+    core.close()
+  })
+
+  it('cancels failed development triggers that would otherwise be auto-retried', async () => {
+    // 不注册任何 adapter：开发触发器必然失败，且仍在重试配额内
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'missing' })
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-cancel-failed-'))
+    directories.push(directory)
+    const project = core.projects.create({ name: 'Retry', path: directory })
+    core.knowledge.initialize(project.id)
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Failing task' })
+
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-fail' })
+    await core.workflow.waitForIdle()
+    const failed = core.repository.listOpenTriggersForCard(card.id)
+    expect(failed).toHaveLength(1)
+    expect(failed[0]?.status).toBe('failed')
+
+    // 用户取消：failed 触发器也要一并终结，否则项目一空闲就会被 advanceQueue 自动重跑
+    expect(core.workflow.cancelQueued(card.id)).toBe(1)
+    expect(core.repository.listOpenTriggersForCard(card.id)).toHaveLength(0)
+    expect(core.repository.getCard(card.id)?.columnKey).toBe('ready')
+    core.close()
+  })
+
+  it('freezes the worktree base on the trigger and rejects a reused key with a different base', async () => {
+    const { core, project } = fixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Base plumbing' })
+
+    // 执行时的缺省基线就是从触发器解析的，因此基线必须随触发器冻结（排队/恢复后仍在）。
+    core.workflow.continue(card.id, 'continue-base', { gitBase: 'release/2.0' })
+    await core.workflow.waitForIdle()
+    expect(core.repository.getTriggerByIdempotencyKey('continue-base')).toMatchObject({ gitBase: 'release/2.0' })
+
+    // 同一幂等键换另一条基线必须冲突：否则排队中的执行会被静默换基线，diff 范围跟着变。
+    expect(() => core.workflow.continue(card.id, 'continue-base', { gitBase: 'main' }))
+      .toThrow('Trigger key was reused for another action')
+    core.close()
+  })
+
+  it('cuts the worktree from the requested base rather than the project dev branch', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-gitbase-'))
+    directories.push(directory)
+    execSync('git init -b main', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd: directory, stdio: 'ignore' })
+    execSync('git branch baseline', { cwd: directory, stdio: 'ignore' })
+    execSync('git -c user.email=test@example.com -c user.name=test commit --allow-empty -m on-main', { cwd: directory, stdio: 'ignore' })
+    const baselineTip = execSync('git rev-parse baseline', { cwd: directory, encoding: 'utf8' }).trim()
+    const mainTip = execSync('git rev-parse main', { cwd: directory, encoding: 'utf8' }).trim()
+    expect(baselineTip).not.toBe(mainTip)
+
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    const adapter = new FakeAdapter()
+    core.workflow.registerAdapter(adapter)
+    const project = core.projects.create({ name: 'Repo', path: directory })
+    core.knowledge.initialize(project.id)
+    // 开发主分支设为 main：显式基线必须覆盖它，否则断言会看到 mainTip
+    core.projects.setDevBranch(project.id, 'main')
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Based worktree' })
+
+    await core.workflow.move(card.id, { toColumnKey: 'dev', requestId: 'dev-base', gitIsolation: 'worktree', gitBase: 'baseline' })
+    await core.workflow.waitForIdle()
+
+    const worktreePath = core.repository.getCard(card.id)!.worktreePath!
+    expect(execSync('git rev-parse HEAD', { cwd: worktreePath, encoding: 'utf8' }).trim()).toBe(baselineTip)
+    // 触发器同时冻结了这条基线，供后续恢复/重试使用
+    const devTransition = core.repository.listTransitions(card.id).find(transition => transition.toColumnKey === 'dev')!
+    expect(core.repository.getTriggerByIdempotencyKey(`transition:${devTransition.id}:run_development`))
+      .toMatchObject({ gitBase: 'baseline' })
+    core.close()
+  })
+
+  it('digests a memo into a summary and a one-time checklist', async () => {
+    const { core, adapter, project } = fixture()
+    const memo = core.cards.create({ projectId: project.id, type: 'memo', title: '导出脚本备忘', columnKey: 'backlog' })
+
+    adapter.summaryOverride = '<<<MEMO_DIGEST>>>{"summary":"记录导出脚本的待办","format":"checklist","items":["补导出脚本","加参数校验"]}<<<END_MEMO_DIGEST>>>'
+    core.workflow.digestMemo(memo.id, 'memo-1')
+    await core.workflow.waitForIdle()
+
+    expect(core.repository.getCard(memo.id)).toMatchObject({ memoAnalysis: '记录导出脚本的待办', memoFormat: 'checklist' })
+    expect(core.cards.checklist(memo.id).map(item => item.title)).toEqual(['补导出脚本', '加参数校验'])
+
+    // 再分析一轮：已有清单不再追加，避免重复条目
+    adapter.summaryOverride = '<<<MEMO_DIGEST>>>{"summary":"记录导出脚本的待办（补充）","format":"checklist","items":["又一条"]}<<<END_MEMO_DIGEST>>>'
+    core.workflow.digestMemo(memo.id, 'memo-2')
+    await core.workflow.waitForIdle()
+    expect(core.cards.checklist(memo.id)).toHaveLength(2)
+    expect(core.repository.getCard(memo.id)?.memoAnalysis).toBe('记录导出脚本的待办（补充）')
+    core.close()
+  })
+
+  it('digests a memo as plain text and rejects digests outside the backlog column', async () => {
+    const { core, adapter, project } = fixture()
+    adapter.summaryOverride = '<<<MEMO_DIGEST>>>{"summary":"只是一段想法","format":"text"}<<<END_MEMO_DIGEST>>>'
+    const memo = core.cards.create({ projectId: project.id, type: 'memo', title: '想法', columnKey: 'backlog' })
+
+    core.workflow.digestMemo(memo.id, 'memo-text')
+    await core.workflow.waitForIdle()
+    expect(core.repository.getCard(memo.id)).toMatchObject({ memoAnalysis: '只是一段想法', memoFormat: 'text' })
+    expect(core.cards.checklist(memo.id)).toHaveLength(0)
+
+    // 已在其它列的备忘不再重复分析（校验发生在执行内，触发器以失败收场）
+    core.repository.updateCardColumn(memo.id, 'ready', 0, 3_000)
+    core.workflow.digestMemo(memo.id, 'memo-outside')
+    await core.workflow.waitForIdle()
+    expect(core.repository.listOpenTriggersForCard(memo.id).some(trigger => trigger.lastError?.includes('backlog memo card')))
+      .toBe(true)
+    expect(core.repository.getCard(memo.id)?.memoAnalysis).toBe('只是一段想法')
+    core.close()
+  })
+
+  it('reports missing cards, projects and executions through domain errors', async () => {
+    const { core, project } = fixture()
+    // 卡片不存在与卡片没有活跃执行都不是「成功」，分别给出可读的领域错误
+    await expect(core.workflow.stop('missing-card')).rejects.toThrow('Card has no active execution')
+    expect(() => core.workflow.executions('missing-card')).toThrow('Card not found')
+    expect(() => core.workflow.projectExecutions('missing-project')).toThrow('Project not found')
+    expect(() => core.workflow.reviewProject('missing-project')).toThrow('Project not found')
+    expect(() => core.workflow.releaseProject('missing-project', 'release-missing')).toThrow('Project not found')
+
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'No execution' })
+    await expect(core.workflow.stop(card.id)).rejects.toThrow('Card has no active execution')
+
+    // 非版本容器卡不能按版本发布
+    expect(() => core.workflow.releaseVersion(card.id, 'release-card')).toThrow('只能发布版本容器卡')
+    core.close()
+  })
+
+  it('refuses approvals and reviews that the card state does not allow', async () => {
+    const { core, project } = fixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Not awaiting review' })
+    expect(() => core.workflow.approve(card.id, 'approve-early')).toThrow('Card is not awaiting approval')
+    expect(() => core.workflow.reject(card.id, 'reject-early', '意见')).toThrow('Card is not awaiting review')
+
+    const requirement = core.cards.create({ projectId: project.id, type: 'requirement', title: 'Export' })
+    await core.workflow.move(requirement.id, { toColumnKey: 'review', requestId: 'to-review' })
+    expect(() => core.workflow.reject(requirement.id, 'reject-blank', '   ')).toThrow('Rejection feedback is required')
+
+    // 暂停项目不得发起审查
+    core.projects.setStatus(project.id, 'paused')
+    expect(() => core.workflow.reviewProject(project.id, 'paused-review')).toThrow('Project is not active')
+    core.close()
+  })
+
+  it('validates release targets of version containers', async () => {
+    const { core, project } = fixture()
+    const version = core.cards.create({ projectId: project.id, type: 'version', title: '1.0.0' })
+    core.workflow.releaseVersion(version.id, 'release-version')
+    expect(core.repository.getCard(version.id)?.columnKey).toBe('done')
+    // 已发布的容器不能再发布一次
+    expect(() => core.workflow.releaseVersion(version.id, 'release-version-again')).toThrow('该版本不在待发布列')
+    core.close()
+  })
+
+  it('records a trace when a shipped card is sent back from done', async () => {
+    const { core, project } = fixture()
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Back to backlog' })
+    core.repository.updateCardColumn(card.id, 'done', 10, 2_000)
+
+    // done → 需求池 是回退而非新进展：必须留痕，否则统计与回溯看不出「曾上线又被打回」
+    await core.workflow.move(card.id, { toColumnKey: 'backlog', requestId: 'done-back' })
+    expect(core.repository.listComments(card.id).map(comment => comment.body))
+      .toContain('[已上线回流] 卡片从「已上线」退回「需求池」。')
+
+    // 同 requestId 重放不重复留痕
+    await core.workflow.move(card.id, { toColumnKey: 'backlog', requestId: 'done-back' })
+    expect(core.repository.listComments(card.id).filter(comment => comment.body.startsWith('[已上线回流]'))).toHaveLength(1)
+
+    // 普通前进（ready → dev）不留这条痕
+    const forward = core.cards.create({ projectId: project.id, type: 'task', title: 'Forward' })
+    await core.workflow.move(forward.id, { toColumnKey: 'dev', requestId: 'forward-dev' })
+    await core.workflow.waitForIdle()
+    expect(core.repository.listComments(forward.id).some(comment => comment.body.startsWith('[已上线回流]'))).toBe(false)
+    core.close()
+  })
+
+  it('restores an archived defect card before refreshing it when re-reported', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-rereview-archive-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'auditA' })
+    const report = (title: string) =>
+      `<<<PROJECT_REVIEW>>>${JSON.stringify({ overview: '概览', bugs: [{ title, body: '证据', acceptanceCriteria: '已验证', priority: 'high', sources: ['auditA', 'auditB'] }] })}<<<END_PROJECT_REVIEW>>>`
+    const makeAdapter = (type: string, summary: string) => ({
+      type,
+      async run(_t: any, _c: any, _ctx: any, onEvent: any) {
+        onEvent({ type: 'session', sessionId: `${type}-s` })
+        return { sessionId: `${type}-s`, completed: Promise.resolve({ summary, exitCode: 0, inputTokens: 1, outputTokens: 1, tokenEstimated: false }) }
+      },
+      async resume(_s: any, t: any, c: any, ctx: any, e: any) { return await this.run(t, c, ctx, e) },
+      async stop() {},
+    }) as AgentAdapter
+    core.workflow.registerAdapter(makeAdapter('auditA', report('缓存竞争')))
+    core.workflow.registerAdapter(makeAdapter('auditB', report('缓存竞争')))
+    core.workflow.registerAdapter(makeAdapter('arbiter', report('缓存竞争')))
+
+    const project = core.projects.create({ name: 'Re', path: directory })
+    core.knowledge.initialize(project.id)
+    const projectCard = core.repository.getBoard(project.id)!.cards.find(card => card.type === 'project')!
+    core.workflow.reviewProject(project.id, 'review-1', { adapterTypes: ['auditA', 'auditB'], arbiterAdapter: 'arbiter' })
+    await core.workflow.waitForIdle()
+    const bug = core.repository.findCardsBySource(projectCard.id, 'bug')[0]!
+    core.cards.archive(bug.id)
+
+    // 归档卡再被报告：必须先 restore 再刷新（update 拒绝归档卡），并留下复活评论
+    core.workflow.reviewProject(project.id, 'review-2', { adapterTypes: ['auditA', 'auditB'], arbiterAdapter: 'arbiter' })
+    await core.workflow.waitForIdle()
+    expect(core.repository.getCard(bug.id)).toMatchObject({ archivedAt: null, body: '证据' })
+    expect(core.repository.listComments(bug.id).some(comment => comment.body.includes('复活'))).toBe(true)
+    core.close()
+  })
+
+  it('re-orchestrates an interrupted review batch instead of degrading it to one audit report', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-batch-recover-'))
+    directories.push(directory)
+    const databaseFile = join(directory, 'kanban.sqlite')
+    const reviewReport = (overview: string, title: string): string =>
+      `<<<PROJECT_REVIEW>>>${JSON.stringify({ overview, bugs: [{ title, body: '证据', acceptanceCriteria: '已验证', priority: 'high', sources: ['auditA', 'auditB'] }] })}<<<END_PROJECT_REVIEW>>>`
+
+    // 第一次运行：两个 audit 挂起不返回，模拟「批次跑到一半服务重启」
+    const first = createKanbanCore(databaseFile, { defaultAdapter: 'auditA' })
+    for (const type of ['auditA', 'auditB', 'arbiter']) {
+      first.workflow.registerAdapter(Object.assign(new BlockingAdapter(), { type }))
+    }
+    const project = first.projects.create({ name: 'Batch', path: directory })
+    first.knowledge.initialize(project.id)
+    const projectCard = first.repository.getBoard(project.id)!.cards.find(card => card.type === 'project')!
+    first.workflow.reviewProject(project.id, 'batch-1', { adapterTypes: ['auditA', 'auditB'], arbiterAdapter: 'arbiter' })
+    await eventually(() => first.workflow.executions(projectCard.id).filter(e => e.status === 'running').length === 2)
+    const openBefore = first.workflow.executions(projectCard.id).filter(e => e.status === 'running')
+    expect(new Set(openBefore.map(e => e.reviewBatchId)).size).toBe(1)
+    first.close()
+
+    // 重启：恢复不得把同批次的第二条 audit 当成「重复执行」丢掉，而是整批重新编排
+    const second = createKanbanCore(databaseFile, { defaultAdapter: 'auditA' })
+    const adapterFor = (type: string, summary: string) => ({
+      type,
+      async run(_t: any, _c: any, _ctx: any, onEvent: any) {
+        onEvent({ type: 'session', sessionId: `${type}-s` })
+        return { sessionId: `${type}-s`, completed: Promise.resolve({ summary, exitCode: 0, inputTokens: 1, outputTokens: 1, tokenEstimated: false }) }
+      },
+      async resume(_s: any, t: any, c: any, ctx: any, e: any) { return await this.run(t, c, ctx, e) },
+      async stop() {},
+    }) as AgentAdapter
+    second.workflow.registerAdapter(adapterFor('auditA', reviewReport('A 概览', 'A 独有缺陷')))
+    second.workflow.registerAdapter(adapterFor('auditB', reviewReport('B 概览', 'B 独有缺陷')))
+    second.workflow.registerAdapter(adapterFor('arbiter', reviewReport('仲裁概览', '综合缺陷')))
+    second.workflow.recover()
+    await second.workflow.waitForIdle()
+
+    const after = second.workflow.executions(projectCard.id)
+    // 重启前的两条 open 执行被告知中断，而不是留下一条「还在跑」的假状态
+    for (const execution of openBefore) {
+      expect(after.find(item => item.id === execution.id)).toMatchObject({ status: 'interrupted' })
+    }
+    // 新批次完整跑过 audit + arbiter，缺陷卡仍只来自仲裁结果
+    const freshBatchIds = new Set(after.filter(item => item.status === 'succeeded').map(item => item.reviewBatchId))
+    expect(freshBatchIds.size).toBe(1)
+    expect(after.some(item => item.reviewRole === 'arbiter' && item.status === 'succeeded')).toBe(true)
+    expect(second.repository.findCardsBySource(projectCard.id, 'bug').map(card => card.title)).toEqual(['综合缺陷'])
+    second.close()
+  })
 })

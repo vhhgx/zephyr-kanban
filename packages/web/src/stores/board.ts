@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { AgentRunOptions, Card, CardType, ColumnKey, GlobalBoardSnapshot, Project, ProjectReviewScope, ProjectStatus } from '@zephyr-kanban/core'
+import { canMoveCard } from '@zephyr-kanban/core/domain/state-machine'
 import { api } from '../api/client.ts'
 import { uuid } from '../uuid.ts'
 import type { ProjectWizardStage } from '../components/CreateProjectDialog.vue'
@@ -136,11 +137,16 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     }
   }
 
+  /**
+   * 用领域状态机（而非看板快照里的静态列矩阵）判断可迁移目标：版本卡、项目卡这类
+   * 「按卡型才有额外限制」的规则只在领域层表达，前端复用同一个函数才不会出现
+   * 「界面给了选项、后端 409」的分歧。
+   */
   function canMove(cardId: string, toColumnKey: ColumnKey): boolean {
     const snapshot = board.value
     if (snapshot === null) return false
     const card = snapshot.cards.find(item => item.id === cardId)
-    return card !== undefined && snapshot.allowedTransitions[card.columnKey].includes(toColumnKey)
+    return card !== undefined && canMoveCard(card, toColumnKey)
   }
 
   function placeCard(cards: GlobalBoardSnapshot['cards'], cardId: string, toColumnKey: ColumnKey, beforeCardId?: string) {
@@ -160,6 +166,25 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     return next
   }
 
+  /**
+   * 硬同步：不经过 `refresh()` 的乐观合并，直接把服务端快照整体落盘。
+   * 失败回滚与「本地已乐观改过」的修复都要用它 —— `refresh()` 会为仍在
+   * `movingCards` 中的卡片保留本地乐观对象，也从不抛出，于是
+   * `refresh().catch(() => board.value = previous)` 这条兜底永远不可达。
+   */
+  async function resync(): Promise<void> {
+    const snapshot = await api.globalBoard()
+    board.value = snapshot
+    projects.value = snapshot.projects
+  }
+
+  function stopMoving(cardId: string): void {
+    if (!movingCards.value.has(cardId)) return
+    const remaining = new Set(movingCards.value)
+    remaining.delete(cardId)
+    movingCards.value = remaining
+  }
+
   async function moveCard(cardId: string, toColumnKey: ColumnKey, options: AgentRunOptions & { beforeCardId?: string } = {}): Promise<void> {
     const snapshot = board.value
     if (snapshot === null || !canMove(cardId, toColumnKey) || movingCards.value.has(cardId)) return
@@ -174,20 +199,16 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     error.value = null
     try {
       await api.moveCard(cardId, toColumnKey, uuid(), options)
-      const remaining = new Set(movingCards.value)
-      remaining.delete(cardId)
-      movingCards.value = remaining
-      await refresh()
     } catch (cause) {
-      // 失败时向服务端重新同步：整体回滚本地快照会连带回退并发成功落库的其它卡片移动。
       error.value = errorMessage(cause)
-      await refresh().catch(() => { board.value = previous })
+      // 先把自己移出 moving，再硬同步，否则 refresh/合并会保留这次失败的乐观位置。
+      stopMoving(cardId)
+      await resync().catch(() => { board.value = previous })
       throw cause
     } finally {
-      const remaining = new Set(movingCards.value)
-      remaining.delete(cardId)
-      movingCards.value = remaining
+      stopMoving(cardId)
     }
+    await refresh().catch(() => undefined)
   }
 
   async function reorderCard(cardId: string, beforeCardId?: string): Promise<void> {
@@ -202,20 +223,15 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     error.value = null
     try {
       await api.reorderCard(cardId, beforeCardId)
-      const remaining = new Set(movingCards.value)
-      remaining.delete(cardId)
-      movingCards.value = remaining
-      await refresh()
     } catch (cause) {
-      // 与 moveCard 同策略：向服务端重新同步，避免整体回滚连带撤销并发成功的其它卡片改动。
       error.value = errorMessage(cause)
-      await refresh().catch(() => { board.value = previous })
+      stopMoving(cardId)
+      await resync().catch(() => { board.value = previous })
       throw cause
     } finally {
-      const remaining = new Set(movingCards.value)
-      remaining.delete(cardId)
-      movingCards.value = remaining
+      stopMoving(cardId)
     }
+    await refresh().catch(() => undefined)
   }
 
   async function reviewProject(projectId: string, options: AgentRunOptions = {}): Promise<void> {

@@ -148,4 +148,75 @@ describe('CardService', () => {
     ]))
     core.close()
   })
+
+  it('refuses to edit an archived card until it is restored', () => {
+    const project = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Archived edit' })
+    core.cards.archive(card.id)
+
+    // 与 move / reorder 同一不变量：归档卡的改写必须先 restore
+    expect(() => core.cards.update(card.id, { title: '偷偷改名' })).toThrow('Archived cards must be restored before editing')
+    expect(core.repository.getCard(card.id)?.title).toBe('Archived edit')
+
+    core.cards.restore(card.id)
+    expect(core.cards.update(card.id, { title: '恢复后改名' }).title).toBe('恢复后改名')
+    core.close()
+  })
+
+  it('refuses the approval-only exits unless the caller asks for an approval move', () => {
+    const project = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const requirement = core.cards.create({ projectId: project.id, type: 'requirement', title: 'Export audit log' })
+    core.cards.move(requirement.id, { toColumnKey: 'review', requestId: 'to-review' })
+
+    // 普通迁移路径（拖拽 / 直连 /transitions）到不了 done 与 ready
+    expect(() => core.cards.move(requirement.id, { toColumnKey: 'done', requestId: 'sneak-done' }))
+      .toThrow('Cannot move card from review to done')
+    expect(() => core.cards.move(requirement.id, { toColumnKey: 'ready', requestId: 'sneak-ready' }))
+      .toThrow('Cannot move card from review to ready')
+    expect(core.repository.getCard(requirement.id)?.columnKey).toBe('review')
+
+    // 审批动作显式声明 approvalExit 后才放行
+    const approved = core.cards.move(requirement.id, { toColumnKey: 'ready', requestId: 'approve-ready' }, { approvalExit: true })
+    expect(approved.card.columnKey).toBe('ready')
+    core.close()
+  })
+
+  it('rejects a source card from another project and a missing source card', () => {
+    const atlas = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const other = core.projects.create({ name: 'Beacon', path: '/workspace/beacon' })
+    const atlasCard = core.cards.create({ projectId: atlas.id, type: 'feature', title: 'Atlas feature' })
+
+    // Git 锚点解析与缺陷去重都沿 source 链取值，跨项目会把执行目录串到别的仓库
+    expect(() => core.cards.create({ projectId: other.id, type: 'task', title: 'Cross link', sourceCardId: atlasCard.id }))
+      .toThrow('Source card must belong to the same project')
+    expect(() => core.cards.create({ projectId: atlas.id, type: 'task', title: 'Ghost link', sourceCardId: 'missing' }))
+      .toThrowError(DomainError)
+
+    const sameProject = core.cards.create({ projectId: atlas.id, type: 'task', title: 'Same link', sourceCardId: atlasCard.id })
+    expect(sameProject.sourceCardId).toBe(atlasCard.id)
+    core.close()
+  })
+
+  it('keeps a child card put when the parent target column is illegal for it, and detaches its version link', () => {
+    const project = core.projects.create({ name: 'Atlas', path: '/workspace/atlas' })
+    const feature = core.cards.create({ projectId: project.id, type: 'feature', title: 'Export' })
+    const child = core.cards.create({ projectId: project.id, type: 'task', title: 'Child', parentCardId: feature.id })
+    const version = core.cards.create({ projectId: project.id, type: 'version', title: '1.2.0' })
+
+    // 子卡在 release 且已归入版本容器，父卡 dev→test：列迁移合法，归属必须同步解除，
+    // 否则会出现「卡在待测试、却仍算某个待发布版本成员」的归属与成员清单不一致。
+    core.repository.updateCardColumn(child.id, 'release', 10, 2_000)
+    core.repository.updateCardDetails(child.id, { ...core.repository.getCard(child.id)!, versionCardId: version.id }, 2_000)
+    core.cards.move(feature.id, { toColumnKey: 'dev', requestId: 'f-dev' })
+    core.cards.move(feature.id, { toColumnKey: 'test', requestId: 'f-test' })
+    expect(core.repository.getCard(child.id)).toMatchObject({ columnKey: 'test', versionCardId: null })
+
+    // done → test 对子卡非法：不能把它从「已上线」倒拽回待测试，原列保持不变
+    core.repository.updateCardColumn(child.id, 'done', 10, 2_000)
+    core.cards.move(feature.id, { toColumnKey: 'release', requestId: 'f-release' })
+    core.cards.move(feature.id, { toColumnKey: 'test', requestId: 'f-back' })
+    expect(core.repository.getCard(child.id)?.columnKey).toBe('done')
+    expect(core.repository.getCard(feature.id)?.columnKey).toBe('test')
+    core.close()
+  })
 })

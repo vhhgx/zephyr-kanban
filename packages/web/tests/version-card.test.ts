@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Card } from '@zephyr-kanban/core'
 import VersionCard from '../src/components/board/VersionCard.vue'
+import { mountProbed } from './support/mount.ts'
 
 const versionCard: Card = {
   id: 'card-ver-0001',
@@ -48,13 +49,10 @@ afterEach(() => {
 
 function mountVersionCard(members: readonly Card[] = [member]) {
   vi.stubGlobal('matchMedia', () => ({ matches: false }))
-  return mount(VersionCard, {
-    attachTo: document.body,
-    props: {
-      card: versionCard,
-      members,
-      projectName: 'workspace',
-    },
+  // 事件断言走 support/mount.ts（当前 VTU 的 emitted() 不记录组件 emit）。
+  return mountProbed(VersionCard, {
+    props: { card: versionCard, members, projectName: 'workspace' },
+    events: ['open', 'release', 'assign', 'moveAndAssign', 'unassign', 'versionAction'],
   })
 }
 

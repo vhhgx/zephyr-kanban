@@ -184,6 +184,7 @@ export interface NewTriggerRecord {
   readonly adapterType: string | null
   readonly permissionMode: string | null
   readonly reviewScope: readonly ProjectReviewScope[]
+  readonly gitBase?: string | null
   readonly status: TriggerStatus
   readonly attemptCount: number
   readonly leaseUntil: number | null
@@ -737,9 +738,16 @@ export class SqliteKanbanRepository implements KanbanRepository {
     `).all(batchId) as ExecutionRow[]).map(toExecution)
   }
 
+  /**
+   * 更新执行会话与状态。带 `status IN ('pending','running')` 守卫：迟到的事件
+   * （stop 之后 adapter 才回报的 session）不得把已终结的执行复活成 running，
+   * 否则 `hasActiveExecution` 与项目并发门禁会永久误判为「仍在执行」。
+   */
   updateExecutionSession(executionId: string, sessionId: string, status: ExecutionStatus): Execution {
-    this.database.prepare('UPDATE executions SET session_id = ?, status = ? WHERE id = ?')
-      .run(sessionId, status, executionId)
+    this.database.prepare(`
+      UPDATE executions SET session_id = ?, status = ?
+      WHERE id = ? AND status IN ('pending', 'running')
+    `).run(sessionId, status, executionId)
     return this.requireExecution(executionId)
   }
 
@@ -1000,15 +1008,16 @@ export class SqliteKanbanRepository implements KanbanRepository {
       INSERT INTO triggers (
         id, card_id, transition_id, action, idempotency_key, action_fingerprint,
         adapter_type, permission_mode, review_scope_json, status,
-        attempt_count, lease_until, last_error, created_at, updated_at, review_adapters_json
+        attempt_count, lease_until, last_error, created_at, updated_at, review_adapters_json, git_base
       ) VALUES (
         @id, @cardId, @transitionId, @action, @idempotencyKey, @actionFingerprint,
         @adapterType, @permissionMode, @reviewScopeJson, @status,
-        @attemptCount, @leaseUntil, @lastError, @createdAt, @updatedAt, @reviewAdaptersJson
+        @attemptCount, @leaseUntil, @lastError, @createdAt, @updatedAt, @reviewAdaptersJson, @gitBase
       )
     `).run({
       ...trigger,
       reviewScopeJson: JSON.stringify(trigger.reviewScope),
+      gitBase: trigger.gitBase ?? null,
       reviewAdaptersJson: trigger.reviewAdapters === undefined || trigger.reviewAdapters === null
         ? null
         : JSON.stringify(trigger.reviewAdapters),
@@ -1146,16 +1155,18 @@ export class SqliteKanbanRepository implements KanbanRepository {
     `).all() as TriggerRow[]).map(toTrigger)
   }
 
+  /**
+   * 每张卡最近一条执行。用窗口函数按与 `listExecutions` 完全相同的排序
+   * （started_at DESC, id DESC）取第一条 —— 历史实现的 `MAX(id)` 在同一毫秒
+   * 启动的多条执行（审查批次的并行 audit）之间会选错，导致失败标色指到错的那条。
+   */
   listLatestExecutions(): readonly Execution[] {
     return (this.database.prepare(`
-      SELECT executions.* FROM executions
-      INNER JOIN (
-        SELECT card_id, MAX(id) AS id FROM executions
-        WHERE (card_id, started_at) IN (
-          SELECT card_id, MAX(started_at) FROM executions GROUP BY card_id
-        )
-        GROUP BY card_id
-      ) latest ON latest.id = executions.id
+      SELECT * FROM (
+        SELECT executions.*,
+          ROW_NUMBER() OVER (PARTITION BY card_id ORDER BY started_at DESC, id DESC) AS row_number
+        FROM executions
+      ) WHERE row_number = 1
     `).all() as ExecutionRow[]).map(toExecution)
   }
 

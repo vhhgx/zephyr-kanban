@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { MoveCardRequest, ReorderCardRequest, Transition } from '../contracts/board.js'
 import { CARD_PRIORITIES, validateCardInput, type Card, type CardChangeActor, type CardTreeNode, type CardType, type ChecklistItem, type CreateCardInput, type UpdateCardInput } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
-import { assertCanMoveCard } from '../domain/state-machine.js'
+import { assertCanMoveCard, assertCanMoveCardByApproval, canMoveCard } from '../domain/state-machine.js'
 import { assertVersionCardColumn, normalizeVersion } from '../domain/version.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { ServiceDependencies } from './project-service.js'
@@ -52,6 +52,13 @@ export class CardService {
         }
         invariant(depth <= 3, 'validation', 'Subtasks can be nested up to three levels')
       }
+      // 来源卡与父卡同属卡片归属链：Git 锚点解析与缺陷去重都沿这条链跨卡取值，
+      // 必须与父卡一样限定同项目且真实存在，否则会把执行目录/去重集串到别的项目。
+      if (input.sourceCardId !== undefined && input.sourceCardId !== null) {
+        const source = this.repository.getCard(input.sourceCardId)
+        if (source === null) throw new DomainError('not_found', 'Source card not found', { sourceCardId: input.sourceCardId })
+        invariant(source.projectId === input.projectId, 'validation', 'Source card must belong to the same project')
+      }
       const columnKey = input.columnKey ?? (input.type === 'requirement' ? 'backlog' : input.type === 'acceptance' ? 'test' : input.type === 'version' ? 'release' : 'ready')
       if (columnKey === 'project' || this.repository.getColumn(input.projectId, columnKey) === null) {
         throw new DomainError('validation', 'Card target column is invalid', { columnKey })
@@ -94,51 +101,56 @@ export class CardService {
   }
 
   update(cardId: string, input: UpdateCardInput, actor: CardChangeActor = 'human'): Card {
-    const card = this.repository.getCard(cardId)
-    if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
-    const title = input.title?.trim() ?? card.title
-    invariant(title.length > 0 && title.length <= 240, 'validation', 'Card title is invalid')
-    const body = input.body ?? card.body
-    const acceptanceCriteria = input.acceptanceCriteria ?? card.acceptanceCriteria
-    invariant(body.length <= 65_536, 'validation', 'Card body must not exceed 65536 characters')
-    invariant(acceptanceCriteria.length <= 65_536, 'validation', 'Acceptance criteria must not exceed 65536 characters')
-    const priority = input.priority ?? card.priority
-    invariant(CARD_PRIORITIES.includes(priority), 'validation', 'Card priority is invalid')
-    const tags = this.normalizeTags(input.tags ?? card.tags)
-    const dueAt = input.dueAt === undefined ? card.dueAt : input.dueAt
-    invariant(dueAt === null || (Number.isInteger(dueAt) && dueAt > 0), 'validation', 'Card due date is invalid')
-    const versionCardId = input.versionCardId === undefined
-      ? undefined
-      : this.resolveVersionLink(card.projectId, card.type, card.columnKey, input.versionCardId)
-    const now = this.now()
-    const updated = this.repository.updateCardDetails(card.id, {
-      title,
-      body,
-      acceptanceCriteria,
-      priority,
-      tags,
-      dueAt,
-      ...(versionCardId === undefined ? {} : { versionCardId }),
-    }, now)
-    this.repository.touchProject(card.projectId, now)
-    this.recordChange(card, actor, 'card.updated', {
-      title: card.title,
-      body: card.body,
-      acceptanceCriteria: card.acceptanceCriteria,
-      priority: card.priority,
-      tags: card.tags,
-      dueAt: card.dueAt,
-      ...(versionCardId === undefined ? {} : { versionCardId: card.versionCardId }),
-    }, {
-      title: updated.title,
-      body: updated.body,
-      acceptanceCriteria: updated.acceptanceCriteria,
-      priority: updated.priority,
-      tags: updated.tags,
-      dueAt: updated.dueAt,
-      ...(versionCardId === undefined ? {} : { versionCardId: updated.versionCardId }),
-    }, now)
-    return updated
+    return this.repository.transaction(() => {
+      const card = this.repository.getCard(cardId)
+      if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
+      // 与 move / reorder 同一不变量：归档卡的字段改写必须先显式 restore，
+      // 否则「已归档」的卡会被静默改写而看板上看不到。
+      invariant(card.archivedAt === null, 'validation', 'Archived cards must be restored before editing')
+      const title = input.title?.trim() ?? card.title
+      invariant(title.length > 0 && title.length <= 240, 'validation', 'Card title is invalid')
+      const body = input.body ?? card.body
+      const acceptanceCriteria = input.acceptanceCriteria ?? card.acceptanceCriteria
+      invariant(body.length <= 65_536, 'validation', 'Card body must not exceed 65536 characters')
+      invariant(acceptanceCriteria.length <= 65_536, 'validation', 'Acceptance criteria must not exceed 65536 characters')
+      const priority = input.priority ?? card.priority
+      invariant(CARD_PRIORITIES.includes(priority), 'validation', 'Card priority is invalid')
+      const tags = this.normalizeTags(input.tags ?? card.tags)
+      const dueAt = input.dueAt === undefined ? card.dueAt : input.dueAt
+      invariant(dueAt === null || (Number.isInteger(dueAt) && dueAt > 0), 'validation', 'Card due date is invalid')
+      const versionCardId = input.versionCardId === undefined
+        ? undefined
+        : this.resolveVersionLink(card.projectId, card.type, card.columnKey, input.versionCardId)
+      const now = this.now()
+      const updated = this.repository.updateCardDetails(card.id, {
+        title,
+        body,
+        acceptanceCriteria,
+        priority,
+        tags,
+        dueAt,
+        ...(versionCardId === undefined ? {} : { versionCardId }),
+      }, now)
+      this.repository.touchProject(card.projectId, now)
+      this.recordChange(card, actor, 'card.updated', {
+        title: card.title,
+        body: card.body,
+        acceptanceCriteria: card.acceptanceCriteria,
+        priority: card.priority,
+        tags: card.tags,
+        dueAt: card.dueAt,
+        ...(versionCardId === undefined ? {} : { versionCardId: card.versionCardId }),
+      }, {
+        title: updated.title,
+        body: updated.body,
+        acceptanceCriteria: updated.acceptanceCriteria,
+        priority: updated.priority,
+        tags: updated.tags,
+        dueAt: updated.dueAt,
+        ...(versionCardId === undefined ? {} : { versionCardId: updated.versionCardId }),
+      }, now)
+      return updated
+    })
   }
 
   subtasks(cardId: string): readonly Card[] {
@@ -242,7 +254,12 @@ export class CardService {
     this.recordChange(card, 'human', 'checklist.deleted', { itemId: existing.id, title: existing.title }, null, now)
   }
 
-  move(cardId: string, request: MoveCardRequest): MoveCardResult {
+  /**
+   * 迁移卡片。`options.approvalExit` 只允许审批动作传入（`WorkflowEngine.approve`），
+   * 用于走「待审阅 → 待开发 / 已上线」这两个携带必做副作用的出口；对外矩阵不暴露它们，
+   * 因此拖拽与直连 `/transitions` 都无法绕过审批落副作用。
+   */
+  move(cardId: string, request: MoveCardRequest, options: { approvalExit?: boolean } = {}): MoveCardResult {
     if (request.requestId.trim().length === 0) {
       throw new DomainError('validation', 'A request id is required')
     }
@@ -270,7 +287,8 @@ export class CardService {
       if (this.repository.getColumn(card.projectId, request.toColumnKey) === null) {
         throw new DomainError('validation', 'Target column does not exist', { to: request.toColumnKey })
       }
-      assertCanMoveCard(card, request.toColumnKey)
+      if (options.approvalExit === true) assertCanMoveCardByApproval(card, request.toColumnKey)
+      else assertCanMoveCard(card, request.toColumnKey)
       const now = this.now()
       const moved = this.repository.updateCardColumn(
         card.id,
@@ -421,11 +439,21 @@ export class CardService {
     return versionCardId
   }
 
+  /**
+   * 子卡跟随父卡：只跟随到状态机允许的目标列，并且离开待发布列时同步解除版本归属
+   * （与父卡同口径）——否则会出现「卡在待测试、却仍算某个待发布版本的成员」的
+   * 归属列与容器成员清单不一致。目标列对某张子卡非法时保留其原位，让它在看板上
+   * 可见地停在不一致的列，而不是被强行推到非法状态。
+   */
   private syncDescendantColumns(parentCardId: string, columnKey: Card['columnKey'], now: number): void {
     for (const child of this.repository.listSubtasks(parentCardId)) {
-      if (child.columnKey !== columnKey) {
+      if (child.columnKey !== columnKey && canMoveCard(child, columnKey)) {
         const updated = this.repository.updateCardColumn(child.id, columnKey, child.position, now)
         this.recordChange(child, 'system', 'subtask.followed_parent', { columnKey: child.columnKey }, { columnKey: updated.columnKey }, now)
+        if (child.versionCardId !== null && child.columnKey === 'release' && columnKey !== 'done') {
+          this.repository.updateCardDetails(child.id, { ...updated, versionCardId: null }, now)
+          this.recordChange(updated, 'system', 'version.detached', { versionCardId: child.versionCardId }, { versionCardId: null }, now)
+        }
       }
       this.syncDescendantColumns(child.id, columnKey, now)
     }

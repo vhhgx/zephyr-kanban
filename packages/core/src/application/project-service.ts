@@ -5,6 +5,7 @@ import type { BoardSnapshot, CardActivity, GlobalBoardSnapshot } from '../contra
 import { DEFAULT_COLUMNS } from '../domain/column.js'
 import type { Card } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
+import { isValidRefName } from '../domain/git.js'
 import { PROJECT_STATUSES, validateProjectInput, type CreateProjectInput, type Project, type ProjectStatus } from '../domain/project.js'
 import { transitionMatrix } from '../domain/state-machine.js'
 import { knowledgeDirectoryFor } from './project-layout.js'
@@ -135,7 +136,9 @@ export class ProjectService {
       throw new DomainError('not_found', 'Project not found', { projectId })
     }
     const value = devBranch?.trim() ?? ''
-    invariant(value === '' || /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value), 'validation', '开发主分支名不合法', { devBranch })
+    // 与 GitService.assertValidBranch 用同一判据：该值会作为 argv 交给 git 的
+    // merge / merge-tree / branch 命令，`..`、结尾 `/` 与 `-` 开头都必须挡住。
+    invariant(value === '' || isValidRefName(value), 'validation', '开发主分支名不合法', { devBranch })
     return this.repository.updateProjectDevBranch(projectId, value === '' ? null : value, this.now())
   }
 

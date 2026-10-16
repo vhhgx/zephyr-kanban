@@ -16,7 +16,7 @@ import type { GitSplitGranularity } from '../domain/git.js'
 import type { Project } from '../domain/project.js'
 import type { MemoryWriteRequest } from '../domain/knowledge.js'
 import { normalizeVersion } from '../domain/version.js'
-import type { MoveCardRequest } from '../contracts/board.js'
+import type { MoveCardRequest, Transition } from '../contracts/board.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { CardService, MoveCardResult } from './card-service.js'
 import type { CommentService } from './comment-service.js'
@@ -210,8 +210,20 @@ export class WorkflowEngine {
       this.recordGitIntent(result.card, request)
       this.scheduleFeatureTasks(result.card, request)
     }
+    this.noteDoneReversal(result)
     this.emit({ type: 'board', projectId: result.card.projectId, cardId, payload: result })
     return { ...result, trigger }
+  }
+
+  /**
+   * 「已上线」回流留痕：卡片从 done 退回 backlog/ready 是回退而非新进展，
+   * 没有标记时看板统计与回溯都看不出「这张卡曾上线又被打回」。审批路径的复活
+   * （`applyReviewOutput`）另有自己的评论，这里只覆盖人工/自动的普通迁移。
+   */
+  private noteDoneReversal(result: MoveCardResult): void {
+    if (result.replayed || result.transition.fromColumnKey !== 'done') return
+    const column = this.repository.getColumn(result.card.projectId, result.transition.toColumnKey)
+    this.comments.add(result.card.id, `[已上线回流] 卡片从「已上线」退回「${column?.name ?? result.transition.toColumnKey}」。`, 'system')
   }
 
   approve(cardId: string, requestId: string): WorkflowMoveResult {
@@ -220,21 +232,28 @@ export class WorkflowEngine {
       throw new DomainError('invalid_transition', 'Card is not awaiting approval', { cardId })
     }
     if (card.reviewKind === 'knowledge_change') {
+      const replayed = this.replayedApproval(cardId, requestId)
+      if (replayed !== null) return replayed
       this.knowledge.applyProposal(cardId)
-      const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' })
+      const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' }, { approvalExit: true })
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
       return { ...result, trigger: null }
     }
     if (card.reviewKind === 'document') {
+      const replayed = this.replayedApproval(cardId, requestId)
+      if (replayed !== null) return replayed
       this.documents.approveByCard(cardId)
       // 只有「需求转文档」的审阅卡（sourceCardId 指向原需求卡）批准后才裂变功能卡；
       // 本地文件/远程文档的审阅批准仅归档，不拆卡。
       if (card.sourceCardId !== null) this.fanOutFeatures(card)
-      const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' })
+      const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' }, { approvalExit: true })
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
       return { ...result, trigger: null }
     }
     if (card.type === 'acceptance') {
+      const replayed = this.replayedApproval(cardId, requestId)
+      if (replayed !== null) return replayed
+      this.assertProjectActive(card.projectId)
       const source = card.sourceCardId === null ? null : this.repository.getCard(card.sourceCardId)
       // 功能卡先走流转：验收通过即具备发布条件。
       if (source !== null && source.columnKey === 'test') {
@@ -255,17 +274,10 @@ export class WorkflowEngine {
       }
       // 验收通过后按留存策略处理工作树：干净才合并，冲突降级为人工提示，不阻塞验收。
       this.applyWorktreeRetention(card.sourceCardId ?? cardId)
+      const transition = this.recordApproval(card, requestId)
       const result: WorkflowMoveResult = {
         card: this.requireCard(card.id),
-        transition: {
-          id: `acceptance-approve:${card.id}:${requestId}`,
-          cardId: card.id,
-          fromColumnKey: card.columnKey,
-          toColumnKey: card.columnKey,
-          triggeredBy: 'manual',
-          requestId,
-          createdAt: this.now(),
-        },
+        transition,
         replayed: false,
         trigger: null,
       }
@@ -274,7 +286,7 @@ export class WorkflowEngine {
     }
     invariant(card.type === 'requirement', 'validation', 'Only requirement review cards can be approved')
     this.assertProjectActive(card.projectId)
-    const result = this.cards.move(cardId, { toColumnKey: 'ready', requestId, triggeredBy: 'manual' })
+    const result = this.cards.move(cardId, { toColumnKey: 'ready', requestId, triggeredBy: 'manual' }, { approvalExit: true })
     const trigger = this.ensureTrigger(result.card, result.transition.id, 'split_tasks')
     this.dispatch(trigger)
     this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
@@ -290,22 +302,22 @@ export class WorkflowEngine {
     )
     invariant(feedback.trim().length > 0, 'validation', 'Rejection feedback is required')
     if (card.type === 'acceptance') this.assertProjectActive(card.projectId)
+    const replayed = card.type === 'acceptance' || card.reviewKind === 'knowledge_change'
+      ? this.replayedApproval(cardId, requestId)
+      : null
+    if (replayed !== null) return replayed
     this.comments.add(cardId, feedback)
     if (card.reviewKind === 'document') this.documents.requestChangesByCard(cardId)
     // 知识修改提案被驳回即作废：清空提案体并归档，不残留在看板。
     if (card.reviewKind === 'knowledge_change') {
       this.cards.update(cardId, { body: '', acceptanceCriteria: '' }, 'human')
       this.cards.archive(cardId)
+      const transition = this.recordApproval(card, requestId)
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: this.requireCard(cardId) })
-      return { card: this.requireCard(cardId), transition: { id: `knowledge-reject:${card.id}:${requestId}`, cardId, fromColumnKey: card.columnKey, toColumnKey: card.columnKey, triggeredBy: 'manual', requestId, createdAt: this.now() }, replayed: false, trigger: null }
+      return { card: this.requireCard(cardId), transition, replayed: false, trigger: null }
     }
-    const result = card.type === 'acceptance'
-      ? {
-          card,
-          transition: { id: `acceptance-rework:${card.id}:${requestId}`, cardId: card.id, fromColumnKey: card.columnKey, toColumnKey: card.columnKey, triggeredBy: 'manual' as const, requestId, createdAt: this.now() },
-          replayed: false,
-        }
-      : this.cards.move(cardId, { toColumnKey: 'backlog', requestId, triggeredBy: 'manual' })
+    // 验收卡：先把副作用落完（含返工触发），最后才写幂等记录 —— 中途失败时重试仍会完整重跑，
+    // 而不是因为记录已存在被当成「已处理过」而跳过其余副作用。
     if (card.type === 'acceptance') {
       const source = card.sourceCardId === null ? null : this.repository.getCard(card.sourceCardId)
       if (source !== null) {
@@ -329,9 +341,39 @@ export class WorkflowEngine {
       }
       // 验收卡随驳回软归档：返工后再进待测试时复用同一张，body 刷新为本次重点。
       this.cards.archive(card.id)
+      const transition = this.recordApproval(card, requestId)
+      const rejected: WorkflowMoveResult = { card: this.requireCard(card.id), transition, replayed: false, trigger: null }
+      this.emit({ type: 'board', projectId: card.projectId, cardId, payload: rejected })
+      return rejected
     }
+    const result = this.cards.move(cardId, { toColumnKey: 'backlog', requestId, triggeredBy: 'manual' })
     this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
     return { ...result, trigger: null }
+  }
+
+  /**
+   * 不换列的审批（验收卡通过/驳回、知识提案驳回）同样要有幂等记录：requestId 命中就回放，
+   * 否则重复提交会重复落评论、重复走工作树留存策略。合成迁移行用 from == to 表示「原地审批」。
+   */
+  private replayedApproval(cardId: string, requestId: string): WorkflowMoveResult | null {
+    const replay = this.repository.getTransitionByRequestId(requestId)
+    if (replay === null) return null
+    if (replay.cardId !== cardId) {
+      throw new DomainError('conflict', 'Request id was reused for another approval', { requestId })
+    }
+    return { card: this.requireCard(cardId), transition: replay, replayed: true, trigger: null }
+  }
+
+  private recordApproval(card: Card, requestId: string): Transition {
+    return this.repository.insertTransition({
+      id: this.id(),
+      cardId: card.id,
+      fromColumnKey: card.columnKey,
+      toColumnKey: card.columnKey,
+      triggeredBy: 'manual',
+      requestId,
+      createdAt: this.now(),
+    })
   }
 
   continue(cardId: string, requestId: string, options: AgentRunOptions = {}): WorkflowTrigger {
@@ -408,10 +450,18 @@ export class WorkflowEngine {
     return this.repository.listProjectExecutions(projectId)
   }
 
+  /**
+   * 「发布本批」= 发布不属于任何版本容器的待发布卡。版本容器卡与已归入容器的成员
+   * 由 `releaseVersion` 按批次发布，这里刻意排除它们，避免绕开批次记录（项目卡回写、
+   * 随版卡片数）把整只容器当普通卡上线。
+   */
   releaseProject(projectId: string, requestId: string, version?: string): readonly Card[] {
     const board = this.repository.getBoard(projectId)
     if (board === null) throw new DomainError('not_found', 'Project not found', { projectId })
-    const releasable = board.cards.filter(card => card.columnKey === 'release')
+    this.assertProjectActive(projectId)
+    const releasable = board.cards.filter(card => (
+      card.columnKey === 'release' && card.versionCardId === null && card.type !== 'version'
+    ))
     const released = this.repository.transaction(() => releasable.map(card => this.cards.move(card.id, {
       toColumnKey: 'done',
       requestId: `${requestId}:${card.id}`,
@@ -436,6 +486,7 @@ export class WorkflowEngine {
     if (versionCard === null) throw new DomainError('not_found', 'Card not found', { cardId: versionCardId })
     invariant(versionCard.type === 'version', 'validation', '只能发布版本容器卡', { cardId: versionCardId })
     invariant(versionCard.columnKey === 'release', 'validation', '该版本不在待发布列（可能已发布）', { cardId: versionCardId })
+    this.assertProjectActive(versionCard.projectId)
     const board = this.repository.getBoard(versionCard.projectId)
     if (board === null) throw new DomainError('not_found', 'Project not found', { projectId: versionCard.projectId })
     const batch = board.cards.filter(card => card.versionCardId === versionCard.id && card.columnKey === 'release')
@@ -480,35 +531,63 @@ export class WorkflowEngine {
     if (adapter !== undefined) await adapter.stop(execution.sessionId ?? undefined)
   }
 
-  /** 取消卡片尚未开始的排队 trigger（pending 状态），卡片从未执行则退回待开发。返回取消数量。 */
+  /**
+   * 取消卡片上尚未开始的执行：pending 的排队触发器，以及 failed 但重试配额未耗尽、
+   * 会被 `advanceQueue` 自动重领的触发器 —— 用户点「取消」之后不该再被自动重跑。
+   * 卡片从未开始执行则退回待开发。返回取消数量。
+   */
   cancelQueued(cardId: string): number {
     const card = this.repository.getCard(cardId)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
     const now = this.now()
-    const pending = this.repository.listPendingTriggers().filter(trigger => trigger.cardId === cardId)
-    for (const trigger of pending) {
+    const open = this.repository.listOpenTriggersForCard(cardId)
+    for (const trigger of open) {
       const cancelled = this.repository.updateTrigger(trigger.id, 'cancelled', now, { lastError: 'Cancelled by user' })
       this.emitForCard(cardId, 'trigger', cancelled)
     }
-    const current = pending.length > 0 ? this.repository.getCard(cardId) : null
+    const current = open.length > 0 ? this.repository.getCard(cardId) : null
     const hasOpenExecution = this.repository.listExecutions(cardId)
       .some(execution => execution.status === 'pending' || execution.status === 'running')
     if (current?.columnKey === 'dev' && !hasOpenExecution) {
       this.cards.move(cardId, {
         toColumnKey: 'ready',
-        requestId: `cancel-queued:${pending[0]?.id ?? cardId}`,
+        requestId: `cancel-queued:${open[0]?.id ?? cardId}`,
         triggeredBy: 'manual',
       })
     }
-    return pending.length
+    return open.length
   }
 
   recover(): void {
     const openExecutions = this.repository.listOpenExecutions()
     const recoveredTriggerIds = new Set<string>()
     const recoveredCards = new Set<string>()
+    const recoveredBatches = new Set<string>()
     for (const execution of openExecutions) {
       const card = this.repository.getCard(execution.cardId)
+      // 审查批次在同一张项目卡上有 N 条并行执行：整批一起处理（重新编排），
+      // 不能把第 2..N 条当成「重复执行」中断 —— 那会让批次降级成单模型直出，
+      // 丢掉交叉验证与仲裁（只有仲裁结果才允许裂变缺陷卡）。
+      if (execution.reviewBatchId !== null) {
+        if (recoveredBatches.has(execution.reviewBatchId)) continue
+        recoveredBatches.add(execution.reviewBatchId)
+        for (const sibling of openExecutions) {
+          if (sibling.reviewBatchId === execution.reviewBatchId) {
+            this.interruptExecution(sibling, 'Review batch interrupted by service restart; the batch is re-orchestrated')
+          }
+        }
+        if (card !== null) recoveredCards.add(card.id)
+        if (execution.triggerId !== null) {
+          recoveredTriggerIds.add(execution.triggerId)
+          const trigger = this.repository.getTrigger(execution.triggerId)
+          // 让租约过期后重新认领，从而以「全新批次」而非「回放单条 audit」的方式执行。
+          if (trigger !== null) {
+            const released = this.repository.updateTrigger(trigger.id, 'claimed', this.now(), { leaseUntil: this.now() - 1 })
+            this.dispatch(released)
+          }
+        }
+        continue
+      }
       if (card === null || recoveredCards.has(card.id)) {
         this.interruptExecution(execution, 'Duplicate or orphaned execution found during recovery')
         continue
@@ -645,8 +724,10 @@ export class WorkflowEngine {
     const reviewAdapters = action === 'review_project' && options.adapterTypes !== undefined && options.adapterTypes.length >= 2
       ? { adapterTypes: [...new Set(options.adapterTypes)], arbiterAdapter: options.arbiterAdapter ?? null }
       : null
+    // 工作树基线同样随触发器冻结：排队期间丢失会让执行切错基线，合并目标与 diff 范围都会错。
+    const gitBase = action === 'create_acceptance' ? null : options.gitBase?.trim() || null
     const fingerprint = createHash('sha256')
-      .update(JSON.stringify({ cardId: card.id, action, adapterType, permissionMode, reviewScope, reviewAdapters, gitIsolation: options.gitIsolation ?? null, gitGranularity: options.gitIsolation === 'worktree' ? this.granularityOf(options) : null, gitBranch }))
+      .update(JSON.stringify({ cardId: card.id, action, adapterType, permissionMode, reviewScope, reviewAdapters, gitIsolation: options.gitIsolation ?? null, gitGranularity: options.gitIsolation === 'worktree' ? this.granularityOf(options) : null, gitBranch, gitBase }))
       .digest('hex')
     const existing = this.repository.getTriggerByIdempotencyKey(idempotencyKey)
     if (existing !== null) {
@@ -665,6 +746,7 @@ export class WorkflowEngine {
       permissionMode,
       reviewScope,
       reviewAdapters,
+      gitBase,
       status: 'pending',
       attemptCount: 0,
       leaseUntil: null,
@@ -1163,6 +1245,10 @@ export class WorkflowEngine {
       )
       if (matchExisting !== undefined) {
         reportedKeys.add(matchExisting.id)
+        // 先复活、后改写：`cards.update` 要求卡片未归档（与 move / reorder 同一不变量），
+        // 被复审再次报告的归档缺陷卡必须 restore 之后才能刷新正文与标签。
+        const revived = matchExisting.archivedAt !== null
+        if (revived) this.cards.restore(matchExisting.id)
         // 已有卡：刷新正文/验收/标签；已完成的卡被再次报告 = 复现或未修好，复活回待开发
         this.cards.update(matchExisting.id, {
           body: bug.body ?? '',
@@ -1170,9 +1256,8 @@ export class WorkflowEngine {
           ...(bugPriority === undefined ? {} : { priority: bugPriority }),
           tags: [...new Set([...matchExisting.tags, '交叉审查', ...(confidence === undefined ? [] : [confidence])])],
         }, 'agent')
-        if (matchExisting.columnKey === 'done' || matchExisting.archivedAt !== null) {
+        if (matchExisting.columnKey === 'done' || revived) {
           this.comments.add(matchExisting.id, '复审再次报告该缺陷：可能未修复或已复现，卡片已复活。', 'system')
-          if (matchExisting.archivedAt !== null) this.cards.restore(matchExisting.id)
           if (this.requireCard(matchExisting.id).columnKey === 'done') {
             this.cards.move(matchExisting.id, { toColumnKey: 'ready', requestId: `review-revive:${matchExisting.id}:${this.now()}`, triggeredBy: 'automatic' })
           }
@@ -1614,6 +1699,7 @@ export class WorkflowEngine {
       ...(trigger.adapterType === null ? {} : { adapterType: trigger.adapterType }),
       ...(trigger.permissionMode === null ? {} : { permissionMode: trigger.permissionMode }),
       ...(trigger.reviewScope.length === 0 ? {} : { reviewScope: trigger.reviewScope }),
+      ...(trigger.gitBase === null ? {} : { gitBase: trigger.gitBase }),
       ...(trigger.reviewAdapters === null
         ? {}
         : {

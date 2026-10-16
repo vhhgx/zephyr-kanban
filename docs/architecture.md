@@ -45,7 +45,7 @@ SQLite schema 当前版本为 25。表包括 `projects`、`cards`、`checklist_i
 验收通过 → 待发布；驳回 → 评论注入 + 恢复开发
 ```
 
-每卡仅保留最近 20 条执行。上下文稳定顺序为全局约定、`INDEX.md`、知识文件、卡片正文、验收标准、评论、历史执行摘要。稳定前缀不注入时间戳。
+每卡仅保留最近 20 条执行。上下文稳定顺序为全局约定、`INDEX.md`、知识文件、卡片正文、验收标准、评论、历史执行摘要。稳定前缀不注入时间戳。后台执行另有静默看门狗：连续 10 分钟没有任何 stdout/stderr 才判定为「疑似等待人工输入」并终止（`ZEPHYR_AGENT_SILENCE_TIMEOUT_MS` 可覆盖）—— 阈值不能短，工具调用阶段（构建、检索大仓库、等模型响应）可以长时间无输出。
 
 ## 客户端工作区
 
@@ -67,4 +67,4 @@ Harness Host 内的 `HarnessAgentAdapter` 按真实 `turn/end` 结算执行。�
 
 服务以 socket 来源地址判断回环豁免，不信任代理伪造的回环 `X-Forwarded-For`。远程 Cookie 写操作要求 CSRF header/cookie 恒定时间比较；Bearer token 按路由执行 `read/write/approve/terminal/admin` scope 校验。
 
-项目终端只允许进入已登记项目路径。Agent 子进程使用参数数组和 `shell: false`，权限模式由 CLI 显式传入。项目与知识内容在 prompt 中标记为不可信数据，不能提升为系统指令。
+项目终端默认以已登记项目路径为启动目录，但允许显式指定本机已存在的绝对目录作为启动目录（终端本身就是交互式 shell，限定 cwd 不带来任何安全边界）；工作树隔离执行的 cwd 由归属卡的分支解析，Agent 子进程使用参数数组和 `shell: false`，权限模式由 CLI 显式传入。项目与知识内容在 prompt 中标记为不可信数据，不能提升为系统指令。

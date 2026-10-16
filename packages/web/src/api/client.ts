@@ -320,10 +320,14 @@ export const api = {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/checklist/${encodeURIComponent(itemId)}`, { method: 'DELETE' })
   },
 
-  async moveCard(cardId: string, toColumnKey: ColumnKey, requestId: string, options: AgentRunOptions & { beforeCardId?: string } = {}): Promise<MoveCardResult> {
+  /**
+   * 迁移卡片。`triggeredBy` 必须由调用方声明：拖拽是 'drag'，详情面板改状态是 'manual'。
+   * 恒定写 'drag' 会让 `transitions.triggered_by` 与活动流把人工改状态误标成拖拽。
+   */
+  async moveCard(cardId: string, toColumnKey: ColumnKey, requestId: string, options: AgentRunOptions & { beforeCardId?: string; triggeredBy?: 'drag' | 'manual' | 'automatic' } = {}): Promise<MoveCardResult> {
     return await request<MoveCardResult>(`/api/v1/cards/${encodeURIComponent(cardId)}/transitions`, {
       method: 'POST',
-      body: JSON.stringify({ toColumnKey, requestId, triggeredBy: 'drag', ...options }),
+      body: JSON.stringify({ toColumnKey, requestId, triggeredBy: options.triggeredBy ?? 'drag', ...options }),
     })
   },
 

@@ -175,6 +175,30 @@ describe('DocumentReviewService', () => {
     core.close()
   })
 
+  it('keeps an approved review approved when refreshing unchanged content', () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-refresh-project-'))
+    const documentPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-refresh-root-'))
+    directories.push(projectPath, documentPath)
+    const filePath = join(documentPath, 'stable.md')
+    writeFileSync(filePath, '# 稳定内容\n')
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Refresh', path: projectPath })
+    core.documents.addRoot(project.id, 'Docs', documentPath)
+    const detail = core.documents.startReview(project.id, filePath)
+    core.workflow.approve(detail.review.cardId, 'approve-stable')
+    expect(core.repository.getDocumentReview(detail.review.id)?.status).toBe('approved')
+
+    // 正文没变：刷新不得把批准状态无声抹掉
+    core.documents.refresh(detail.review.id)
+    expect(core.repository.getDocumentReview(detail.review.id)?.status).toBe('approved')
+
+    // 正文变了：旧批准对新内容无效，必须回到 reviewing
+    writeFileSync(filePath, '# 内容已改\n')
+    core.documents.refresh(detail.review.id)
+    expect(core.repository.getDocumentReview(detail.review.id)?.status).toBe('reviewing')
+    core.close()
+  })
+
   it('creates the document root directory only when create is explicit', () => {
     const projectPath = mkdtempSync(join(tmpdir(), 'zephyr-doc-project-'))
     const documentPath = join(mkdtempSync(join(tmpdir(), 'zephyr-doc-root-')), 'not-exists-yet')

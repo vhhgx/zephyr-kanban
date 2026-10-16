@@ -150,4 +150,40 @@ describe('GitService', () => {
     expect(() => git.createWorktree(repo, 'bad name!')).toThrow('分支名不合法')
     expect(() => git.createWorktree(repo, 'foo..bar')).toThrow('分支名不合法')
   })
+
+  it('applies the same ref rules to the base of a branch or worktree', () => {
+    const git = new GitService()
+    const repo = gitRepo()
+
+    // 基线会作为 argv 交给 git：`-` 开头会被当成选项，`..` / 结尾 `/` 也不是合法 ref
+    expect(() => git.createBranch(repo, 'feat/ZK-9', '--upload-pack=evil')).toThrow('分支名不合法')
+    expect(() => git.createBranch(repo, 'feat/ZK-9', 'main/..')).toThrow('分支名不合法')
+    expect(() => git.createWorktree(repo, 'feat/ZK-10', '--upload-pack=evil')).toThrow('分支名不合法')
+    expect(() => git.createWorktree(repo, 'feat/ZK-10', 'main/')).toThrow('分支名不合法')
+
+    // 显式合法基线照常生效
+    git.createBranch(repo, 'feat/ZK-11', 'main')
+    expect(git.branchExists(repo, 'feat/ZK-11')).toBe(true)
+    expect(() => git.createBranch(repo, 'feat/ZK-11')).toThrow('分支已存在')
+
+    // 基线不存在：git 拒绝，报冲突而不是抛未捕获异常
+    expect(() => git.createBranch(repo, 'feat/ZK-12', 'no-such-base')).toThrow('创建分支失败')
+    expect(() => git.createWorktree(repo, 'feat/ZK-13', 'no-such-base')).toThrow('创建工作树失败')
+  })
+
+  it('degrades gracefully for non-repositories and missing worktrees', () => {
+    const git = new GitService()
+    const plain = mkdtempSync(join(tmpdir(), 'zephyr-plain-'))
+    directories.push(plain)
+
+    expect(git.isRepo(plain)).toBe(false)
+    expect(git.currentBranch(plain)).toBeNull()
+    expect(git.listBranches(plain)).toEqual([])
+    // 目录不是工作树：exists=false 且不算脏，删除时只 prune 注册信息
+    expect(git.worktreeExists(join(plain, 'nowhere'))).toBe(false)
+    expect(git.worktreeStatus(join(plain, 'nowhere'))).toEqual({ exists: false, dirty: false })
+    expect(() => git.removeWorktree(plain, join(plain, 'nowhere'))).not.toThrow()
+    // repair 对不存在的路径失败也不抛出
+    expect(git.repairWorktree(plain, join(plain, 'nowhere'))).toBe(false)
+  })
 })

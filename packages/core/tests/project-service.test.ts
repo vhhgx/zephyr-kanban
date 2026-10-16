@@ -59,3 +59,19 @@ describe('ProjectService.create document root', () => {
     core.close()
   })
 })
+
+describe('ProjectService.setDevBranch validation', () => {
+  it('applies the same ref rules as GitService so no value can be parsed as a git option', () => {
+    const core = createKanbanCore(':memory:')
+    const project = core.projects.create({ name: 'Branchy', path: '/workspace/branchy' })
+
+    // 该值会作为 argv 交给 git 的 merge / merge-tree / branch，`..`、结尾 `/`、`-` 开头都不合法
+    expect(() => core.projects.setDevBranch(project.id, 'release/..')).toThrow('开发主分支名不合法')
+    expect(() => core.projects.setDevBranch(project.id, 'release/')).toThrow('开发主分支名不合法')
+    expect(() => core.projects.setDevBranch(project.id, '--upload-pack=evil')).toThrow('开发主分支名不合法')
+    expect(() => core.projects.setDevBranch(project.id, 'release/2.0')).not.toThrow()
+    expect(core.projects.setDevBranch(project.id, 'release/2.0').devBranch).toBe('release/2.0')
+    expect(core.projects.setDevBranch(project.id, null).devBranch).toBeNull()
+    core.close()
+  })
+})

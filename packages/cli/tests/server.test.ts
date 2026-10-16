@@ -749,4 +749,78 @@ describe('HTTP server', () => {
     expect(adminRoot.statusCode).toBe(201)
     await server.close()
   })
+
+  it('reserves dangerous default permission modes for loopback or admin callers', async () => {
+    const { databaseFile } = fixture()
+    const core = createKanbanCore(databaseFile)
+    const writer = core.auth.issue(['read', 'write'], 'writer')
+    const admin = core.auth.issue(['admin'], 'administrator')
+    core.close()
+    const server = await createServer({ databaseFile })
+    const remoteAddress = '10.0.0.10'
+
+    // 把危险档写成默认值等价于让之后每次执行都无沙箱运行，write scope 不够
+    const writerDanger = await server.inject({
+      method: 'PUT', url: '/api/v1/settings', remoteAddress,
+      headers: { authorization: `Bearer ${writer.token}` },
+      payload: { defaultPermissionModes: { codex: 'danger-full-access' } },
+    })
+    expect(writerDanger.statusCode).toBe(403)
+    const writerSandbox = await server.inject({
+      method: 'PUT', url: '/api/v1/settings', remoteAddress,
+      headers: { authorization: `Bearer ${writer.token}` },
+      payload: { codexSandbox: 'danger-full-access' },
+    })
+    expect(writerSandbox.statusCode).toBe(403)
+
+    // 非危险档不受限制
+    const writerSafe = await server.inject({
+      method: 'PUT', url: '/api/v1/settings', remoteAddress,
+      headers: { authorization: `Bearer ${writer.token}` },
+      payload: { defaultPermissionModes: { codex: 'workspace-write' }, defaultAdapter: 'codex' },
+    })
+    expect(writerSafe.statusCode).toBe(200)
+    expect((writerSafe.json() as { settings: { defaultPermissionModes: unknown } }).settings.defaultPermissionModes)
+      .toEqual({ codex: 'workspace-write' })
+
+    // admin 令牌可以写入
+    const adminDanger = await server.inject({
+      method: 'PUT', url: '/api/v1/settings', remoteAddress,
+      headers: { authorization: `Bearer ${admin.token}` },
+      payload: { defaultPermissionModes: { codex: 'danger-full-access' } },
+    })
+    expect(adminDanger.statusCode).toBe(200)
+
+    // 回环请求（无令牌）同样可以写入
+    const loopbackDanger = await server.inject({
+      method: 'PUT', url: '/api/v1/settings',
+      payload: { codexSandbox: 'danger-full-access' },
+    })
+    expect(loopbackDanger.statusCode).toBe(200)
+    await server.close()
+  })
+
+  it('rejects an illegal worktree base before it reaches git', async () => {
+    const { databaseFile, projectPath } = fixture()
+    const core = createKanbanCore(databaseFile)
+    const project = core.projects.create({ name: 'Branchy', path: projectPath })
+    core.knowledge.initialize(project.id)
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'Based' })
+    core.close()
+    const server = await createServer({ databaseFile })
+
+    const badBase = await server.inject({
+      method: 'POST', url: `/api/v1/cards/${card.id}/transitions`,
+      payload: { toColumnKey: 'dev', requestId: 'bad-base', gitIsolation: 'worktree', gitBase: '--upload-pack=evil' },
+    })
+    expect(badBase.statusCode).toBe(400)
+    expect((badBase.json() as { error: { message: string } }).error.message).toContain('分支名不合法')
+
+    const badBranch = await server.inject({
+      method: 'POST', url: `/api/v1/cards/${card.id}/transitions`,
+      payload: { toColumnKey: 'dev', requestId: 'bad-branch', gitIsolation: 'worktree', gitBranch: 'release/..' },
+    })
+    expect(badBranch.statusCode).toBe(400)
+    await server.close()
+  })
 })

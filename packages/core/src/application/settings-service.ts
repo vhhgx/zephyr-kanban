@@ -6,6 +6,19 @@ export type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 
+/**
+ * 无沙箱 / 全放行的权限档：只允许回环请求或 admin scope 令牌使用。
+ *
+ * 这是全局判据的唯一来源：路由层的 `assertPermissionModeAllowed` 用它挡单次请求的
+ * `permissionMode`，设置服务的 `update` 用它挡「把危险档写成默认值」—— 后者同样危险，
+ * 因为执行时缺省权限模式正是从设置里解析出来的，绕过它等价于绕过单次校验（AUD-04）。
+ */
+export const DANGEROUS_PERMISSION_MODES: ReadonlySet<string> = new Set([
+  'bypassPermissions',
+  'danger-full-access',
+  'yolo',
+])
+
 export interface GlobalSettings {
   readonly codexSandbox: CodexSandboxMode | null
   readonly defaultAdapter: string | null
@@ -32,6 +45,15 @@ export interface UpdateSettingsInput {
   readonly preferredFont?: string | null
   readonly gitAutoCommitNonWorktree?: boolean
   readonly gitCommitTemplate?: string | null
+}
+
+export interface UpdateSettingsOptions {
+  /**
+   * 是否允许写入危险权限档（`DANGEROUS_PERMISSION_MODES` 里的值，以及
+   * `codexSandbox = danger-full-access`）。只有回环请求或 admin scope 令牌可以传 true；
+   * 默认 false —— 缺省即拒绝，避免新增调用点忘记收口。
+   */
+  readonly allowDangerousPermissionModes?: boolean
 }
 
 const CODEX_SANDBOX_KEY = 'codexSandbox'
@@ -104,10 +126,13 @@ export class SettingsService {
     }
   }
 
-  update(input: UpdateSettingsInput): GlobalSettings {
+  update(input: UpdateSettingsInput, options: UpdateSettingsOptions = {}): GlobalSettings {
+    const allowDangerous = options.allowDangerousPermissionModes === true
     if ('codexSandbox' in input) {
       const value = input.codexSandbox ?? null
       invariant(value === null || CODEX_SANDBOX_MODES.includes(value), 'validation', 'Codex 沙箱模式必须是 read-only、workspace-write 或 danger-full-access')
+      // 沙箱模式会成为 CodexAdapter 的默认权限档：写入危险档等同于放开无沙箱执行。
+      invariant(value === null || !DANGEROUS_PERMISSION_MODES.has(value) || allowDangerous, 'forbidden', '该权限模式仅限本机或管理员令牌使用', { codexSandbox: value })
       this.repository.setSetting(CODEX_SANDBOX_KEY, value ?? '')
     }
     if ('defaultAdapter' in input) {
@@ -132,6 +157,8 @@ export class SettingsService {
       invariant(typeof modes === 'object' && modes !== null && !Array.isArray(modes), 'validation', '默认权限模式必须是对象')
       for (const [adapter, mode] of Object.entries(modes)) {
         invariant(ADAPTER_TYPE_PATTERN.test(adapter) && typeof mode === 'string' && mode.length > 0 && mode.length <= 64, 'validation', '默认权限模式的键或值不合法')
+        // 默认权限档会在执行缺省时被 `ensureTrigger` 直接采用，因此写入危险档同样要收口。
+        invariant(!DANGEROUS_PERMISSION_MODES.has(mode) || allowDangerous, 'forbidden', '该权限模式仅限本机或管理员令牌使用', { adapter, permissionMode: mode })
       }
       this.repository.setSetting(DEFAULT_PERMISSION_MODES_KEY, JSON.stringify(modes))
     }

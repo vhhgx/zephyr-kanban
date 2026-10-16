@@ -165,6 +165,7 @@ export interface TriggerRow {
   adapter_type: string | null
   permission_mode: string | null
   review_scope_json: string
+  git_base: string | null
   status: TriggerStatus
   attempt_count: number
   lease_until: number | null
@@ -374,6 +375,7 @@ export function toTrigger(row: TriggerRow): WorkflowTrigger {
     adapterType: row.adapter_type,
     permissionMode: row.permission_mode,
     reviewScope: JSON.parse(row.review_scope_json) as ProjectReviewScope[],
+    gitBase: row.git_base ?? null,
     reviewAdapters: row.review_adapters_json === null || row.review_adapters_json === ''
       ? null
       : JSON.parse(row.review_adapters_json) as { adapterTypes: string[]; arbiterAdapter: string | null },

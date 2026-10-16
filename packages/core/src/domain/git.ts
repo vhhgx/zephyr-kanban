@@ -14,6 +14,24 @@ export function worktreeSlug(branch: string): string {
   return branch.replace(/[^A-Za-z0-9._-]+/g, '-')
 }
 
+/**
+ * 分支/基线 ref 的格式判据（唯一权威定义）。
+ *
+ * 首字符必须是字母或数字，顺带挡掉 `-` 开头的值被 git 当成命令行选项；同时禁止 `..`
+ * 与结尾 `/`。`GitService.assertValidBranch`、`ProjectService.setDevBranch`、路由层的
+ * `gitBranch` / `gitBase` 校验都走这里，避免同一规则在两处写法不同（历史实现里
+ * devBranch 允许 `..` 与结尾 `/`，与建树时的校验不一致）。
+ */
+const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/
+
+export function isValidRefName(value: string): boolean {
+  const branch = value.trim()
+  if (branch === '') return false
+  if (!REF_PATTERN.test(branch)) return false
+  if (branch.includes('..') || branch.endsWith('/')) return false
+  return true
+}
+
 /** 工具私有目录：项目内承载知识库与 Git 工作树的统一隐藏目录。 */
 export const ZEPHYR_DIR = '.zephyr'
 /** 知识库/记忆子目录（内容为 OVERVIEW.md 等固定文件）。 */

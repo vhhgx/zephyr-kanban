@@ -228,8 +228,11 @@ const memoNotifications = computed(() => (store.board?.cards ?? [])
   .filter(card => card.type === 'memo' && Date.now() - card.createdAt < 24 * 3_600_000 && !seenMemos.value.has(card.id))
   .sort((a, b) => b.createdAt - a.createdAt))
 const approvalBadgeCount = computed(() => approvalCount.value + memoNotifications.value.length)
-// 「发布本批」只统计未归入版本容器的卡片：已归入的由版本卡统一发布。
-const releaseCount = computed(() => store.board?.cards.filter(card => card.columnKey === 'release' && card.versionCardId === null).length ?? 0)
+// 「发布本批」只统计「不属于版本容器、且自身不是容器」的待发布卡：后端
+// releaseProject 用同一口径过滤，已归入的与容器卡一律由版本卡的发布按钮处理。
+const releaseCount = computed(() => store.board?.cards.filter(card => (
+  card.columnKey === 'release' && card.versionCardId === null && card.type !== 'version'
+)).length ?? 0)
 const pendingDevelopmentProject = computed(() => store.projects.find(project => project.id === ui.pendingDevelopmentMove?.card.projectId) ?? null)
 
 // 执行队列浮窗：挂在 board-metrics 的“执行中”指标上。

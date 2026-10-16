@@ -42,6 +42,8 @@ export interface WorkflowTrigger {
   readonly adapterType: string | null
   readonly permissionMode: string | null
   readonly reviewScope: readonly ProjectReviewScope[]
+  /** 工作树基线分支：随触发器持久化，排队/恢复执行后不再丢失显式指定的基线。 */
+  readonly gitBase: string | null
   /** 多模型审查配置：随触发器持久化，排队/恢复执行时仍按批次编排。 */
   readonly reviewAdapters: { readonly adapterTypes: readonly string[]; readonly arbiterAdapter: string | null } | null
   readonly status: TriggerStatus

@@ -51,13 +51,11 @@
 | BL-05 | `docs/architecture.md` 的 ASCII 架构图缩进未随标签变长而重新对齐 | 0920-01 迁移 | 纯排版，当时刻意没动 |
 | BL-07 | `PUT /api/v1/settings` 对已删除字段（`documentMode` / `defaultDocumentRoot`）静默忽略 | 0920-01 §10 | 旧客户端不会收到 400；若要显式拒绝需加字段白名单 |
 | BL-08 | AUD-17 剩余：web 端仍无 token 管理 UI；通知面板是 5 秒轮询而非 `/ws/notifications` 推送 | 0919 审计 | 当时只补了「退出登录」与轮询实时性 |
-| BL-09 | AUD-15 剩余：`stores/board.ts` 的 `reorderCard` 失败仍整表回滚快照，可能回退并发成功的其它卡移动 | 0919 审计 | `moveCard` 已改为先 refresh 再兜底，`reorderCard` 未改 |
 | BL-10 | AUD-20 剩余：`/api/v1/runtime` 首次调用对每个 adapter `spawnSync(..., timeout: 2000)` 阻塞事件循环；`routes/projects.ts` 的 `gitInfoCache` 从不淘汰条目（Map 无界增长） | 0919 审计 | 已加 60s TTL 缓存，异步化与淘汰未做 |
 | BL-11 | 迁移边界：目标工作树目录已存在（同名 slug）时跳过该条并记 `skipped` | 0920-01 §5.3 | 有意不覆盖，但需要人工裁决才有出路 |
 | BL-12 | 迁移冲突态（新旧知识目录并存）只写 `console.warn` 与 `skipped`，看板里无感知 | 0920-01 §5.3 | 启动日志可见；要不要在 UI 上提示未定 |
-| BL-18 | `api/client.ts` 的 `moveCard` 把 `triggeredBy` 恒定为 `'drag'` | 0920-04 结构扫描 | 右键菜单「移动到」与详情面板改状态也记为拖拽；`transitions.triggered_by` 因此不可信 |
-| BL-19 | 通知角标双源：角标由看板快照推算，面板列表来自 `GET /notifications` | 0920-04 结构扫描 | 两处口径可能不一致（快照含 `review` 列全部卡，接口另有 `test` 列验收卡口径） |
-| BL-20 | `stores/board.ts` 乐观合并用本地旧卡对象覆盖新快照中的同一张卡 | 0920-04 结构扫描 | 移动期间该卡被 Agent 改动的字段会在下一次 refresh 前短暂回退 |
+| BL-19 | 通知角标双源：角标由看板快照推算，面板列表来自 `GET /notifications` | 0920-04 结构扫描 | 两处**谓词**一致（review 列任意卡 + test 列验收卡），差异只在角标额外计入 24h 内未读备忘；属有意设计，保留 |
+| BL-20 | `stores/board.ts` 乐观合并用本地旧卡对象覆盖新快照中的同一张卡 | 0920-04 结构扫描 | 只在 `movingCards` 内的卡上生效，且失败分支已改为硬同步；保留 |
 | BL-21 | `BaseDialog` 的 `bodyTag` / `closeMode` 是为「迁移期零差异」保留的保真开关 | 0920-04 执行记录 | 非设计意图；Phase 4 视觉重构时把 10 个调用点归一后删除这两个 prop |
 | BL-22 | `DetailActivity.vue` 的「全部 N 条」阈值仍是字面量 `3`，而预览切片取自 `ACTIVITY_PREVIEW_LIMIT` | 0920-04 执行记录 | 迁就原实现保留；统一成常量是一行改动 |
 | BL-23 | `useOverlayStack` 目前只有 `BoardView` 消费 | 0920-04 执行记录 | `CardDetailPanel` / `KnowledgePanel` / `DocumentReviewPanel` 本无历史手势逻辑，接入会**改变**行为，故未接；`panels` 句柄数组是预留接缝 |
@@ -67,9 +65,11 @@
 | BL-27 | 五种类型胶囊的染色被换成「中性胶囊 + 彩色圆点」 | 0920-04 视觉重绘 | 原型设计；若更想保留染色可回退 |
 | BL-28 | 渲染脚本每次采集前需同一次播种，两侧不同播种会在结构性检查里报「different seed runs」并可导致当前项目抖动 | 0920-04 工具经验 | 对比一律「单次播种 + 连采两侧」；跨播种只做定性参考 |
 | BL-41 | Windows 支持遗留：三个原生模块（better-sqlite3 / argon2 / node-pty）超出预编译范围时需 VS Build Tools 本地编译，npx 分发要有安装指引；CI 尚无 windows-latest 跑测试，Windows 回归不可见 | 0923 Windows 调研 | spawn `.cmd` 分支与 taskkill 进程树已修（`process-adapter.ts`）；原生模块与 CI 待做 |
-| BL-38 | **版本容器卡（发布批次）**：把「版本」从自由文本评论升级为一等实体 | 本会话 | **①②③④已实现**（①②④：版本卡型+触发卡+档位/手输+拖入+发布；③：拆分 prompt 让 agent 自由识别文档里的版本号并归一化，拆分卡自动归入该版本容器，无版本号时不受影响）。已知缺口：拖拽只支持同列；版本卡不可手动排序；详情面板「移动到」与顶栏旧「发布本批」是两条可绕过的遗留路径 |
+| BL-38 | **版本容器卡（发布批次）**：把「版本」从自由文本评论升级为一等实体 | 本会话 | **①②③④已实现**（①②④：版本卡型+触发卡+档位/手输+拖入+发布；③：拆分 prompt 让 agent 自由识别文档里的版本号并归一化，拆分卡自动归入该版本容器，无版本号时不受影响）。剩余缺口：拖拽只支持同列；版本卡不可手动排序。（原「详情面板『移动到』与顶栏『发布本批』两条可绕过路径」已闭环：见 §D 的 D-02） |
 | BL-39 | 版本发布与 CI/CD 结合：后续把「发布」动作接到门禁 / GitHub / GitLab 发版流程 | 本会话 | 只先记录，后面再说。当前先做 BL-38 的核心闭环 |
 | BL-40 | 版本发布的 git 操作：**node / 前端项目**在发布时自动 bump `package.json` 的版本号并提交 | 本会话 | 只先记录，二期做。其他语言的版本号落点（pom.xml / pyproject / Cargo.toml 等）我不了解，后面逐项确认 |
+| BL-42 | 待产品确认：`done → backlog/ready` 已加「已上线回流」系统评论（`noteDoneReversal`），但**已上线统计口径**仍未定——回退过的卡是否计入本期上线数 | 本轮审计 D2 | 留痕已补（见 §D D-23）；统计口径只等你定语义 |
+| BL-43 | 待产品确认：`fanOutFeatures` 的拆卡启发式（按 `## ` 切段、`F-\\d+`/`T-\\d+` 行匹配、上限 50、无标题时整篇变一张功能卡）是否即目标规则 | 本轮审计 D5 | 只记录；改动会影响所有「需求转文档」批准后的产出，未改 |
 
 
 
@@ -79,3 +79,45 @@
 | --- | --- | --- |
 | BL-13 | `settleClaimedTrigger` 条件更新命中 0 行时返回当前行、不报错 | AUD-11：有意的幂等语义，代码里已加注释说明 |
 | BL-14 | 目录迁移不新增 SQL 迁移版本（schema 仍是 23），DB 改写在应用层且以磁盘状态为准 | 0920-01 §5.1：SQL 无法验证磁盘改名是否成功，先改 DB 会造成知识库静默丢失与旧文件重新暴露 |
+| BL-44 | 自动提交用 `git add -A` 把执行目录的全部改动（含未跟踪文件）一次提交 | `git-service.ts` 的 `commitAll` 注释即为此意图（Agent 新增的实现文件也要入提交）；C4 复核后确认不是缺陷 |
+| BL-45 | 通知面板仍是 5s 轮询而非 `/ws/notifications` 推送（BL-08 的一半） | 桌面端刻意保留轮询，避免空转推送；移动端已用 WS |
+
+## D. 本轮审计已闭环（2026-09-29，基线 `b6ef10e`）
+
+结论与证据见当轮审计报告；此处只登记「已改了什么」，方便下一轮核对。
+
+| 编号 | 事项 | 落地 |
+| --- | --- | --- |
+| D-01 | 「待审阅」列可被 write scope 直接迁到已上线，跳过知识落盘 / 文档批准 / 拆卡副作用 | `state-machine.ts` 对外矩阵不再暴露 `review → ready/done`，只有审批动作能带 `approvalExit` 走；`card-service.move` 增加该开关 |
+| D-02 | 顶栏「发布本批」会把版本容器与其成员当普通卡上线，绕开批次记录 | `releaseProject` 只发布「非容器且未归入容器」的待发布卡；前端 `releaseCount` 用同一口径 |
+| D-03 | 危险权限档（bypassPermissions / danger-full-access / yolo）可由 write scope 写进全局默认值，绕过 AUD-04 | `SettingsService.update` 新增 `allowDangerousPermissionModes`（默认拒绝）；`PUT /api/v1/settings` 仅回环或 admin 令牌可开 |
+| D-04 | 多模型审查批次重启后，同卡的第 2..N 条 audit 被判为「重复执行」中断，批次降级成单模型直出 | `recover()` 改为按 `reviewBatchId` 整批重新编排 |
+| D-05 | 验收卡通过/驳回无幂等记录，同 requestId 重放会重复落评论与验收事件 | 新增 `recordApproval` / `replayedApproval`（合成 from==to 迁移行做幂等键） |
+| D-06 | `sourceCardId` 不校验存在性与同项目，可跨项目串 Git 锚点与缺陷去重集 | `CardService.create` 增加同项目 + 存在性校验（与 `parentCardId` 对齐） |
+| D-07 | 子卡跟随父卡时不校验状态机、不清版本归属 | `syncDescendantColumns` 只走合法目标列，离开待发布列时同步解除 `versionCardId` |
+| D-08 | `gitBase` 不随触发器持久化，排队/重试后丢基线 | 新增 `triggers.git_base`（迁移 026）+ fingerprint 纳入 gitBase |
+| D-09 | 增量迁移非事务、只按首列判断，半应用后永不重试；`MAX(version)` 会吞掉未来小版本号 | `database.ts` 增量迁移包事务 + 多列守卫 + 按版本集合判定 |
+| D-10 | 分支/基线校验两套写法（devBranch 允许 `..` 与结尾 `/`），基线未过滤 `-` 开头 | 新增 `domain/git.isValidRefName` 统一判据，`setDevBranch` / `createBranch` / `createWorktree` / 路由 `gitBase` 全部走它 |
+| D-11 | 文档审阅 refresh 会把已批准状态无声回退为 reviewing | 正文 hash 未变时保持原状态 |
+| D-12 | `cancelQueued` 只清 pending，failed 触发器仍会被自动重跑 | 改为清理全部未终结触发器（pending + failed） |
+| D-13 | project 状态未校验：暂停项目仍可验收通过 / 发布 | `releaseProject` / `releaseVersion` / 验收 approve 补 `assertProjectActive` |
+| D-14 | `updateExecutionSession` 无条件写，迟到事件可把终态执行复活成 running | UPDATE 加 `status IN ('pending','running')` 守卫 |
+| D-15 | `listLatestExecutions` 用 `MAX(id)` 排序，同毫秒批次执行取错 | 改用窗口函数与 `listExecutions` 同序 |
+| D-16 | 执行输出回放把路由参数直接拼进文件路径（潜在路径穿越） | `ExecutionOutputService` 校验 id 为单一安全路径段 |
+| D-17 | requirement-sessions 直写客户端 status/projectId，越界值变 500 | 服务层补领域校验，返回 400/404 |
+| D-18 | 前端 `canMove` / `allowedTargets` 只看静态列矩阵，与按卡型的后端规则不一致（版本卡被给出必然 409 的选项） | 前端改调 `canMoveCard`（core 新增 `./domain/state-machine` 子路径导出），三处 UI 与后端同一判据 |
+| D-19 | `moveCard` 失败回滚分支不可达（refresh 吞异常），乐观位置残留；`triggeredBy` 恒为 drag | 新增 `resync()` 硬同步并先移出 movingCards；`triggeredBy` 由调用方声明（拖拽 drag / 详情面板 manual） |
+| D-20 | 前端 `canReview` / `canConvertRequirement` 缺少后端前置条件，给出必然失败的入口 | 按后端可批准类型收紧 `canReview`；`canConvertRequirement` 增加「已转换」判断 |
+| D-21 | **测试红**：web 32 例失败、core 覆盖率门禁未过（`72.73% < 75%`） | 见 §E：web 全绿 137 例、core 168 例且分支覆盖 78.16% |
+| D-22 | 终端 cwd 与 `docs/architecture.md` 的承诺不符；静默看门狗文档值 120s 与实现 600s 不符 | 修文档（`architecture.md` 安全边界 + 工作流与幂等；0918-01 §4.9 补现行值） |
+| D-23 | `done` 回退没有留痕；归档缺陷卡被复审再报时「先 update 后 restore」的顺序违反归档不变量 | `noteDoneReversal` 落「已上线回流」系统评论；`applyReviewOutput` 改为先 restore 再 update，`CardService.update` 增加归档守卫 |
+
+## E. 测试基线（2026-09-29 复核）
+
+| 项 | 结果 |
+| --- | --- |
+| `pnpm check` | 通过（typecheck 5/5、core 165、cli 42、web 137、mobile 5、harness-plugin 5、core 覆盖率门禁、5 个 build） |
+| web 用例为何曾经红 | 两类：① `agent-console.test.ts` 在 jsdom 环境顶层 import `node:fs` → `ERR_UNKNOWN_BUILTIN_MODULE`（样式守卫已拆到 `tests/styles-contract.test.ts` 的 node 环境）；② `@ark-ui/vue@5.39.1`（a9756de 引入）起弹窗正文 Teleport 到 `document.body`，VTU 的 `teleport` stub 拦不住 → 新增 `tests/support/dom.ts` 查真实 DOM |
+| `wrapper.emitted()` 不再记录组件 emit | vue@3.5 + @vue/test-utils@2.4.6 组合下实测 `emitted()` 恒为 `{}`（组件 emit 确实发出、父级监听能收到）。新增 `tests/support/mount.ts` 用父级 spy 回填同形状记录。**这属于工具链问题，不是产品缺陷**；后续升级 VTU 后可移除该垫片 |
+| 0919-05 §4.10 曾把「测试红（AUD-01）」判为过期快照、不成立 | 该判断与当前基线不符（当时确实红）。本轮已修到全绿，后续每轮请以 `pnpm check` 实测为准 |
+

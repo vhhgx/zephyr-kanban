@@ -143,13 +143,23 @@ export class DocumentReviewService {
     }
   }
 
+  /**
+   * 刷新审阅：正文变了才回退到 `reviewing`（旧批准对新内容无效）。正文没变时保持原状态 ——
+   * 否则对已批准的文件点一次「刷新」就会把批准状态无声抹掉。
+   */
+  private applyRefreshedContent(review: DocumentReview, markdown: string): void {
+    const hash = this.hash(markdown)
+    if (hash === review.contentHash) return
+    this.repository.updateDocumentReview(review.id, 'reviewing', hash, this.now())
+  }
+
   refresh(reviewId: string): DocumentReviewDetail {
     const review = this.requireReview(reviewId)
     const markdown = review.filePath.startsWith('card:')
       ? this.repository.getCard(review.cardId)?.body ?? ''
       : this.readConfiguredFile(review.projectId, review.filePath)
     this.cards.update(review.cardId, { body: markdown }, 'system')
-    this.repository.updateDocumentReview(review.id, 'reviewing', this.hash(markdown), this.now())
+    this.applyRefreshedContent(review, markdown)
     this.reanchorAnnotations(review.id, markdown)
     return this.detail(review.id)
   }
@@ -261,7 +271,7 @@ export class DocumentReviewService {
   refreshWithContent(reviewId: string, markdown: string): DocumentReviewDetail {
     const review = this.requireReview(reviewId)
     this.cards.update(review.cardId, { body: markdown }, 'system')
-    this.repository.updateDocumentReview(review.id, 'reviewing', this.hash(markdown), this.now())
+    this.applyRefreshedContent(review, markdown)
     this.reanchorAnnotations(review.id, markdown)
     return this.detail(review.id)
   }
