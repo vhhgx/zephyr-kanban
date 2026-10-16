@@ -55,7 +55,10 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
       return
     }
     if (session === undefined) {
-      const shell = process.platform === 'win32' ? process.env.ComSpec ?? 'powershell.exe' : process.env.SHELL ?? '/bin/sh'
+      // Windows 默认优先 PowerShell（系统自带 Windows PowerShell），其次 pwsh，最后回落到 cmd。
+      const shell = process.platform === 'win32'
+        ? process.env.ZEPHYR_KANBAN_SHELL ?? 'powershell.exe'
+        : process.env.SHELL ?? '/bin/sh'
       // 启动目录：用户自选 cwd 优先（必须是已存在的绝对目录），否则项目路径。
       const requestedCwd = request.query.cwd?.trim()
       let cwd = project.path

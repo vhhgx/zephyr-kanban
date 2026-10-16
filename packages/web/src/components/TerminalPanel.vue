@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Maximize2, TerminalSquare, X } from '@lucide/vue'
 import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
 import type { Project } from '@zephyr-kanban/core'
 import { clampToolWindowSize } from '../stores/windows.ts'
 import AppSelect from './AppSelect.vue'
@@ -54,13 +53,32 @@ const panelStyle = computed(() => ({
   }),
 }))
 
+/**
+ * 精确 fit：不用 FitAddon 的 `fit()`——它在面板尚未落位或单元格宽为小数（IBM Plex Mono
+ * 12px 的单元格是 7.2px）时会多算几列，`.xterm-screen` 比 `.xterm-viewport` 宽，画面被
+ * 撑到面板右界之外（「终端往右扩」）。这里按宿主内容盒与实测单元格尺寸求列/行，
+ * 保证 `cols × cellWidth ≤ 可用宽度`。
+ * 单元格尺寸从 xterm 的测量元素直接量取（而不是读 render service 的缓存值——字体加载前
+ * 它会留下过期尺寸，导致首帧算出两倍的单元格、列数减半）。
+ */
 function fit(): void {
   if (terminal === null) return
   // 最小化（display:none）时宿主盒为 0，此时 fit() 会把 PTY 改成 1×1，必须跳过；
   // 恢复可见时 ResizeObserver 会再报一次真实尺寸，那时才重新 fit。
   if (host.value === null || host.value.clientWidth === 0 || host.value.clientHeight === 0) return
-  const addon = (terminal as Terminal & { __fit?: FitAddon }).__fit
-  addon?.fit()
+  const measure = host.value.querySelector<HTMLElement>('.xterm-char-measure-element')
+  const text = measure?.textContent ?? ''
+  if (measure === null || text.length === 0) return
+  const rect = measure.getBoundingClientRect()
+  const cellWidth = rect.width / text.length
+  const cellHeight = rect.height
+  if (cellWidth <= 0 || cellHeight <= 0) return
+  const box = getComputedStyle(host.value)
+  const padX = Number.parseFloat(box.paddingLeft) + Number.parseFloat(box.paddingRight)
+  const padY = Number.parseFloat(box.paddingTop) + Number.parseFloat(box.paddingBottom)
+  const cols = Math.max(2, Math.floor((host.value.clientWidth - padX) / cellWidth))
+  const rows = Math.max(1, Math.floor((host.value.clientHeight - padY) / cellHeight))
+  if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
   }
@@ -130,16 +148,20 @@ async function connect(): Promise<void> {
   if (host.value === null) return
   const instance = new Terminal({
     cursorBlink: true,
-    fontFamily: 'IBM Plex Mono, monospace',
+    // IBM Plex Mono 无汉字字形；回退到 tools.css 里用 size-adjust 校正过的 'Zephyr CJK Mono'，
+    // 让汉字恰好占 2 个西文单元格。否则汉字按比例字体度量（约 1.67 格），xterm 的网格、
+    // 光标与输入法合成框都会错位、并把终端往右撑。
+    fontFamily: "'IBM Plex Mono', 'Zephyr CJK Mono', 'SF Mono', Consolas, monospace",
     fontSize: 12,
     theme: { background: '#121613', foreground: '#dce4dd', cursor: '#70d29b', selectionBackground: '#335a46' },
   })
-  const addon = new FitAddon()
-  ;(instance as Terminal & { __fit?: FitAddon }).__fit = addon
-  instance.loadAddon(addon)
   instance.open(host.value)
   terminal = instance
   fit()
+  // open() 当下 render service 的单元格尺寸还没算出来，fit() 会提前返回；等首帧渲染
+  // （onRender 在尺寸算好后触发）与 web 字体就绪各补一次，初始列数才准。
+  const offFirstRender = instance.onRender(() => { offFirstRender.dispose(); fit() })
+  void document.fonts?.ready.then(() => fit())
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const sessionQuery = sessionId.value === null ? '' : `&sessionId=${encodeURIComponent(sessionId.value)}`
   const cwdQuery = props.cwd === undefined || props.cwd === '' ? '' : `&cwd=${encodeURIComponent(props.cwd)}`
@@ -156,9 +178,43 @@ async function connect(): Promise<void> {
   })
   socket.addEventListener('close', () => instance.writeln('\r\n[terminal disconnected]'))
   instance.onData(data => socket?.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ type: 'input', data })))
+  attachCompositionAnchor(host.value)
   // 平铺 / 拖拽 / 视口变化 / 最小化与恢复都会改宿主盒，统一由它触发 fit + resize 帧。
   observer = new ResizeObserver(() => fit())
   observer.observe(host.value)
+}
+
+/**
+ * xterm 把输入法合成框钉在「光标列 × 单元格宽」。agent CLI（command-code 等）的输入行接近
+ * 全宽、其光标停在行尾列，合成框于是从最后一列开始向右画——合成文本只有第一个字落在终端内，
+ * 其余被裁掉，视觉上就是「输入法内容挤在窗口最右边」。
+ * 这里在合成期间持续修正：把合成框（连同锚点 textarea）左移到终端内，保证整段拼音可见，
+ * 和编辑器把候选框翻转到可视区一致。xterm 自己的定位在每帧都会重写，所以用 rAF 循环跟着修正，
+ * 直到 compositionend。
+ */
+function attachCompositionAnchor(hostEl: HTMLElement): void {
+  const textarea = hostEl.querySelector<HTMLElement>('.xterm-helper-textarea')
+  const compositionView = hostEl.querySelector<HTMLElement>('.composition-view')
+  if (textarea === null || compositionView === null) return
+  let raf = 0
+  const correct = (): void => {
+    const xterm = hostEl.querySelector<HTMLElement>('.xterm')
+    if (xterm !== null) {
+      const left = Number.parseFloat(compositionView.style.left) || 0
+      const width = compositionView.getBoundingClientRect().width
+      const overflow = left + width - xterm.clientWidth
+      if (overflow > 0) {
+        const next = Math.max(0, left - overflow)
+        compositionView.style.left = `${next}px`
+        textarea.style.left = `${next}px`
+      }
+    }
+    raf = requestAnimationFrame(correct)
+  }
+  const start = (): void => { if (raf === 0) raf = requestAnimationFrame(correct) }
+  const stop = (): void => { if (raf !== 0) { cancelAnimationFrame(raf); raf = 0 } }
+  hostEl.addEventListener('compositionstart', start, true)
+  hostEl.addEventListener('compositionend', stop, true)
 }
 
 onMounted(() => {

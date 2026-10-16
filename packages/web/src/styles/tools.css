@@ -640,10 +640,57 @@
   white-space: nowrap;
 }
 
-/* xterm 宿主：原型 .term-body 的 16px 内边距（dialogs.css 里的 10/6/6/12 在这里被收口）。 */
+/* xterm 宿主：原型 .term-body 的 16px 内边距（dialogs.css 里的 10/6/6/12 在这里被收口）。
+   背景铺成与 xterm 主题一致的实色，否则半透明面板底与画布之间会显出一圈「内嵌边框」。 */
 .terminal-panel .terminal-host {
   padding: 16px;
   overflow: hidden;
+  background: #121613;
+}
+
+/* .xterm-viewport 在 xterm.css 里写死了纯黑 #000，与主题背景 #121613 / 面板底色不一致，
+   会在正文区与留白间显出黑带。统一成主题背景色，消除接缝。 */
+.terminal-panel .xterm .xterm-viewport {
+  background-color: #121613;
+}
+
+/* 终端的中文回退字体：IBM Plex Mono 没有汉字字形，汉字会落到系统比例字体，其字宽
+   （约 1.02–1.67 个西文单元格）不是单元格宽的整数倍，导致双宽汉字错位、输入法合成
+   框跑到行尾并把终端往右撑。终端要求「汉字 = 恰好 2 个西文单元格」。
+   IBM Plex Mono 12px 的单元格是 7.2px，汉字 1em 是 12px；120% 的 size-adjust 把汉字
+   放大到 14.4px = 恰好 2 格，且随字号线性缩放（任意字号都是 2 格）。 */
+@font-face {
+  font-family: 'Zephyr CJK Mono';
+  src: local('Microsoft YaHei'), local('PingFang SC'), local('Hiragino Sans GB'),
+    local('Noto Sans CJK SC'), local('Noto Sans SC'), local('WenQuanYi Micro Hei'), local('SimSun');
+  size-adjust: 120%;
+}
+
+/* xterm 的测量元素与输入法锚点文本框都必须与终端字体完全一致，否则 xterm 会按别的
+   字体度量单元格、把合成内容定位到错误的位置。 */
+.terminal-panel .xterm .xterm-helper-textarea,
+.terminal-panel .xterm-char-measure-element {
+  font-family: 'IBM Plex Mono', 'Zephyr CJK Mono', 'SF Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: normal;
+  letter-spacing: 0;
+}
+
+/* 输入法合成框：xterm 把它定位在「光标列 × 单元格宽」，宽度取合成文本的自然宽度
+   （源码里就注明 "Composition position got messed up somewhere"），且默认 `overflow: visible`。
+   当光标停在行尾——command-code 这类接近全宽的 TUI 输入行正是如此——合成文本会从该列
+   一路画到终端右界之外，看起来就是「输入法内容跑到最右边、把终端往右撑」。
+   把终端盒（.xterm，646px）设为 overflow: hidden，合成文本越界部分就被裁在终端右界上；
+   合成框自身也用 overflow: hidden 裁剪其文本，并把默认纯黑底改成终端主题底色。
+   （.xterm 内的滚动由 .xterm-viewport 自理，父级裁剪不影响它。）*/
+.terminal-panel .xterm {
+  overflow: hidden;
+}
+
+.terminal-panel .xterm .composition-view {
+  overflow: hidden;
+  background: #121613;
+  color: #dce4dd;
 }
 
 /* 悬浮 Agent GUI 卡片：原型 .floating-panel.agent-panel —— 48px 标题条 + 气泡正文 + 胶囊输入条。 */
