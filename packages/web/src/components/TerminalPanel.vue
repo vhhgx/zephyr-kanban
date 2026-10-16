@@ -198,10 +198,27 @@ async function connect(): Promise<void> {
   instance.open(host.value)
   terminal = instance
   fit()
-  // open() 当下 render service 的单元格尺寸还没算出来，fit() 会提前返回；等首帧渲染
-  // （onRender 在尺寸算好后触发）与 web 字体就绪各补一次，初始列数才准。
-  const offFirstRender = instance.onRender(() => { offFirstRender.dispose(); fit() })
-  void document.fonts?.ready.then(() => fit())
+  // 初期单元格尺寸不可信：open() 当下 render service 还没算出来（fit() 直接返回），
+  // 且首帧可能仍用回退字体度量——等宽字体未就绪时字形更宽，算出的列数会砍半、右侧留一大片空白，
+  // 且这个错状态不会自己恢复（cols/rows 与错误度量自洽，没有别的东西再触发 fit）。
+  // 因此不再「首帧补一次」，改为持续观察：每当实测单元格宽度变化就重新 fit，直到稳定。
+  // 字体换入 → xterm 自身重测 → onRender 触发 → 这里比对宽度差异 → 补一次 fit，自愈。
+  let lastCellWidth = 0
+  const measureCellWidth = (): number => {
+    const el = host.value?.querySelector<HTMLElement>('.xterm-char-measure-element') ?? null
+    const text = el?.textContent ?? ''
+    return el === null || text.length === 0 ? 0 : el.getBoundingClientRect().width / text.length
+  }
+  instance.onRender(() => {
+    const width = measureCellWidth()
+    if (width > 0 && Math.abs(width - lastCellWidth) > 0.01) {
+      lastCellWidth = width
+      fit()
+    }
+  })
+  // fonts.ready 可能在字体真正换入前就已 resolve（页面早期字体已加载完），单靠它补一次并不可靠；
+  // 这里用双 rAF 等字体换入后的首个重排，再补一次 fit 兜底。
+  void document.fonts?.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => fit())))
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const sessionQuery = sessionId.value === null ? '' : `&sessionId=${encodeURIComponent(sessionId.value)}`
   const cwdQuery = props.cwd === undefined || props.cwd === '' ? '' : `&cwd=${encodeURIComponent(props.cwd)}`
