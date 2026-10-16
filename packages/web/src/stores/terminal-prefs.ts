@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
+import { api } from '../api/client.ts'
 import { cacheTerminalPreferences, readCachedTerminalPreferences, type TerminalPreferences } from '../fonts.ts'
 
 /**
@@ -36,5 +37,29 @@ export const useTerminalPrefsStore = defineStore('terminal-prefs', () => {
     hydrate(next)
   }
 
-  return { fontFamily, fontSize, lineHeight, cursorStyle, cursorBlink, snapshot, hydrate, set }
+  // 服务端拉取只做一次：终端挂载时调用，进程内共享结果，避免每个终端各拉一遍。
+  let serverFetched = false
+  /**
+   * 从后端全局设置拉取终端外观并回填（终端挂载即调，不再依赖「先打开设置页」写下的缓存）。
+   * 已有缓存时先按缓存渲染，这里拿到服务端值后再覆盖（可能是别的设备改过的）。
+   * 失败静默：终端照常用缓存/默认值，不因设置接口异常而受影响。
+   */
+  async function hydrateFromServer(): Promise<void> {
+    if (serverFetched) return
+    serverFetched = true
+    try {
+      const settings = await api.settings()
+      hydrate({
+        fontFamily: settings.terminalFontFamily,
+        fontSize: settings.terminalFontSize,
+        lineHeight: settings.terminalLineHeight,
+        cursorStyle: settings.terminalCursorStyle,
+        cursorBlink: settings.terminalCursorBlink,
+      })
+    } catch {
+      serverFetched = false
+    }
+  }
+
+  return { fontFamily, fontSize, lineHeight, cursorStyle, cursorBlink, snapshot, hydrate, set, hydrateFromServer }
 })

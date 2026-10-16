@@ -276,6 +276,8 @@ function attachCompositionAnchor(hostEl: HTMLElement): void {
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown, true)
+  // 先按缓存/默认渲染，同时拉一次服务端偏好（进程内只拉一次）；拿到后由 watch 即时套用到已开终端。
+  void terminalPrefs.hydrateFromServer()
   void connect()
 })
 onBeforeUnmount(() => {
