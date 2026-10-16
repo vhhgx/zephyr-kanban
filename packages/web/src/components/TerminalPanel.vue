@@ -47,6 +47,7 @@ const terminalPrefs = useTerminalPrefsStore()
 const TERMINAL_FONT_FALLBACK = "'Zephyr CJK Mono', 'SF Mono', Consolas, monospace"
 const DEFAULT_TERMINAL_FONT = "'IBM Plex Mono', 'Cascadia Mono', 'JetBrains Mono', 'Fira Code'"
 const DEFAULT_TERMINAL_FONT_SIZE = 12
+const DEFAULT_TERMINAL_LINE_HEIGHT = 1
 
 function resolveTerminalFontFamily(): string {
   const custom = terminalPrefs.fontFamily?.trim()
@@ -55,6 +56,11 @@ function resolveTerminalFontFamily(): string {
 
 function resolveTerminalFontSize(): number {
   return terminalPrefs.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE
+}
+
+/** 存储用百分数（100 = 1.0），xterm 用倍数。 */
+function resolveTerminalLineHeight(): number {
+  return terminalPrefs.lineHeight === null ? DEFAULT_TERMINAL_LINE_HEIGHT : terminalPrefs.lineHeight / 100
 }
 
 function resolveCursorStyle(): 'block' | 'underline' | 'bar' {
@@ -101,13 +107,15 @@ function fit(): void {
   if (measure === null || text.length === 0) return
   const rect = measure.getBoundingClientRect()
   const cellWidth = rect.width / text.length
-  const cellHeight = rect.height
-  if (cellWidth <= 0 || cellHeight <= 0) return
+  // 测量元素给的是「未乘行高」的字形高度；xterm 的行高 = 字形高 × lineHeight。
+  // 行数必须按乘过 lineHeight 的行高算，否则调大行高后行数偏多、终端纵向溢出面板。
+  const rowHeight = rect.height * resolveTerminalLineHeight()
+  if (cellWidth <= 0 || rowHeight <= 0) return
   const box = getComputedStyle(host.value)
   const padX = Number.parseFloat(box.paddingLeft) + Number.parseFloat(box.paddingRight)
   const padY = Number.parseFloat(box.paddingTop) + Number.parseFloat(box.paddingBottom)
   const cols = Math.max(2, Math.floor((host.value.clientWidth - padX) / cellWidth))
-  const rows = Math.max(1, Math.floor((host.value.clientHeight - padY) / cellHeight))
+  const rows = Math.max(1, Math.floor((host.value.clientHeight - padY) / rowHeight))
   if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
@@ -184,6 +192,7 @@ async function connect(): Promise<void> {
     // （约 1.67 格），xterm 的网格、光标与输入法合成框都会错位、并把终端往右撑。
     fontFamily: resolveTerminalFontFamily(),
     fontSize: resolveTerminalFontSize(),
+    lineHeight: resolveTerminalLineHeight(),
     theme: { background: '#121613', foreground: '#dce4dd', cursor: '#70d29b', selectionBackground: '#335a46' },
   })
   instance.open(host.value)
@@ -262,16 +271,17 @@ watch(projectId, value => {
   void connect()
 })
 
-// 终端外观偏好改动：已打开的终端即时套用；字体/字号变化会改单元格尺寸，需重算行列。
+// 终端外观偏好改动：已打开的终端即时套用；字体/字号/行高变化会改单元格尺寸，需重算行列。
 watch(
-  () => [terminalPrefs.fontFamily, terminalPrefs.fontSize, terminalPrefs.cursorStyle, terminalPrefs.cursorBlink] as const,
-  ([, , cursorStyle, cursorBlink]) => {
+  () => [terminalPrefs.fontFamily, terminalPrefs.fontSize, terminalPrefs.lineHeight, terminalPrefs.cursorStyle, terminalPrefs.cursorBlink] as const,
+  ([, , , cursorStyle, cursorBlink]) => {
     if (terminal === null) return
     terminal.options.fontFamily = resolveTerminalFontFamily()
     terminal.options.fontSize = resolveTerminalFontSize()
+    terminal.options.lineHeight = resolveTerminalLineHeight()
     terminal.options.cursorStyle = cursorStyle ?? 'block'
     terminal.options.cursorBlink = cursorBlink ?? true
-    // 字体尺寸变了，测量元素要到下一帧才反映新值；重排后再 fit，列数才准。
+    // 字体/行高变了，测量元素要到下一帧才反映新值；重排后再 fit，行列数才准。
     void nextTick(() => requestAnimationFrame(() => fit()))
   },
 )

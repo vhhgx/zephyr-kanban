@@ -13,17 +13,19 @@ export const useTerminalPrefsStore = defineStore('terminal-prefs', () => {
   const cached = readCachedTerminalPreferences()
   const fontFamily = ref<string | null>(cached.fontFamily)
   const fontSize = ref<number | null>(cached.fontSize)
+  const lineHeight = ref<number | null>(cached.lineHeight)
   const cursorStyle = ref<TerminalPreferences['cursorStyle']>(cached.cursorStyle)
   const cursorBlink = ref<boolean | null>(cached.cursorBlink)
 
   function snapshot(): TerminalPreferences {
-    return { fontFamily: fontFamily.value, fontSize: fontSize.value, cursorStyle: cursorStyle.value, cursorBlink: cursorBlink.value }
+    return { fontFamily: fontFamily.value, fontSize: fontSize.value, lineHeight: lineHeight.value, cursorStyle: cursorStyle.value, cursorBlink: cursorBlink.value }
   }
 
   /** 从服务端设置回填（设置页 onMounted 读到后调用）。 */
   function hydrate(next: Partial<TerminalPreferences>): void {
     if (next.fontFamily !== undefined) fontFamily.value = next.fontFamily
     if (next.fontSize !== undefined) fontSize.value = next.fontSize
+    if (next.lineHeight !== undefined) lineHeight.value = next.lineHeight
     if (next.cursorStyle !== undefined) cursorStyle.value = next.cursorStyle
     if (next.cursorBlink !== undefined) cursorBlink.value = next.cursorBlink
     cacheTerminalPreferences(snapshot())
@@ -34,5 +36,5 @@ export const useTerminalPrefsStore = defineStore('terminal-prefs', () => {
     hydrate(next)
   }
 
-  return { fontFamily, fontSize, cursorStyle, cursorBlink, snapshot, hydrate, set }
+  return { fontFamily, fontSize, lineHeight, cursorStyle, cursorBlink, snapshot, hydrate, set }
 })

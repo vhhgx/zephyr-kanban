@@ -38,6 +38,8 @@ export interface GlobalSettings {
   readonly terminalFontFamily: string | null
   /** 终端字号（px），6..40；null 用默认。 */
   readonly terminalFontSize: number | null
+  /** 终端行高倍数（相对字号），80..200（即 0.8..2.0）；null 用默认。 */
+  readonly terminalLineHeight: number | null
   /** 终端光标样式；null 用默认（block）。 */
   readonly terminalCursorStyle: TerminalCursorStyle | null
   /** 终端光标是否闪烁；null 用默认（true）。 */
@@ -56,6 +58,7 @@ export interface UpdateSettingsInput {
   readonly gitCommitTemplate?: string | null
   readonly terminalFontFamily?: string | null
   readonly terminalFontSize?: number | null
+  readonly terminalLineHeight?: number | null
   readonly terminalCursorStyle?: TerminalCursorStyle | null
   readonly terminalCursorBlink?: boolean | null
 }
@@ -80,6 +83,7 @@ export const GIT_AUTO_COMMIT_NON_WORKTREE_KEY = 'gitAutoCommitNonWorktree'
 export const GIT_COMMIT_TEMPLATE_KEY = 'gitCommitTemplate'
 export const TERMINAL_FONT_FAMILY_KEY = 'terminalFontFamily'
 export const TERMINAL_FONT_SIZE_KEY = 'terminalFontSize'
+export const TERMINAL_LINE_HEIGHT_KEY = 'terminalLineHeight'
 export const TERMINAL_CURSOR_STYLE_KEY = 'terminalCursorStyle'
 export const TERMINAL_CURSOR_BLINK_KEY = 'terminalCursorBlink'
 /** 自动提交的默认 message 模板：约定式提交头，占位符在执行时按卡片渲染。 */
@@ -118,6 +122,7 @@ export class SettingsService {
       gitCommitTemplate: this.readCommitTemplate(),
       terminalFontFamily: this.readTerminalFontFamily(),
       terminalFontSize: this.readTerminalFontSize(),
+      terminalLineHeight: this.readTerminalLineHeight(),
       terminalCursorStyle: this.readTerminalCursorStyle(),
       terminalCursorBlink: this.readTerminalCursorBlink(),
     }
@@ -134,6 +139,13 @@ export class SettingsService {
     if (raw === null || raw.trim() === '') return null
     const parsed = Number.parseInt(raw, 10)
     return Number.isInteger(parsed) && parsed >= 6 && parsed <= 40 ? parsed : null
+  }
+
+  private readTerminalLineHeight(): number | null {
+    const raw = this.repository.getSetting(TERMINAL_LINE_HEIGHT_KEY)
+    if (raw === null || raw.trim() === '') return null
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isInteger(parsed) && parsed >= 80 && parsed <= 200 ? parsed : null
   }
 
   private readTerminalCursorStyle(): TerminalCursorStyle | null {
@@ -233,6 +245,11 @@ export class SettingsService {
       const value = input.terminalFontSize ?? null
       invariant(value === null || (Number.isInteger(value) && value >= 6 && value <= 40), 'validation', '终端字号必须是 6..40 之间的整数')
       this.repository.setSetting(TERMINAL_FONT_SIZE_KEY, value === null ? '' : String(value))
+    }
+    if ('terminalLineHeight' in input) {
+      const value = input.terminalLineHeight ?? null
+      invariant(value === null || (Number.isInteger(value) && value >= 80 && value <= 200), 'validation', '终端行高必须是 80..200 之间的整数（百分数）')
+      this.repository.setSetting(TERMINAL_LINE_HEIGHT_KEY, value === null ? '' : String(value))
     }
     if ('terminalCursorStyle' in input) {
       const value = input.terminalCursorStyle ?? null

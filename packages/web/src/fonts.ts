@@ -28,10 +28,12 @@ export function applyCachedPreferredFont(): void {
   } catch { /* 隐私模式忽略 */ }
 }
 
-/** 终端外观偏好：字体族 / 字号 / 光标样式(block|underline|bar) / 是否闪烁。null = 跟随默认。 */
+/** 终端外观偏好：字体族 / 字号 / 行高百分数 / 光标样式(block|underline|bar) / 是否闪烁。null = 跟随默认。 */
 export interface TerminalPreferences {
   readonly fontFamily: string | null
   readonly fontSize: number | null
+  /** 行高百分数（例如 120 = xterm lineHeight 1.2）；80..200。 */
+  readonly lineHeight: number | null
   readonly cursorStyle: 'block' | 'underline' | 'bar' | null
   readonly cursorBlink: boolean | null
 }
@@ -47,17 +49,19 @@ export function cacheTerminalPreferences(prefs: TerminalPreferences): void {
 export function readCachedTerminalPreferences(): TerminalPreferences {
   try {
     const raw = localStorage.getItem(TERMINAL_CACHE_KEY)
-    if (raw === null) return { fontFamily: null, fontSize: null, cursorStyle: null, cursorBlink: null }
+    if (raw === null) return { fontFamily: null, fontSize: null, lineHeight: null, cursorStyle: null, cursorBlink: null }
     const parsed = JSON.parse(raw) as Partial<TerminalPreferences>
     const cursorStyle = parsed.cursorStyle === 'block' || parsed.cursorStyle === 'underline' || parsed.cursorStyle === 'bar' ? parsed.cursorStyle : null
     const fontSize = typeof parsed.fontSize === 'number' && Number.isInteger(parsed.fontSize) && parsed.fontSize >= 6 && parsed.fontSize <= 40 ? parsed.fontSize : null
+    const lineHeight = typeof parsed.lineHeight === 'number' && Number.isInteger(parsed.lineHeight) && parsed.lineHeight >= 80 && parsed.lineHeight <= 200 ? parsed.lineHeight : null
     return {
       fontFamily: typeof parsed.fontFamily === 'string' && parsed.fontFamily.trim() !== '' ? parsed.fontFamily.trim() : null,
       fontSize,
+      lineHeight,
       cursorStyle,
       cursorBlink: typeof parsed.cursorBlink === 'boolean' ? parsed.cursorBlink : null,
     }
   } catch {
-    return { fontFamily: null, fontSize: null, cursorStyle: null, cursorBlink: null }
+    return { fontFamily: null, fontSize: null, lineHeight: null, cursorStyle: null, cursorBlink: null }
   }
 }

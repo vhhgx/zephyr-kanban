@@ -25,6 +25,7 @@ const gitCommitTemplate = ref('')
 // 终端外观：本地 ref 承担输入框的即时预览（空串/NaN 不能直接进 store），落库时归一化。
 const terminalFontFamily = ref('')
 const terminalFontSize = ref<string | number>('')
+const terminalLineHeight = ref<string | number>('')
 const terminalCursorStyle = ref<TerminalCursorStyle>('block')
 const terminalCursorBlink = ref(true)
 const runtime = ref<RuntimeInfo | null>(null)
@@ -84,11 +85,13 @@ onMounted(async () => {
     gitCommitTemplate.value = settings.gitCommitTemplate
     terminalFontFamily.value = settings.terminalFontFamily ?? ''
     terminalFontSize.value = settings.terminalFontSize === null ? '' : String(settings.terminalFontSize)
+    terminalLineHeight.value = settings.terminalLineHeight === null ? '' : String(settings.terminalLineHeight)
     terminalCursorStyle.value = settings.terminalCursorStyle ?? 'block'
     terminalCursorBlink.value = settings.terminalCursorBlink ?? true
     terminalPrefs.hydrate({
       fontFamily: settings.terminalFontFamily,
       fontSize: settings.terminalFontSize,
+      lineHeight: settings.terminalLineHeight,
       cursorStyle: settings.terminalCursorStyle,
       cursorBlink: settings.terminalCursorBlink,
     })
@@ -133,6 +136,7 @@ async function runPersist(): Promise<void> {
       gitCommitTemplate: gitCommitTemplate.value.trim() === '' ? null : gitCommitTemplate.value.trim(),
       terminalFontFamily: terminalFontFamily.value.trim() === '' ? null : terminalFontFamily.value.trim(),
       terminalFontSize: parseFontSize(terminalFontSize.value),
+      terminalLineHeight: parseLineHeight(terminalLineHeight.value),
       terminalCursorStyle: terminalCursorStyle.value,
       terminalCursorBlink: terminalCursorBlink.value,
     })
@@ -167,18 +171,28 @@ function setWorktreeRetention(value: 'keep' | 'merge-and-delete'): void {
 /** 字号输入归一化：非整数或越界（6..40）一律视为「跟随默认」，回 null。
  *  `v-model` 在 type=number 上会直接给出 number，空串则给 ''，两种都要接住。 */
 function parseFontSize(input: string | number): number | null {
-  if (typeof input === 'number') return Number.isInteger(input) && input >= 6 && input <= 40 ? input : null
+  return parseIntInRange(input, 6, 40)
+}
+
+/** 行高输入归一化：百分数 80..200（UI 上按倍数显示，如 1.2 → 120）；越界回 null。 */
+function parseLineHeight(input: string | number): number | null {
+  return parseIntInRange(input, 80, 200)
+}
+
+function parseIntInRange(input: string | number, min: number, max: number): number | null {
+  if (typeof input === 'number') return Number.isInteger(input) && input >= min && input <= max ? input : null
   const parsed = Number.parseInt(input.trim(), 10)
-  return Number.isInteger(parsed) && parsed >= 6 && parsed <= 40 ? parsed : null
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : null
 }
 
 // 终端外观：输入即预览（改 store 立见效果，已开终端即时套用），change 时才写回服务端。
 // 预览走 watch 而不是 input 事件——v-model 与自定义 @input 的执行顺序没有保证，
 // 在 @input 里读 ref 可能读到上一次的值。
-watch([terminalFontFamily, terminalFontSize, terminalCursorStyle, terminalCursorBlink], () => {
+watch([terminalFontFamily, terminalFontSize, terminalLineHeight, terminalCursorStyle, terminalCursorBlink], () => {
   terminalPrefs.set({
     fontFamily: terminalFontFamily.value.trim() === '' ? null : terminalFontFamily.value.trim(),
     fontSize: parseFontSize(terminalFontSize.value),
+    lineHeight: parseLineHeight(terminalLineHeight.value),
     cursorStyle: terminalCursorStyle.value,
     cursorBlink: terminalCursorBlink.value,
   })
@@ -343,6 +357,21 @@ async function logout(): Promise<void> {
                 @change="persistTerminal"
               />
               <small class="settings-field-hint">6–40 px，留空或越界按默认 12 计。改字号后终端会自动重新计算行列。</small>
+            </div>
+            <div class="settings-field">
+              <span>终端行高</span>
+              <input
+                v-model="terminalLineHeight"
+                class="std-input"
+                type="number"
+                min="80"
+                max="200"
+                step="5"
+                placeholder="默认 100（即 1.0）"
+                aria-label="终端行高"
+                @change="persistTerminal"
+              />
+              <small class="settings-field-hint">百分数 80–200（100 = 行高 1.0，120 = 1.2 倍），留空或越界按默认 100 计。调大可让密集输出更易读，调小可在一屏放下更多行。</small>
             </div>
             <div class="settings-field">
               <span>终端光标样式</span>
