@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="zephyr-kanban">
+  <rect width="512" height="512" rx="88" fill="#171a18"/>
+  <g fill="none" stroke="#71d09e" stroke-linecap="round" stroke-width="34">
+    <path d="M80 182h209c43 0 43-64 0-64-28 0-36 20-36 32"/>
+    <path d="M80 256h295c55 0 55-82 0-82-35 0-46 25-46 41"/>
+    <path d="M80 330h232c43 0 43 64 0 64-28 0-36-20-36-32"/>
+  </g>
+</svg>

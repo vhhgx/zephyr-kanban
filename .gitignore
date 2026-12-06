@@ -1,0 +1,21 @@
+node_modules/
+dist/
+coverage/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
+.env
+.env.*
+!.env.example
+packages/web/public/sw.js
+# 工具创建的 Git 工作树目录（知识库 .zephyr/knowledge/ 需进 Git，此处仅忽略工作树）
+.zephyr/worktrees/
+# 视觉回归截图画布（scripts/visual 的输出，仅本机使用）
+.visual/
+.commandcode/
+release/
+packages/harness-plugin/lib/

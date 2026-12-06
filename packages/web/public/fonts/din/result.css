@@ -1,0 +1,19 @@
+/* D-DIN — Copyright (c) 2017, Datto Inc. (https://www.datto.com/fonts/), Reserved Font Name D-DIN.
+   Licensed under SIL Open Font License 1.1 (see OFL-1.1.txt, COPYING.txt, FONTLOG.txt, and UPSTREAM-README.md). */
+@font-face {
+  font-family: 'D-DIN';
+  src: url('./D-DIN.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'D-DIN';
+  src: url('./D-DIN-Bold.woff2') format('woff2');
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}

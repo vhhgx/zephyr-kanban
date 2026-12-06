@@ -1,0 +1,253 @@
+/* base.css — 全局重置、表单控件皮肤、共享按钮原语、自定义下拉箭头与细滚动条。
+   由原 main.css 第 32–144 行原样切出；共享按钮原语原先在 shell.css（属误置：
+   它们服务全应用，不是顶栏专属），主题改造时搬到基础层。
+   分区顺序即级联顺序：调整文件顺序或搬动规则都会改变渲染结果。
+
+   ── 聚焦规范（Focus convention）────────────────────────────────────────
+   1. 独立的表单控件（input / select / textarea）：聚焦由下面的全局规则统一给出
+      —— 描边转 var(--accent) + 3px 翡翠绿光环；键盘聚焦再叠 2px outline。
+   2. 被「带边框的包装器」包住的控件是特例：焦点反馈由包装器的描边承担，
+      控件自身在任何状态下都不画边框 / 阴影 / outline。否则全局规则会与包装器
+      叠成「好几层边框」。包装器的描边用中性色，不要用 --accent。
+      已知特例（新增同类结构时照此办理）：
+        - Agent 输入框：.agent-input-box textarea（tools.css）
+        - 浮窗评论框：.detail-panel.task-detail-panel .comment-composer textarea（detail.css）
+   3. 包装器自己若有 :focus-within 描边，不要再给它叠绿环（--accent 阴影），
+      一层中性描边足够。
+   ──────────────────────────────────────────────────────────────────── */
+
+* {
+  box-sizing: border-box;
+  /* 禁用移动端点击时的默认蓝色高亮闪块。 */
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  min-width: 0;
+  /* 用 100dvh 把整页钉在可视视口内并全程禁滚：
+     否则移动端布局视口高于可视视口时，页面会被拖进常驻地址栏底下。 */
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  letter-spacing: 0;
+  color: var(--ink);
+  background: var(--canvas);
+  font-family: var(--font-sans);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  line-height: 1.4;
+}
+
+/* 全局代码/路径/快捷键统一走 JetBrains Mono 字体栈，覆盖浏览器默认 monospace。 */
+code,
+kbd,
+pre,
+samp {
+  font-family: var(--font-mono);
+}
+
+/* 统一表单控件皮肤：所有未显式定制样式的 input/select/textarea 不再呈现原生外观。
+   描边一律走中性线与纸面底色，聚焦环用交互色（翡翠绿）。 */
+input,
+select,
+textarea {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: rgb(0 0 0 / 22%);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(16 185 129 / 14%);
+}
+
+/* 自定义下拉箭头：闭合态脱离原生观感；各处禁用 appearance 后仍保留指示。 */
+select {
+  appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235e5e5e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+}
+
+/* 全局细滚动条：透明轨道 + 圆角拇指，与中性画布一致。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(0 0 0 / 16%) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 16%);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(0 0 0 / 28%);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+button,
+select {
+  touch-action: manipulation;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 抽屉/弹窗容器由 Ark UI 设置 tabindex="-1"，按 Shift/Tab 时不应画出浏览器默认黑框。 */
+[role='dialog']:focus,
+[role='dialog']:focus-visible {
+  outline: none;
+}
+
+/* ===== 共享按钮原语 =====
+   原先在 shell.css。顶栏、对话框、面板共用，因此归基础层。
+   语言取自原型：次级/图标按钮 = 白底 + 发丝描边（原型的 .m-btn）；
+   主按钮 = 近黑实底（原型把彩度留给卡片类型，不用品牌色做动作底色）；
+   语义按钮（成功/危险）保留彩色，它们表达的是结果而不是动作层级。 */
+.button,
+.icon-button {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 220ms cubic-bezier(.32,.72,0,1), border-color 220ms cubic-bezier(.32,.72,0,1), color 220ms cubic-bezier(.32,.72,0,1), transform 220ms cubic-bezier(.32,.72,0,1);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.button-primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.button-secondary {
+  border-color: var(--line-strong);
+  background: var(--paper);
+  color: var(--ink-muted);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.button-success {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.button-danger {
+  border-color: rgba(var(--rgb-bug), .28);
+  background: rgba(var(--rgb-bug), .07);
+  color: var(--danger);
+}
+
+.icon-button {
+  display: grid;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  padding: 0;
+  border-color: var(--line-strong);
+  background: var(--paper);
+  color: var(--ink-muted);
+}
+
+/* 按钮悬停：原先在 overlays.css（属误置：这不是浮层规则，而是按钮原语规则）。 */
+@media (hover: hover) {
+  .button-primary:hover {
+    border-color: #2b2b2b;
+    background: #2b2b2b;
+  }
+
+  .button-secondary:hover,
+  .icon-button:hover {
+    border-color: var(--line-strong);
+    background: #f8f9fa;
+  }
+}
+
+/* 图标内嵌输入框（授权页）：输入元素自身不带描边，描边落在容器上。 */
+.input-with-icon {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink-muted);
+}
+
+.input-with-icon > svg {
+  margin-left: 9px;
+}
+
+.input-with-icon input {
+  border: 0;
+  background: transparent;
+}
+
+.input-with-icon:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(16 185 129 / 14%);
+}
+

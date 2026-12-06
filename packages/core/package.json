@@ -1,0 +1,43 @@
+{
+  "name": "@zephyr-kanban/core",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./domain/column": {
+      "types": "./src/domain/column.ts",
+      "import": "./src/domain/column.ts"
+    },
+    "./domain/git": {
+      "types": "./src/domain/git.ts",
+      "import": "./src/domain/git.ts"
+    },
+    "./domain/state-machine": {
+      "types": "./src/domain/state-machine.ts",
+      "import": "./src/domain/state-machine.ts"
+    },
+    "./domain/version": {
+      "types": "./src/domain/version.ts",
+      "import": "./src/domain/version.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "argon2": "^0.44.0",
+    "better-sqlite3": "^13.0.3"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "tsdown": "^0.23.0",
+    "typescript": "6.0.3"
+  }
+}

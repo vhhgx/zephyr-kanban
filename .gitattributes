@@ -1,0 +1,6 @@
+# 统一按 LF 检出与入库。
+# 本仓库主开发机是 Linux，但 Windows 上 `core.autocrlf=true` 会把工作区写成 CRLF；
+# packages/harness-plugin 连同构建产物（lib/*.js.map）一起入库，而 tsdown 会把源码内容
+# 原样嵌进 sourcemap 的 sourcesContent —— 于是 Windows 上重建一次就会出现「只有行尾不同」
+# 的脏 diff。显式声明 eol=lf 后，检出与重建都固定在 LF，不再依赖本机 git 配置。
+* text=auto eol=lf

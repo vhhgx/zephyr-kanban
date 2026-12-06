@@ -1,0 +1,111 @@
+import type { CardType } from './card.js'
+import type { GitSplitGranularity } from './git.js'
+
+export type AgentAdapterType = 'claude' | 'codex' | 'harness' | (string & {})
+
+export const PROJECT_REVIEW_SCOPES = ['architecture', 'bugs', 'dependencies', 'tests'] as const
+export type ProjectReviewScope = (typeof PROJECT_REVIEW_SCOPES)[number]
+
+export interface AgentTask {
+  readonly cardId: string
+  readonly type: CardType
+  readonly title: string
+  readonly instruction: string
+  readonly acceptanceCriteria: string
+  readonly permissionMode?: string
+  readonly model?: string
+  readonly thinkingEffort?: string
+}
+
+export interface AgentRunOptions {
+  readonly adapterType?: string
+  readonly model?: string
+  readonly thinkingEffort?: string
+  readonly permissionMode?: string
+  readonly reviewScope?: readonly ProjectReviewScope[]
+  /** 项目审查自定义提示词（可选；为空时使用系统默认审查提示词）。 */
+  readonly customReviewInstruction?: string
+  readonly conversationOnly?: boolean
+  /** 'worktree' = 在新 Git 工作树中隔离执行；省略或 'none' = 项目目录直接执行。 */
+  readonly gitIsolation?: 'none' | 'worktree'
+  readonly gitBranch?: string
+  readonly gitBase?: string
+  /** 工作树拆分维度：任务卡 / 功能卡 / 文档卡共享一树；省略时读全局设置。 */
+  readonly gitGranularity?: GitSplitGranularity
+  /** 多模型交叉审查：2~3 个 adapter 并行只读审计，再由 arbiterAdapter 综合。 */
+  readonly adapterTypes?: readonly string[]
+  readonly arbiterAdapter?: string
+}
+
+export interface AgentContext {
+  readonly prompt: string
+  readonly frozenContext: string
+}
+
+export type AgentEvent =
+  | { readonly type: 'session'; readonly sessionId: string }
+  | { readonly type: 'stdout' | 'stderr'; readonly text: string; readonly stream?: AgentStreamKind }
+  | { readonly type: 'status'; readonly status: 'running' | 'completed' | 'failed' | 'cancelled' }
+  | {
+      readonly type: 'usage'
+      readonly inputTokens?: number
+      readonly outputTokens?: number
+      readonly cacheReadTokens?: number
+      readonly cacheWriteTokens?: number
+      readonly durationApiMs?: number
+      readonly estimated?: boolean
+    }
+
+/**
+ * stdout 的频道。`answer` 是给用户看的正文，`reasoning` 是模型的思考过程
+ * （Claude/Command Code 的 thinking 块、Kimi 的过程旁白）。省略时按 answer
+ * 处理，因此旧适配器不改也能继续工作；只有显式标记 reasoning 的片段会被
+ * 前端折叠进「思考」区块，并排除在执行摘要之外。
+ */
+export type AgentStreamKind = 'answer' | 'reasoning'
+
+export interface AgentResult {
+  readonly summary: string
+  readonly exitCode: number | null
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly tokenEstimated: boolean
+  readonly cacheReadTokens?: number | null
+  readonly cacheWriteTokens?: number | null
+  readonly firstTokenAt?: number | null
+  readonly durationApiMs?: number | null
+}
+
+export interface AgentSessionHandle {
+  readonly sessionId: string
+  readonly completed: Promise<AgentResult>
+}
+
+export type AgentEventHandler = (event: AgentEvent) => void
+
+export interface AgentAdapter {
+  readonly type: AgentAdapterType
+  readonly permissionModes?: readonly string[]
+  readonly defaultPermissionMode?: string
+  /**
+   * 后台静默执行的档位预设：review 用于只读审查（应用层永不询问），
+   * write 用于开发执行。缺失时回退 defaultPermissionMode。
+   */
+  readonly silentModes?: { readonly review: string; readonly write: string }
+  /** 执行前准备（如向工作目录注入 CLI 权限白名单），失败时应抛出可读错误。 */
+  prepare?(cwd: string): void
+  run(
+    task: AgentTask,
+    cwd: string,
+    context: AgentContext,
+    onEvent: AgentEventHandler,
+  ): Promise<AgentSessionHandle>
+  resume(
+    sessionId: string,
+    task: AgentTask,
+    cwd: string,
+    context: AgentContext,
+    onEvent: AgentEventHandler,
+  ): Promise<AgentSessionHandle>
+  stop(sessionId?: string): Promise<void>
+}

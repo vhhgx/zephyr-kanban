@@ -1,0 +1,8 @@
+- insert:
+    - id: zephyr-kanban
+      name: '@zephyr-kanban/harness-plugin'
+      config:
+        serverUrl: 'http://127.0.0.1:4178'
+        maxTitleBytes: 4096
+        maxPromptBytes: 65536
+        maxCommentBytes: 32768

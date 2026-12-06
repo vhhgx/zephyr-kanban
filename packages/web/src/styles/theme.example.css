@@ -1,0 +1,89 @@
+/*
+ * 文档渲染主题模板 —— 填这一个文件就能换主题。
+ *
+ * 用法：
+ *   1. cp packages/web/src/styles/theme.example.css packages/web/src/styles/theme.css
+ *   2. 改 theme.css 里的变量值（也可以只留你要改的那几行）
+ *   3. 在 packages/web/src/main.ts 里加一行：import './styles/theme.css'
+ *      （必须在 import './styles/article.css' 之前）
+ *
+ * 变量名 = 契约，不会被改名；不写的变量沿用 article.css 里的内联默认值。
+ * article.css 是唯一的文章样式入口（全部选择器挂在 .vp-doc 下），
+ * 本模板覆盖的就是那一份样式。跟随应用主色板（main.css 的 --accent 等）的变量已标注。
+ */
+
+:root {
+  /* ── 画布与正文排版 ── */
+  --doc-max-width: 46rem;                 /* 正文最大宽度 */
+  --doc-color: #23282b;                   /* 正文文字颜色 */
+  --doc-font: 'Manrope Variable', system-ui, sans-serif; /* 正文字体 */
+  --doc-font-size: 14px;                  /* 正文字号 */
+  --doc-line-height: 1.85;                /* 正文行高 */
+  --doc-letter-spacing: 0.002em;          /* 正文字距 */
+  --doc-block-gap: 1.05em;                /* 相邻段落/块之间的间距 */
+
+  /* ── 标题 ── */
+  --doc-heading-font: Georgia, 'Times New Roman', 'Songti SC', serif;
+  --doc-heading-color: #1b2023;
+  --doc-heading-weight: 650;
+  --doc-heading-line-height: 1.32;
+  --doc-heading-letter-spacing: -0.01em;
+  --doc-h1-size: 1.9em;
+  --doc-h2-size: 1.4em;
+  --doc-h3-size: 1.16em;
+  --doc-h4-size: 1.02em;
+  --doc-h4-color: #3c4549;                /* h4 比 h1~h3 略浅 */
+  --doc-h1-rule: 2px solid #23282b;       /* h1 底部横线（整条） */
+  --doc-h2-rule: 2px solid var(--accent); /* h2 底部短横线 */
+  --doc-h2-rule-width: 2.2rem;            /* h2 短横线长度 */
+
+  /* ── 强调色（默认跟随应用主色板） ── */
+  --doc-accent: var(--accent);            /* 主强调色：h2 短横线、引用左边框、复选框 */
+  --doc-accent-dark: var(--accent-dark);  /* 深强调色：链接文字 */
+
+  /* ── 链接 ── */
+  --doc-link-color: var(--doc-accent-dark);
+  --doc-link-decoration-color: rgb(31 139 91 / 35%); /* 下划线颜色（默认半透明主色） */
+  --doc-link-underline-offset: 3px;
+  --doc-link-hover-color: var(--doc-accent);         /* 悬停时下划线颜色 */
+
+  /* ── 引用块 ── */
+  --doc-quote-padding: 0.2em 0 0.2em 1.15em;
+  --doc-quote-border: 3px solid var(--doc-accent);
+  --doc-quote-color: #4a5459;
+  --doc-quote-style: italic;
+
+  /* ── 行内代码 ── */
+  --doc-code-radius: 4px;
+  --doc-code-bg: #f1f3f0;
+  --doc-code-color: #2c3a33;
+  --doc-code-font: 'IBM Plex Mono', monospace;
+  --doc-code-size: 0.88em;
+
+  /* ── 代码块 ── */
+  --doc-pre-padding: 14px 16px;
+  --doc-pre-border: 1px solid #e3e7e3;
+  --doc-pre-radius: 10px;
+  --doc-pre-bg: #fbfcfa;
+  --doc-pre-line-height: 1.65;
+  --doc-pre-code-color: #26302a;
+  --doc-pre-code-size: 0.86em;
+
+  /* ── 表格 ── */
+  --doc-table-size: 0.95em;
+  --doc-cell-padding: 8px 10px;
+  --doc-th-rule: 2px solid #23282b;       /* 表头下边框 */
+  --doc-th-color: #1b2023;
+  --doc-th-weight: 700;
+  --doc-td-rule: 1px solid #e7ebe6;       /* 单元格下边框 */
+  --doc-row-alt-bg: #fafbf9;              /* 斑马纹背景 */
+
+  /* ── 其他 ── */
+  --doc-hr-rule: 1px solid #e3e7e3;       /* 分隔线 */
+  --doc-img-radius: 8px;
+  --doc-list-indent: 1.35em;
+  --doc-li-gap: 0.35em;
+  --doc-strong-color: #1b2023;
+  --doc-strong-weight: 720;
+  --doc-checkbox-gap: 7px;                /* 只读任务清单复选框与文字的间距 */
+}

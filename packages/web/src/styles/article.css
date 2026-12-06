@@ -1,0 +1,215 @@
+/*
+ * 文档渲染主题（可整体替换）。
+ * 所有 Markdown 渲染容器共用 .vp-doc 类名，因此本文件是唯一的文章样式入口：
+ * 与整站看板、卡片正文和 AI 对话保持一致的现代无衬线技术文档风格。
+ *
+ * 所有视觉取值都写成 `var(--doc-*, <当前值>)`：
+ * 当前值就是本主题的默认外观，`--doc-*` 由 theme.example.css / theme.css 覆盖。
+ * 变量清单与用途见 packages/web/src/styles/theme.example.css。
+ */
+
+.vp-doc {
+  min-width: 0;
+  max-width: var(--doc-max-width, 48rem);
+  margin: 0 auto;
+  color: var(--doc-color, #23282b);
+  font-family: var(--doc-font, var(--font-sans));
+  font-size: var(--doc-font-size, 14px);
+  line-height: var(--doc-line-height, 1.85);
+  letter-spacing: var(--doc-letter-spacing, 0.002em);
+  overflow-wrap: anywhere;
+}
+
+.vp-doc > * + * {
+  margin-top: var(--doc-block-gap, 1.05em);
+}
+
+.vp-doc p {
+  margin: 0.75em 0;
+  line-height: var(--doc-line-height, 1.85);
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3,
+.vp-doc h4 {
+  padding-top: 0;
+  font-family: var(--doc-heading-font, Georgia, 'Times New Roman', 'Songti SC', serif);
+  color: var(--doc-heading-color, #1b2023);
+  font-weight: var(--doc-heading-weight, 650);
+  line-height: var(--doc-heading-line-height, 1.32);
+  letter-spacing: var(--doc-heading-letter-spacing, -0.01em);
+}
+
+.vp-doc h1 {
+  margin: 0 0 1.1em;
+  padding-bottom: 0.45em;
+  border-bottom: var(--doc-h1-rule, 2px solid #23282b);
+  font-size: var(--doc-h1-size, 1.75em);
+}
+
+.vp-doc h2 {
+  position: relative;
+  margin: 1.8em 0 0.7em;
+  padding-bottom: 0.45em;
+  border-bottom: 0;
+  font-size: var(--doc-h2-size, 1.35em);
+}
+
+.vp-doc h2::after {
+  content: '';
+  display: block;
+  width: var(--doc-h2-rule-width, 2.2rem);
+  margin-top: 0.35em;
+  border-bottom: var(--doc-h2-rule, 2px solid var(--accent));
+}
+
+.vp-doc h3 {
+  margin: 1.2em 0 0.45em;
+  font-size: var(--doc-h3-size, 1.06em);
+}
+
+.vp-doc h4 {
+  margin: 1em 0 0.35em;
+  font-size: var(--doc-h4-size, 0.98em);
+  color: var(--doc-h4-color, var(--ink-muted, #4b5563));
+}
+
+.vp-doc a {
+  color: var(--doc-link-color, var(--doc-accent-dark, var(--accent-dark, #12613e)));
+  text-decoration: underline;
+  text-decoration-color: var(--doc-link-decoration-color, rgb(31 139 91 / 35%));
+  text-underline-offset: var(--doc-link-underline-offset, 3px);
+}
+
+.vp-doc a:hover {
+  text-decoration-color: var(--doc-link-hover-color, var(--doc-accent, var(--accent, #1f8b5b)));
+}
+
+.vp-doc blockquote {
+  margin: 1em 0;
+  padding: var(--doc-quote-padding, 0.35em 0.9em);
+  border-left: var(--doc-quote-border, 3px solid var(--doc-accent, var(--accent, #1f8b5b)));
+  border-radius: 0 6px 6px 0;
+  background: var(--canvas, #f7f8f7);
+  color: var(--doc-quote-color, var(--ink-muted, #4a5459));
+  font-size: inherit;
+  font-style: var(--doc-quote-style, normal);
+}
+
+.vp-doc blockquote > :first-child { margin-top: 0; }
+.vp-doc blockquote > :last-child { margin-bottom: 0; }
+
+.vp-doc code,
+.vp-doc :not(pre) > code {
+  padding: 0.14em 0.4em;
+  border-radius: var(--doc-code-radius, 5px);
+  background: var(--doc-code-bg, rgb(15 23 42 / 5.5%));
+  color: var(--doc-code-color, var(--ink, #23282b));
+  font-family: var(--doc-code-font, var(--font-mono));
+  font-size: var(--doc-code-size, 0.86em);
+  overflow-wrap: anywhere;
+}
+
+.vp-doc pre {
+  margin: 1em 0;
+  padding: var(--doc-pre-padding, 12px 14px);
+  overflow-x: auto;
+  border: var(--doc-pre-border, 1px solid var(--line, #e5e7eb));
+  border-radius: var(--doc-pre-radius, 8px);
+  background: var(--doc-pre-bg, var(--canvas, #f7f8f7));
+  line-height: var(--doc-pre-line-height, 1.6);
+}
+
+.vp-doc pre code {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--doc-pre-code-color, var(--ink, #26302a));
+  font-size: var(--doc-pre-code-size, 0.85em);
+  overflow-wrap: normal;
+}
+
+.vp-doc table {
+  display: table;
+  width: 100%;
+  margin: 1.1em 0;
+  border-collapse: collapse;
+  font-size: var(--doc-table-size, 0.92em);
+}
+
+.vp-doc th,
+.vp-doc thead th {
+  padding: var(--doc-cell-padding, 7px 10px);
+  border-bottom: var(--doc-th-rule, 1.5px solid var(--line-strong, #d5d9de));
+  background: var(--canvas, #f7f8f7);
+  color: var(--doc-th-color, var(--ink, #1b2023));
+  font-weight: var(--doc-th-weight, 600);
+  text-align: left;
+}
+
+.vp-doc td,
+.vp-doc tbody td {
+  padding: var(--doc-cell-padding, 7px 10px);
+  border-bottom: var(--doc-td-rule, 1px solid var(--line, #e7ebe6));
+  vertical-align: top;
+}
+
+.vp-doc tbody tr:nth-child(even) {
+  background: var(--doc-row-alt-bg, rgb(0 0 0 / 1.5%));
+}
+
+.vp-doc hr {
+  margin: 1.6em 0;
+  border: 0;
+  border-top: var(--doc-hr-rule, 1px solid var(--line, #e3e7e3));
+}
+
+.vp-doc img {
+  max-width: 100%;
+  border-radius: var(--doc-img-radius, 8px);
+}
+
+.vp-doc ul,
+.vp-doc ol {
+  margin: 0.65em 0;
+  padding-left: var(--doc-list-indent, 1.35em);
+}
+
+.vp-doc ul {
+  list-style-type: disc;
+}
+
+.vp-doc ol {
+  list-style-type: decimal;
+}
+
+.vp-doc ul ul,
+.vp-doc ol ul {
+  margin: 0.3em 0;
+  list-style-type: circle;
+}
+
+.vp-doc ol ol,
+.vp-doc ul ol {
+  margin: 0.3em 0;
+}
+
+.vp-doc li > p {
+  margin: 0.3em 0;
+}
+
+.vp-doc li + li {
+  margin-top: var(--doc-li-gap, 0.3em);
+}
+
+.vp-doc strong {
+  color: var(--doc-strong-color, var(--ink, #1b2023));
+  font-weight: var(--doc-strong-weight, 650);
+}
+
+/* 只读任务清单（markdown-it 自定义 ruler 输出） */
+.vp-doc .task-checkbox {
+  margin-right: var(--doc-checkbox-gap, 7px);
+  accent-color: var(--doc-accent, var(--accent, #1f8b5b));
+}
