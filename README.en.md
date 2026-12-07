@@ -1,8 +1,8 @@
 # zephyr-kanban
 
 <p align="center">
-  <strong>Local-first multi-project AI development workflow board</strong><br />
-  Orchestrate Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, and Antigravity in one unified Kanban pipeline.
+  <strong>Local-first multi-project task &amp; delivery board powered by your CLI Agents</strong><br />
+  Manage requirements, doc reviews, tasks, Git worktrees, and version releases across multiple local repositories in one Kanban pipeline — executed by Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, and Antigravity.
 </p>
 
 <p align="center">
@@ -69,18 +69,16 @@
 
 ## Key Features
 
-- **End-to-End Engineering Board**: `Project → Backlog → Review → Ready → Dev → Test → Release → Done`, with multi-project global view, independent per-column scrolling, and version batching.
-- **8 Built-in CLI Agent Adapters**: Supports **Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, Antigravity (`agy`), and DeepSeek Harness**, with dynamic model discovery, per-CLI default model & thinking effort settings, and human-readable permission modes.
+- **Multi-Project Task & Delivery Board**: Track multiple local repositories from one unified board with global overview and per-project filtering. Cards preserve IDs, priorities, labels, due dates, acceptance criteria, discussion threads, and execution history across `Project → Backlog → Review → Ready → Dev → Test → Release → Done`, with **Version Containers** for batch releases.
+- **Git Worktree Isolation & Built-in Diff Review**: Automatically isolates tasks, features, and doc edits in dedicated Git worktrees to prevent cross-task conflicts, paired with a resizable **Git Diff Drawer** (split/unified views, current-run vs. full-workspace scope) and one-click merge back.
+- **Project Knowledge Base & Document Review**: Store Git-trackable long-term project memory under `.zephyr/knowledge/` with visual injection previews; browse Markdown docs read-only by default, or opt into review with inline line-referenced annotations that dispatch fixes straight to an agent.
+- **8 Swappable Local CLI Agent Adapters**: Plug **Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, Antigravity (`agy`), and DeepSeek Harness** into the same project management workflow without losing task context or project memory; supports live model discovery and per-CLI default model & thinking effort.
 - **Multi-Agent Orchestration & Speedups**:
   - Master planning → safe DAG execution (concurrent read-only/doc workers, serialized code-write workers) → structured human-advisory synthesis verdict (no blind auto-rework loops).
   - Horizontal stepper UI with interleaved **Thinking → Output** timeline, live token throughput (`tok/s`), and one-click changed-file Diff jump.
   - **Zero-token Code Pre-Slicer & Large-File Symbol Map**: Extracts referenced code snippets and symbol/route line numbers locally before launching the CLI; single-file bug cards take a fast path that bypasses master cold starts.
 - **4-Layer Automatic Context Injection**: Global system prompt + tech-stack matched prompt profiles + repository `AGENTS.md / CLAUDE.md` auto-loading + zero-LLM environment profiling (OS, shell, EOL, real `package.json` scripts).
-- **Integrated Developer Workbench**:
-  - Resizable right-side **Git Diff Drawer** (split/unified modes, current-run vs full-workspace scope).
-  - **Git Worktree Isolation** per task, feature, or document with one-click merge back.
-  - **Project Knowledge Base** (`.zephyr/knowledge/`) with live injection preview and **Document Review** (read-only browsing by default, opt-in review with inline annotations).
-  - Server-hosted floating **PTY Terminals** & **Task Sessions** that survive page reloads, plus a mobile-responsive **Web / PWA** interface. (`packages/mobile` Capacitor native wrapper is currently **Experimental / WIP** and not yet verified on physical devices — use the responsive Web / PWA on mobile today.)
+- **Server-Hosted Terminals, Task Sessions & Mobile PWA**: Floating **PTY Terminals** and **Task Sessions** survive page reloads and minimize to the dock, paired with a mobile-responsive **Web / PWA** interface. (`packages/mobile` Capacitor native wrapper is currently **Experimental / WIP** and not yet verified on physical devices — use the responsive Web / PWA on mobile today.)
 
 ## Two Interactive AI Entry Points
 
