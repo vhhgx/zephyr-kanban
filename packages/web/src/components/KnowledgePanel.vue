@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Archive, BookOpenText, Check, Copy, FileText, Pencil, Save, StickyNote, X } from '@lucide/vue'
+import { Archive, ArrowLeft, BookOpenText, Check, Copy, FileText, Pencil, Save, StickyNote, X } from '@lucide/vue'
 import type { KnowledgeEntry, KnowledgeFile } from '@zephyr-kanban/core'
 import { api } from '../api/client.ts'
 import { showToast } from '../toast.ts'
@@ -10,6 +10,7 @@ const props = defineProps<{ projectId: string; cardId?: string | null | undefine
 const emit = defineEmits<{ close: [] }>()
 const entries = ref<readonly KnowledgeEntry[]>([])
 const selected = ref<KnowledgeFile>('OVERVIEW.md')
+const mobileView = ref<'list' | 'doc'>('list')
 const markdown = ref('')
 const html = ref('')
 const error = ref<string | null>(null)
@@ -43,14 +44,17 @@ const contextPreview = ref<string | null>(null)
 const copiedPreview = ref(false)
 const pendingInjected = ref<ReadonlySet<KnowledgeFile>>(new Set())
 
+const injectedCount = computed(() => entries.value.filter(entry => entry.injected).length)
+
 const injectedWords = computed(() => entries.value
   .filter(entry => entry.injected)
   .reduce((total, entry) => total + entry.wordCount, 0))
 
-async function openFile(file: KnowledgeFile): Promise<void> {
+async function openFile(file: KnowledgeFile, enterDocView = true): Promise<void> {
   selected.value = file
   archiveOpen.value = null
   editing.value = false
+  if (enterDocView) mobileView.value = 'doc'
   error.value = null
   notice.value = null
   try {
@@ -65,6 +69,7 @@ async function openFile(file: KnowledgeFile): Promise<void> {
 async function openArchive(name: string): Promise<void> {
   archiveOpen.value = name
   editing.value = false
+  mobileView.value = 'doc'
   error.value = null
   notice.value = null
   try {
@@ -72,6 +77,11 @@ async function openArchive(name: string): Promise<void> {
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取归档文件'
   }
+}
+
+function backToMobileList(): void {
+  editing.value = false
+  mobileView.value = 'list'
 }
 
 function startEdit(): void {
@@ -141,14 +151,37 @@ async function loadPreview(): Promise<void> {
   } finally { previewLoading.value = false }
 }
 
+let pushedKnowledgeDoc = false
+
+watch(mobileView, view => {
+  if (view === 'doc' && typeof window !== 'undefined' && window.innerWidth <= 620 && !pushedKnowledgeDoc) {
+    pushedKnowledgeDoc = true
+    window.history.pushState({ ...(window.history.state ?? {}), zephyrKnowledgeDoc: true }, '')
+  } else if (view === 'list') {
+    pushedKnowledgeDoc = false
+  }
+})
+
+function handleKnowledgePopState(): void {
+  if (mobileView.value === 'doc') {
+    pushedKnowledgeDoc = false
+    backToMobileList()
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('popstate', handleKnowledgePopState)
   try {
     entries.value = await api.knowledge(props.projectId)
     archives.value = await api.knowledgeArchives(props.projectId)
-    await openFile(selected.value)
+    await openFile(selected.value, false)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取知识库'
   }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('popstate', handleKnowledgePopState)
 })
 </script>
 
@@ -156,17 +189,42 @@ onMounted(async () => {
   <Dialog.Root :open="true" :modal="false" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Positioner class="knowledge-positioner" @click.self="emit('close')">
-        <Dialog.Content class="knowledge-drawer">
+        <Dialog.Content class="knowledge-drawer" :class="{ 'mobile-doc-active': mobileView === 'doc', 'mobile-editing': editing }">
           <header class="knowledge-header">
             <div class="knowledge-header-top">
               <div class="knowledge-title-wrap">
+                <button
+                  v-if="mobileView === 'doc'"
+                  type="button"
+                  class="icon-button knowledge-mobile-back"
+                  aria-label="返回文件列表"
+                  title="返回"
+                  @click="backToMobileList"
+                ><ArrowLeft :size="18" /></button>
                 <span class="knowledge-icon"><BookOpenText :size="17" /></span>
                 <div class="knowledge-title-text">
-                  <span class="knowledge-subtitle">项目记忆与上下文</span>
-                  <Dialog.Title class="knowledge-title">项目知识库</Dialog.Title>
+                  <span class="knowledge-subtitle">{{ mobileView === 'doc' ? (archiveOpen ?? selected) : '项目记忆与上下文' }}</span>
+                  <Dialog.Title class="knowledge-title">
+                    <span class="knowledge-title-desktop">项目知识库</span>
+                    <span class="knowledge-title-mobile">{{ mobileView === 'doc' ? (archiveOpen ?? fileLabel(selected).name) : '项目知识库' }}</span>
+                  </Dialog.Title>
                 </div>
               </div>
               <div class="knowledge-header-actions">
+                <template v-if="mobileView === 'doc'">
+                  <template v-if="editing">
+                    <button class="button button-secondary knowledge-mobile-doc-action" type="button" @click="editing = false">取消</button>
+                    <button class="button button-primary knowledge-mobile-doc-action" type="button" :disabled="saving" @click="saveEdit">
+                      <Save :size="13" /> {{ saving ? '保存中…' : '保存' }}
+                    </button>
+                  </template>
+                  <button
+                    v-else-if="archiveOpen === null"
+                    class="button button-secondary knowledge-mobile-doc-action"
+                    type="button"
+                    @click="startEdit"
+                  ><Pencil :size="13" /> 编辑</button>
+                </template>
                 <button class="button button-secondary knowledge-preview-trigger" type="button" :disabled="previewLoading" @click="loadPreview">
                   <StickyNote :size="14" /> {{ previewLoading ? '生成中…' : (props.cardId ? '查看该卡片注入' : '查看注入上下文') }}
                 </button>
@@ -181,6 +239,12 @@ onMounted(async () => {
                 → 卡片上下文
               </span>
               <span class="knowledge-purpose-words">约 {{ injectedWords }} 词</span>
+            </div>
+            <div class="knowledge-mobile-summary">
+              <span>已注入 {{ injectedCount }} 份 · 约 {{ injectedWords }} 词</span>
+              <button type="button" class="knowledge-mobile-preview-link" :disabled="previewLoading" @click="loadPreview">
+                {{ previewLoading ? '生成中…' : '预览注入' }}
+              </button>
             </div>
           </header>
           <div class="knowledge-body" :class="{ editing }">

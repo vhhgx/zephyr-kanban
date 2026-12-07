@@ -4,6 +4,7 @@ import { Dialog } from '@ark-ui/vue/dialog'
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
   FileSearch,
   FileText,
   FolderPlus,
@@ -16,6 +17,7 @@ import {
 } from '@lucide/vue'
 import type { DocumentAnnotation, DocumentFile, DocumentRoot, Project } from '@zephyr-kanban/core'
 import { api, type DocumentReviewDetail, type RuntimeInfo } from '../api/client.ts'
+import { loadRuntime } from '../runtime-cache.ts'
 import { showToast } from '../toast.ts'
 import { useAgentSelection } from '../agent-selection.ts'
 import AppSelect from './AppSelect.vue'
@@ -29,6 +31,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; changed: [] }>()
 
 const projectId = ref(props.defaultProjectId ?? props.projects[0]?.id ?? '')
+const mobileLocationsOpen = ref(false)
 const roots = ref<readonly DocumentRoot[]>([])
 const files = ref<readonly DocumentFile[]>([])
 const review = ref<DocumentReviewDetail | null>(null)
@@ -243,6 +246,11 @@ function updateSelectionPosition(): void {
   const range = selectionRange.value
   const panel = document.querySelector<HTMLElement>('.document-review-panel')
   if (selection.value === null || range === null || panel === null) return
+  // 移动端选区批注框固定在视口底部，软键盘弹出导致视口缩放时绝不隐藏批注框。
+  if (window.innerWidth <= 620) {
+    selectionVisible.value = true
+    return
+  }
   const rect = range.getBoundingClientRect()
   const panelRect = panel.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
@@ -501,14 +509,34 @@ function handleKeydown(event: KeyboardEvent): void {
   emit('close')
 }
 
+let pushedDocHistory = false
+
+watch(() => Boolean(review.value || previewFile.value), inDetail => {
+  if (inDetail && !pushedDocHistory) {
+    pushedDocHistory = true
+    window.history.pushState({ ...(window.history.state ?? {}), zephyrDocDetail: true }, '')
+  } else if (!inDetail) {
+    pushedDocHistory = false
+  }
+})
+
+function handleDocPopState(event: PopStateEvent): void {
+  if (review.value !== null || previewFile.value !== null) {
+    event.stopImmediatePropagation()
+    pushedDocHistory = false
+    backToList()
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('popstate', handleDocPopState, true)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('scroll', updateSelectionPosition, true)
   window.addEventListener('resize', updateSelectionPosition)
   document.addEventListener('pointerdown', handleOutsidePointerDown)
   await loadIndex()
   try {
-    const runtimeInfo = await api.runtime()
+    const runtimeInfo = await loadRuntime()
     runtime.value = runtimeInfo
     adapterType.value = runtimeInfo.adapters.find(item => item.available && item.type === runtimeInfo.defaultAdapter)?.type
       ?? runtimeInfo.adapters.find(item => item.available)?.type
@@ -520,6 +548,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('popstate', handleDocPopState, true)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('scroll', updateSelectionPosition, true)
   window.removeEventListener('resize', updateSelectionPosition)
@@ -549,15 +578,29 @@ onBeforeUnmount(() => {
           <div v-if="!review && !previewFile" class="document-index-view">
             <aside class="document-config">
               <label>当前项目<AppSelect v-model="projectId" :options="projectOptions" aria-label="当前项目" @change="changeProject" /></label>
-              <section class="document-location-group">
-                <div class="section-heading"><h3>文档位置</h3><span class="document-count-badge">{{ roots.length }}</span></div>
-                <ol class="document-root-list">
-                  <li v-for="root in roots" :key="root.id"><span><strong>{{ root.label }}</strong><small>{{ root.path }}</small></span><button type="button" title="移除目录" aria-label="移除目录" @click="removeRoot(root.id)"><Trash2 :size="14" /></button></li>
-                </ol>
-                <form class="document-root-form" @submit.prevent="pickerOpen = true">
-                  <input v-model="rootLabel" maxlength="80" placeholder="目录名称" />
-                  <button class="button button-secondary" type="submit" :disabled="busy"><FolderPlus :size="15" /> 添加位置</button>
-                </form>
+              <section class="document-location-group" :class="{ 'mobile-open': mobileLocationsOpen }">
+                <div class="section-heading document-location-heading">
+                  <h3>文档位置</h3>
+                  <span class="document-count-badge">{{ roots.length }}</span>
+                  <button
+                    type="button"
+                    class="document-location-toggle"
+                    :aria-expanded="mobileLocationsOpen"
+                    @click="mobileLocationsOpen = !mobileLocationsOpen"
+                  >
+                    <span>{{ mobileLocationsOpen ? '收起' : '管理' }}</span>
+                    <ChevronDown :size="14" :class="{ open: mobileLocationsOpen }" />
+                  </button>
+                </div>
+                <div class="document-location-body">
+                  <ol class="document-root-list">
+                    <li v-for="root in roots" :key="root.id"><span><strong>{{ root.label }}</strong><small>{{ root.path }}</small></span><button type="button" title="移除目录" aria-label="移除目录" @click="removeRoot(root.id)"><Trash2 :size="14" /></button></li>
+                  </ol>
+                  <form class="document-root-form" @submit.prevent="pickerOpen = true">
+                    <input v-model="rootLabel" maxlength="80" placeholder="目录名称" />
+                    <button class="button button-secondary" type="submit" :disabled="busy"><FolderPlus :size="15" /> 添加位置</button>
+                  </form>
+                </div>
               </section>
             </aside>
             <main class="document-file-browser">

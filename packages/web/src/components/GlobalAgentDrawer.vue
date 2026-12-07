@@ -5,7 +5,6 @@ import {
   AtSign,
   Bot,
   ChevronRight,
-  CircleStop,
   FileText,
   Maximize2,
   MessageSquarePlus,
@@ -282,6 +281,7 @@ async function refreshSessionsList(): Promise<void> {
 }
 
 async function selectSession(sessionId: string): Promise<void> {
+  if (typeof window !== 'undefined' && window.innerWidth <= 620) sidebarOpen.value = false
   error.value = null
   streamingAnswer.value = ''
   streamingReasoning.value = ''
@@ -306,6 +306,7 @@ async function selectSession(sessionId: string): Promise<void> {
 }
 
 function startNewSession(): void {
+  if (typeof window !== 'undefined' && window.innerWidth <= 620) sidebarOpen.value = false
   closeSocket()
   activeSessionId.value = null
   messages.value = []
@@ -555,13 +556,13 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="open" class="global-agent-root" :class="{ expanded }">
-      <div v-if="expanded" class="global-agent-backdrop" @click="emit('close')" />
+      <div class="global-agent-backdrop" :class="{ 'mobile-only': !expanded }" @pointerdown.stop.prevent @click.stop.prevent="emit('close')" />
       <section
         class="global-agent-shell"
         :class="{ expanded, 'has-sidebar': sidebarOpen }"
         :style="expanded ? undefined : { width: `${drawerWidth}px` }"
         role="dialog"
-        aria-label="全局 Agent 对话框"
+        aria-label="AI 助手"
       >
         <div
           v-if="!expanded"
@@ -569,6 +570,9 @@ onBeforeUnmount(() => {
           title="拖动调整宽度"
           @pointerdown.prevent="startResizeDrawer"
         />
+
+        <!-- 移动端历史会话侧栏遮罩：点击右侧空白区关闭侧栏 -->
+        <div v-if="sidebarOpen" class="ga-sidebar-backdrop" aria-hidden="true" @pointerdown.stop.prevent @click.stop.prevent="sidebarOpen = false" />
 
         <!-- 左侧可折叠历史会话栏 -->
         <aside v-if="sidebarOpen" class="global-agent-sidebar">
@@ -624,8 +628,8 @@ onBeforeUnmount(() => {
                 <PanelLeft :size="15" />
               </button>
               <span class="ga-brand-icon"><Sparkles :size="14" /></span>
-              <strong class="ga-title" :title="activeSession?.title || '全局 AI 对话'">
-                {{ activeSession?.title || '全局 AI 对话' }}
+              <strong class="ga-title" :title="activeSession?.title || 'AI 助手'">
+                {{ activeSession?.title || 'AI 助手' }}
               </strong>
             </div>
 
@@ -640,7 +644,7 @@ onBeforeUnmount(() => {
                 <MessageSquarePlus :size="15" />
               </button>
               <button
-                class="ga-icon-btn"
+                class="ga-icon-btn ga-expand-btn"
                 type="button"
                 :title="expanded ? '还原右侧抽屉' : '放大居中显示'"
                 :aria-label="expanded ? '还原右侧抽屉' : '放大居中显示'"
@@ -661,7 +665,7 @@ onBeforeUnmount(() => {
           <div ref="streamBody" class="ga-stream" @scroll.passive="onStreamScroll">
             <div v-if="displayItems.length === 0 && !running" class="ga-empty">
               <span class="ga-empty-mark"><Bot :size="24" /></span>
-              <h3>随时和 Agent 聊点什么</h3>
+              <h3>随时和 AI 助手聊点什么</h3>
               <p>
                 {{ scopeProject ? `当前聚焦「${scopeProject.name}」，已注入项目知识库与活跃卡片。` : '当前为全局只读模式，已注入全部项目与看板状态，不会自动创建多余卡片。' }}
               </p>
@@ -787,7 +791,7 @@ onBeforeUnmount(() => {
                 v-model="instruction"
                 rows="2"
                 maxlength="32768"
-                placeholder="输入问题或需求想法，Enter 发送，Shift + Enter 换行…"
+                placeholder="输入问题或需求想法…"
                 @keydown="handleInputKeydown"
               />
 
@@ -825,7 +829,7 @@ onBeforeUnmount(() => {
                     title="停止"
                     @click="stop"
                   >
-                    <CircleStop :size="14" />
+                    <span class="stop-square" aria-hidden="true" />
                   </button>
                   <button
                     v-else
@@ -1276,8 +1280,13 @@ onBeforeUnmount(() => {
 
 .ga-thought-body :deep(.markstream-vue) {
   --ms-text-body: 12px;
-  --ms-leading-body: 1.55;
-  --ms-flow-paragraph-y: 0.4em;
+  --ms-leading-body: 1.5;
+  --ms-flow-paragraph-y: 0.25em;
+}
+
+.ga-thought-body :deep(blockquote),
+.ga-thought-body :deep(p) {
+  margin: 3px 0;
 }
 
 .ga-thought-body :deep(.markstream-vue > :first-child) { margin-top: 0 !important; }
@@ -1588,7 +1597,24 @@ onBeforeUnmount(() => {
 }
 
 .ga-send-btn.is-stop {
+  background: var(--ink);
+  color: #fff;
+  box-shadow: 0 0 0 3px rgb(15 23 42 / 10%);
+  transition: background .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+
+.ga-send-btn.is-stop:hover:not(:disabled) {
+  opacity: 1;
   background: var(--danger);
+  box-shadow: 0 0 0 3px rgb(220 38 38 / 16%);
+}
+
+.ga-send-btn.is-stop .stop-square {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2.5px;
+  background: currentColor;
 }
 
 .ga-attach-popover {
@@ -1666,19 +1692,78 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.ga-sidebar-backdrop {
+  display: none;
+}
+
+.global-agent-backdrop.mobile-only {
+  display: none;
+}
+
 @media (max-width: 620px) {
+  .global-agent-root {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    pointer-events: auto;
+  }
+  .global-agent-backdrop.mobile-only {
+    display: block;
+    background: rgb(20 24 21 / 42%);
+    animation: fade-in 160ms ease;
+  }
   .global-agent-shell,
   .global-agent-shell.expanded {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    z-index: 1;
     width: 100vw !important;
-    height: 100dvh;
+    height: 90dvh;
+    max-height: 90dvh;
     max-width: 100vw;
-    border-radius: 0;
+    border-radius: 16px 16px 0 0;
     border: 0;
+    overflow: hidden;
+    animation: detail-drawer-in 200ms cubic-bezier(.32,.72,0,1);
+  }
+  .ga-header {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 48px;
+    padding: 10px 12px 8px;
+    gap: 8px;
+  }
+  .ga-header-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .ga-header-right {
+    flex: none;
+    gap: 4px;
+  }
+  .ga-expand-btn {
+    display: none;
+  }
+  .ga-scope-select {
+    max-width: 148px;
+  }
+  .ga-composer {
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .ga-sidebar-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    background: rgb(20 24 21 / 32%);
   }
   .global-agent-sidebar {
     position: absolute;
     inset: 0 auto 0 0;
     z-index: 5;
+    width: min(280px, 78vw);
     box-shadow: 12px 0 32px rgb(0 0 0 / 16%);
   }
 }

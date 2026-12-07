@@ -1068,4 +1068,28 @@ onBeforeUnmount(() => {
   border-top: 1px solid rgb(15 23 42 / 7%);
   background: #fafbfc;
 }
+
+@media (max-width: 620px) {
+  .run-group-positioner {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .run-group-content {
+    width: 100vw;
+    max-width: 100vw;
+    height: 92dvh;
+    max-height: 92dvh;
+    border: 0;
+    border-radius: 14px 14px 0 0;
+  }
+  .run-group-header {
+    padding: 10px 14px;
+  }
+  .run-group-body {
+    padding: 12px 14px;
+  }
+  .run-group-footer {
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  }
+}
 </style>

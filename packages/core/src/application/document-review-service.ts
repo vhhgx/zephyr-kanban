@@ -276,8 +276,12 @@ export class DocumentReviewService {
         createdAt: now,
         updatedAt: now,
       })
+      const docName = review.filePath.startsWith('card:')
+        ? (this.repository.getCard(review.cardId)?.title.trim() || '文档')
+        : (review.filePath.split(/[\\/]/).filter(Boolean).pop() ?? review.filePath)
+      const lineRange = formatLineRange(markdown, input.startOffset, input.endOffset)
       this.comments.add(review.cardId, [
-        `[文档选区批注] ${review.filePath}:${input.startOffset}-${input.endOffset}`,
+        `[文档选区批注] ${docName}:${lineRange}`,
         `> ${input.quote}`,
         '',
         comment,
@@ -451,4 +455,12 @@ export class DocumentReviewService {
     if (review === null) throw new DomainError('not_found', 'Document review not found', { reviewId })
     return review
   }
+}
+
+/** 将文档字符偏移区间转换为 1-based 行号表示（单行 `L12`，多行 `L12-15`）。 */
+function formatLineRange(content: string, startOffset: number, endOffset: number): string {
+  const startLine = content.slice(0, startOffset).split('\n').length
+  const effectiveEnd = endOffset > startOffset ? endOffset - 1 : startOffset
+  const endLine = content.slice(0, effectiveEnd).split('\n').length
+  return startLine === endLine ? `L${startLine}` : `L${startLine}-${endLine}`
 }

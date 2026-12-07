@@ -225,8 +225,8 @@ describe('AgentConsolePanel', () => {
     await flush()
     socket?.stdout('card-other', '别的卡片的历史输出')
     await flush()
-    // 切回「新需求会话」：此时没有任何卡片处于选中态，本轮输出仍然不能被减淡。
-    await switchSession('新需求会话')
+    // 切回「新任务会话」：此时没有任何卡片处于选中态，本轮输出仍然不能被减淡。
+    await switchSession('新任务会话')
 
     const messages = [...document.body.querySelectorAll<HTMLElement>('.agent-message')]
     const dimmed = messages.filter(message => message.classList.contains('dimmed'))

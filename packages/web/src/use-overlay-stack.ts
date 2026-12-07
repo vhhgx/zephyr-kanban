@@ -73,8 +73,11 @@ export function useOverlayStack(options: UseOverlayStackOptions = {}): OverlaySt
       return
     }
     if (layers.value.length > 0) { layers.value = layers.value.slice(0, -1); return }
+    // 如果返回后仍落在面板自身的历史条目（如从文档详情退回文档列表），交由面板内部处理，不关闭整个面板。
+    const currentPanel = (window.history.state as { zephyrPanel?: unknown } | null)?.zephyrPanel
     for (const panel of options.panels ?? []) {
       if (!panel.isOpen()) continue
+      if (typeof currentPanel === 'string') return
       panel.close()
       return
     }

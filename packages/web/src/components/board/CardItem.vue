@@ -381,6 +381,13 @@ onBeforeUnmount(() => {
       </footer>
     </button>
     <Teleport to="body">
+      <div
+        v-if="contextMenu"
+        class="context-menu-backdrop"
+        aria-hidden="true"
+        @pointerdown.stop.prevent
+        @click.stop.prevent="closeContextMenu"
+      />
       <menu
         v-if="contextMenu"
         ref="menu"

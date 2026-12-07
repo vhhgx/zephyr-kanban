@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { Columns2, FileCode2, GitBranch, RefreshCw, Rows2, X } from '@lucide/vue'
+import { ChevronDown, Columns2, FileCode2, GitBranch, RefreshCw, Rows2, X } from '@lucide/vue'
 import type { GitDiffFilePatch, GitDiffScope, GitDiffSummary } from '@zephyr-kanban/core'
 import { api } from '../api/client.ts'
 
@@ -27,10 +27,17 @@ function initialWidth(): number {
 
 const drawerWidth = ref(initialWidth())
 const resizing = ref(false)
+const isNarrowViewport = ref(typeof window !== 'undefined' && window.innerWidth <= 720)
+const mobileFilesOpen = ref(false)
 const viewMode = ref<'split' | 'unified'>((() => {
   if (typeof localStorage === 'undefined') return 'split'
   return localStorage.getItem(VIEW_MODE_KEY) === 'unified' ? 'unified' : 'split'
 })())
+const effectiveViewMode = computed<'split' | 'unified'>(() => (isNarrowViewport.value ? 'unified' : viewMode.value))
+
+function onViewportResize(): void {
+  isNarrowViewport.value = window.innerWidth <= 720
+}
 
 watch(viewMode, mode => {
   try { localStorage.setItem(VIEW_MODE_KEY, mode) } catch { /* ignore */ }
@@ -212,6 +219,7 @@ async function fetchDiffSummary(): Promise<void> {
 
 async function selectFile(path: string): Promise<void> {
   selectedPath.value = path
+  mobileFilesOpen.value = false
   if (patchCache.value[path] !== undefined) return
   fileLoading.value = true
   try {
@@ -235,7 +243,13 @@ watch(scope, () => {
   if (suppressScopeWatch) return
   void fetchDiffSummary()
 })
-onMounted(() => { void fetchDiffSummary() })
+onMounted(() => {
+  window.addEventListener('resize', onViewportResize)
+  void fetchDiffSummary()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onViewportResize)
+})
 </script>
 
 <template>
@@ -278,7 +292,7 @@ onMounted(() => { void fetchDiffSummary() })
                   相对 {{ summary?.base ?? '基线' }}
                 </button>
               </div>
-              <div class="diff-segmented" role="group" aria-label="视图模式">
+              <div class="diff-segmented diff-view-toggle" role="group" aria-label="视图模式">
                 <button type="button" :class="{ active: viewMode === 'split' }" title="左右并排对比" @click="viewMode = 'split'">
                   <Columns2 :size="13" /> 并排
                 </button>
@@ -286,6 +300,8 @@ onMounted(() => { void fetchDiffSummary() })
                   <Rows2 :size="13" /> 上下
                 </button>
               </div>
+            </div>
+            <div class="diff-header-actions">
               <button type="button" class="icon-button diff-icon-btn" title="刷新" aria-label="刷新" :disabled="loading" @click="fetchDiffSummary">
                 <RefreshCw :size="15" :class="{ spin: loading }" />
               </button>
@@ -310,7 +326,19 @@ onMounted(() => { void fetchDiffSummary() })
                 {{ scope === 'working' ? '工作区干净，当前没有未提交改动。' : `当前分支相对 ${summary.base ?? '基线'} 没有新增提交改动。` }}
               </template>
             </div>
-            <div v-else-if="summary" class="diff-split">
+            <div v-else-if="summary" class="diff-split" :class="{ 'mobile-files-open': mobileFilesOpen }">
+              <button
+                type="button"
+                class="diff-mobile-file-toggle"
+                :aria-expanded="mobileFilesOpen"
+                @click="mobileFilesOpen = !mobileFilesOpen"
+              >
+                <span class="diff-mobile-file-name">{{ selectedPath ?? '选择改动文件' }}</span>
+                <span class="diff-mobile-file-meta">
+                  <span>{{ summary.files.length }} 个文件</span>
+                  <ChevronDown :size="14" class="diff-mobile-chevron" :class="{ open: mobileFilesOpen }" />
+                </span>
+              </button>
               <aside class="diff-sidebar">
                 <ul class="diff-file-list">
                   <li v-for="file in summary.files" :key="file.path">
@@ -342,7 +370,7 @@ onMounted(() => { void fetchDiffSummary() })
                 <div v-else-if="parsedLines.length === 0" class="diff-empty">该文件无文本行差异。</div>
 
                 <!-- 左右并排模式 -->
-                <div v-else-if="viewMode === 'split'" class="diff-code-table is-split" role="region" aria-label="代码并排差异">
+                <div v-else-if="effectiveViewMode === 'split'" class="diff-code-table is-split" role="region" aria-label="代码并排差异">
                   <template v-for="(row, index) in splitRows" :key="index">
                     <div v-if="row.kind === 'hunk' || row.kind === 'meta'" class="diff-split-header" :data-kind="row.kind">
                       {{ row.headerText }}
@@ -469,11 +497,18 @@ onMounted(() => { void fetchDiffSummary() })
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 14.5px;
   font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
+}
+.diff-title svg {
+  flex: none;
 }
 .diff-branch-chip {
   display: inline-flex;
@@ -501,6 +536,16 @@ onMounted(() => { void fetchDiffSummary() })
   align-items: center;
   gap: 8px;
   flex: none;
+  margin-left: auto;
+}
+.diff-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.diff-mobile-file-toggle {
+  display: none;
 }
 .diff-segmented {
   display: inline-flex;
@@ -723,9 +768,132 @@ onMounted(() => { void fetchDiffSummary() })
 }
 
 @media (max-width: 720px) {
-  .diff-drawer { width: 100vw !important; min-width: 0; }
+  .diff-drawer {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    min-width: 0;
+    border-left: 0;
+  }
   .diff-resize-handle { display: none; }
-  .diff-split { grid-template-columns: 1fr; grid-template-rows: 160px minmax(0, 1fr); }
-  .diff-sidebar { border-right: 0; border-bottom: 1px solid rgb(15 23 42 / 8%); }
+  .diff-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+  }
+  .diff-header-main {
+    grid-row: 1;
+    grid-column: 1;
+    min-width: 0;
+    overflow: hidden;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .diff-title {
+    display: block;
+    width: 100%;
+  }
+  .diff-title svg {
+    display: inline-block;
+    vertical-align: -2px;
+    margin-right: 4px;
+  }
+  .diff-header-actions {
+    grid-row: 1;
+    grid-column: 2;
+    align-self: start;
+  }
+  .diff-header-controls {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    margin-left: 0;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .diff-header-controls::-webkit-scrollbar { display: none; }
+  .diff-view-toggle { display: none; }
+  .diff-split {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .diff-mobile-file-toggle {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 12px;
+    border: 0;
+    border-bottom: 1px solid rgb(15 23 42 / 8%);
+    background: #fafbfc;
+    color: var(--ink);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .diff-mobile-file-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-weight: 600;
+  }
+  .diff-mobile-file-meta {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-muted);
+    font-size: 11px;
+  }
+  .diff-mobile-chevron {
+    transition: transform 160ms ease;
+  }
+  .diff-mobile-chevron.open {
+    transform: rotate(180deg);
+  }
+  .diff-sidebar {
+    display: none;
+    flex: none;
+    max-height: 36dvh;
+    border-right: 0;
+    border-bottom: 1px solid rgb(15 23 42 / 8%);
+  }
+  .diff-split.mobile-files-open .diff-sidebar {
+    display: block;
+  }
+  .diff-viewer {
+    flex: 1 1 auto;
+  }
+  .diff-viewer-bar {
+    display: none;
+  }
+  .diff-code-table {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .diff-line {
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: 32px 32px minmax(0, 1fr);
+    font-size: 11.5px;
+  }
+  .diff-ln {
+    padding: 0 4px;
+  }
+  .diff-text {
+    min-width: 0;
+    padding: 0 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
 }
 </style>

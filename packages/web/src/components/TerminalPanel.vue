@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Maximize2, Minus, TerminalSquare, X } from '@lucide/vue'
+import { ChevronDown, Eraser, RefreshCw, TerminalSquare, X } from '@lucide/vue'
 import { Terminal } from '@xterm/xterm'
 import type { Project } from '@zephyr-kanban/core'
 import { clampToolWindowSize } from '../stores/windows.ts'
@@ -100,29 +100,60 @@ const panelStyle = computed(() => ({
  * 单元格尺寸从 xterm 的测量元素直接量取（而不是读 render service 的缓存值——字体加载前
  * 它会留下过期尺寸，导致首帧算出两倍的单元格、列数减半）。
  */
-function fit(): void {
+let lastFitWidth = 0
+let lastFitRows = 0
+
+function fit(force = false): void {
   if (terminal === null) return
-  // 最小化（display:none）时宿主盒为 0，此时 fit() 会把 PTY 改成 1×1，必须跳过；
-  // 恢复可见时 ResizeObserver 会再报一次真实尺寸，那时才重新 fit。
   if (host.value === null || host.value.clientWidth === 0 || host.value.clientHeight === 0) return
-  const measure = host.value.querySelector<HTMLElement>('.xterm-char-measure-element')
-  const text = measure?.textContent ?? ''
-  if (measure === null || text.length === 0) return
-  const rect = measure.getBoundingClientRect()
-  const cellWidth = rect.width / text.length
-  // 测量元素给的是「未乘行高」的字形高度；xterm 的行高 = 字形高 × lineHeight。
-  // 行数必须按乘过 lineHeight 的行高算，否则调大行高后行数偏多、终端纵向溢出面板。
-  const rowHeight = rect.height * resolveTerminalLineHeight()
+  // 优先读取 xterm 渲染器实际使用的单元格 CSS 像素宽高，避免移动端回退字体导致测量偏宽、列数减半。
+  const coreDims = (terminal as unknown as {
+    _core?: { _renderService?: { dimensions?: { css?: { cell?: { width?: number; height?: number } } } } }
+  })._core?._renderService?.dimensions?.css?.cell
+  let cellWidth = coreDims?.width ?? 0
+  let rowHeight = coreDims?.height ?? 0
+  if (cellWidth <= 0 || rowHeight <= 0) {
+    const measure = host.value.querySelector<HTMLElement>('.xterm-char-measure-element')
+    const text = measure?.textContent ?? ''
+    if (measure === null || text.length === 0) return
+    const rect = measure.getBoundingClientRect()
+    cellWidth = rect.width / text.length
+    rowHeight = rect.height * resolveTerminalLineHeight()
+  }
   if (cellWidth <= 0 || rowHeight <= 0) return
   const box = getComputedStyle(host.value)
   const padX = Number.parseFloat(box.paddingLeft) + Number.parseFloat(box.paddingRight)
   const padY = Number.parseFloat(box.paddingTop) + Number.parseFloat(box.paddingBottom)
   const cols = Math.max(2, Math.floor((host.value.clientWidth - padX) / cellWidth))
   const rows = Math.max(1, Math.floor((host.value.clientHeight - padY) / rowHeight))
-  if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
+  const isMobile = typeof window !== 'undefined' && window.innerWidth <= 620
+  // 移动端软键盘弹出仅压矮高度、不改宽度；跳过向 ConPTY 发变矮的 resize，避免 TUI 旧帧被刷进 scrollback。
+  if (!force && isMobile && lastFitWidth > 0 && Math.abs(host.value.clientWidth - lastFitWidth) <= 2 && rows < lastFitRows) {
+    terminal.scrollToBottom()
+    return
+  }
+  lastFitWidth = host.value.clientWidth
+  lastFitRows = rows
+  if (cols !== terminal.cols || rows !== terminal.rows) {
+    terminal.resize(cols, rows)
+    terminal.scrollToBottom()
+  }
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
   }
+}
+
+function clearTerminal(): void {
+  if (terminal === null) return
+  // 清空可视屏与滚回缓冲（\x1b[2J 清当前屏、\x1b[3J 清 scrollback、\x1b[H 光标归位），
+  // 再发 Ctrl+L 让 Shell / TUI 重绘当前提示符，避免仅调用 terminal.clear() 时界面看似无变化。
+  terminal.write('\x1b[2J\x1b[3J\x1b[H')
+  terminal.clear()
+  terminal.scrollToBottom()
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: 'input', data: '\x0c' }))
+  }
+  terminal.focus()
 }
 
 function disposeTerminal(): void {
@@ -254,24 +285,68 @@ async function connect(): Promise<void> {
   // 因此不再「首帧补一次」，改为持续观察：每当实测单元格宽度变化就重新 fit，直到稳定。
   // 字体换入 → xterm 自身重测 → onRender 触发 → 这里比对宽度差异 → 补一次 fit，自愈。
   let lastCellWidth = 0
+  let stableRenderCount = 0
   const measureCellWidth = (): number => {
     const el = host.value?.querySelector<HTMLElement>('.xterm-char-measure-element') ?? null
     const text = el?.textContent ?? ''
     return el === null || text.length === 0 ? 0 : el.getBoundingClientRect().width / text.length
   }
   instance.onRender(() => {
+    // 字体稳定后不再每次击键都触发同步 getBoundingClientRect 重排，消除移动端输入卡顿。
+    if (stableRenderCount >= 3) return
     const width = measureCellWidth()
     if (width > 0 && Math.abs(width - lastCellWidth) > 0.01) {
       lastCellWidth = width
+      stableRenderCount = 0
       fit()
+    } else if (width > 0) {
+      stableRenderCount += 1
     }
   })
-  // fonts.ready 可能在字体真正换入前就已 resolve（页面早期字体已加载完），单靠它补一次并不可靠；
-  // 这里用双 rAF 等字体换入后的首个重排，再补一次 fit 兜底。
   void document.fonts?.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => fit())))
+  // 移动端底部抽屉弹出动画结束后再补一次 fit，确保终端占满 100% 宽度。
+  setTimeout(() => { if (!disposed) fit() }, 260)
   openSocket(instance)
   instance.onData(data => socket?.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ type: 'input', data })))
-  cleanupCompositionAnchor = attachCompositionAnchor(host.value)
+  // 移动端软键盘每个词都会触发 composition，跳过 rAF 重排循环；改挂原生纵向触摸滚动。
+  const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 620
+  const cleanups: Array<() => void> = []
+  if (!isNarrow) {
+    cleanups.push(attachCompositionAnchor(host.value))
+  } else {
+    let lastTouchY: number | null = null
+    let accumY = 0
+    const onTouchStart = (ev: TouchEvent): void => {
+      if (ev.touches.length === 1) {
+        lastTouchY = ev.touches[0]!.clientY
+        accumY = 0
+      }
+    }
+    const onTouchMove = (ev: TouchEvent): void => {
+      if (ev.touches.length !== 1 || lastTouchY === null) return
+      const y = ev.touches[0]!.clientY
+      const dy = lastTouchY - y
+      if (Math.abs(dy) > 3) ev.preventDefault()
+      accumY += dy
+      lastTouchY = y
+      const lines = Math.trunc(accumY / 16)
+      if (lines !== 0) {
+        instance.scrollLines(lines)
+        accumY -= lines * 16
+      }
+    }
+    const onTouchEnd = (): void => { lastTouchY = null; accumY = 0 }
+    host.value.addEventListener('touchstart', onTouchStart, { passive: true })
+    host.value.addEventListener('touchmove', onTouchMove, { passive: false })
+    host.value.addEventListener('touchend', onTouchEnd, { passive: true })
+    const hostRef = host.value
+    cleanups.push(() => {
+      hostRef.removeEventListener('touchstart', onTouchStart)
+      hostRef.removeEventListener('touchmove', onTouchMove)
+      hostRef.removeEventListener('touchend', onTouchEnd)
+    })
+  }
+  cleanupCompositionAnchor = () => { for (const fn of cleanups) fn() }
   // 平铺 / 拖拽 / 视口变化 / 最小化与恢复都会改宿主盒，统一由它触发 fit + resize 帧。
   observer = new ResizeObserver(() => fit())
   observer.observe(host.value)
@@ -345,6 +420,7 @@ watch(
 
 <template>
   <Teleport to="body">
+    <div v-if="!minimized" class="tool-sheet-backdrop" aria-hidden="true" @pointerdown.stop.prevent @click.stop.prevent="emit('minimize')" />
     <section
       ref="panel"
       class="tool-window terminal-panel"
@@ -360,9 +436,10 @@ watch(
           <span v-if="project" class="term-project-badge" :title="displayPath || project.name">{{ project.name }}</span>
         </div>
         <div class="terminal-actions">
-          <button class="term-action-btn" type="button" aria-label="适应窗口" title="适应窗口" @click="fit"><Maximize2 :size="13" /></button>
-          <button class="term-action-btn" type="button" aria-label="最小化终端" title="最小化" @click="emit('minimize')"><Minus :size="14" /></button>
-          <button class="term-action-btn is-close" type="button" aria-label="关闭终端" title="关闭" @click="closeWindow"><X :size="14" /></button>
+          <button class="term-action-btn" type="button" aria-label="清屏" title="清屏" @click="clearTerminal"><Eraser :size="14" /></button>
+          <button class="term-action-btn" type="button" aria-label="重新适应窗口尺寸" title="重新适应窗口尺寸" @click="fit(true)"><RefreshCw :size="13" /></button>
+          <button class="term-action-btn term-minimize-btn" type="button" aria-label="收起保持后台运行" title="收起" @click="emit('minimize')"><ChevronDown :size="17" /></button>
+          <button class="term-action-btn is-close" type="button" aria-label="关闭终端" title="关闭" @click="closeWindow"><X :size="16" /></button>
         </div>
       </header>
       <div ref="host" class="terminal-host" />

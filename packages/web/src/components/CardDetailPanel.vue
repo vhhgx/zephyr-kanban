@@ -927,10 +927,14 @@ function goToActivity(): void {
 }
 
 function updatePosition(): void {
-  closeMoreMenu()
-  closeTagPicker()
-  subtaskMenu.value = null
-  selectionQuote.value = null
+  const widthChanged = window.innerWidth !== viewport.value.width
+  // 移动端软键盘弹出/收起只改变高度不改变宽度，不应关闭标签输入浮窗。
+  if (widthChanged) {
+    closeMoreMenu()
+    closeTagPicker()
+    subtaskMenu.value = null
+    selectionQuote.value = null
+  }
   viewport.value = { width: window.innerWidth, height: window.innerHeight }
   positionRevision.value += 1
 }
@@ -1021,8 +1025,8 @@ function handleOutsidePointerDown(event: PointerEvent): void {
   if (tagPickerOpen.value) closeTagPicker()
   if (typeof element.closest === 'function' && element.closest('.comment-selection-popover') !== null) return
   if (selectionQuote.value !== null) selectionQuote.value = null
-  // 底部工具坞、工具窗、子弹窗、下拉选项、卡片右键菜单均 teleport 到 body，点击它们不应关掉详情浮窗。
-  if (typeof element.closest === 'function' && element.closest('.tool-window, .tools-dock, .dialog-positioner, .app-select-list, .tag-picker, .card-context-menu') !== null) return
+  // 底部工具坞、工具窗、子弹窗、下拉选项、卡片右键菜单、以及移动端全屏遮罩均不触发 pointerdown 穿透关闭。
+  if (typeof element.closest === 'function' && element.closest('.detail-dismiss-layer, .tool-window, .tool-sheet-backdrop, .tools-dock, .dialog-positioner, .document-positioner, .knowledge-positioner, .notification-positioner, .global-agent-root, .app-select-list, .tag-picker, .card-context-menu') !== null) return
   if (typeof element.closest === 'function' && element.closest('.detail-panel') !== null) return
   emit('close')
 }
@@ -1059,7 +1063,8 @@ onBeforeUnmount(() => {
           class="detail-dismiss-layer"
           :style="{ zIndex: String(detailDismissZ(layerIndex ?? 0)) }"
           aria-hidden="true"
-          @click.stop="emit('close')"
+          @pointerdown.stop.prevent
+          @click.stop.prevent="emit('close')"
         />
         <Dialog.Content class="detail-panel task-detail-panel" :class="{ expanded }" :style="panelStyle" :data-layer="layerIndex ?? 0" :data-card-detail-id="card.id">
           <DetailHeader
@@ -1078,7 +1083,7 @@ onBeforeUnmount(() => {
           >
             <template #actions>
               <button v-if="card.type !== 'project'" class="icon-button" type="button" title="查看代码 Diff" aria-label="查看代码 Diff" @click="diffOpen = true"><FileDiff :size="17" /></button>
-              <button class="icon-button" type="button" title="打开 Agent GUI" aria-label="打开 Agent GUI" @click="emit('openAgent', card)"><Bot :size="18" /></button>
+              <button class="icon-button" type="button" title="打开任务会话" aria-label="打开任务会话" @click="emit('openAgent', card)"><Bot :size="18" /></button>
               <button ref="moreButton" class="icon-button" type="button" title="更多操作" aria-label="更多操作" @click="toggleMoreMenu"><MoreHorizontal :size="18" /></button>
             </template>
           </DetailHeader>

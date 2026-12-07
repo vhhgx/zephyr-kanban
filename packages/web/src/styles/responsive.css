@@ -26,14 +26,14 @@
 
 @media (max-width: 620px) {
   .topbar-actions .button {
-    width: 40px;
-    min-width: 40px;
-    min-height: 40px;
-    height: 40px;
+    width: 34px;
+    min-width: 34px;
+    min-height: 34px;
+    height: 34px;
   }
-  .topbar-actions { gap: 6px; }
+  .topbar-actions { gap: 3px; }
   .topbar-actions .icon-button,
-  .topbar-actions .notification-button { width: 40px; min-width: 40px; height: 40px; }
+  .topbar-actions .notification-button { width: 34px; min-width: 34px; height: 34px; }
 
   /* 移动端卡片通过长按触发菜单，不显示 ⋯ 按钮；同时禁用长按选中文本/系统标注。 */
   .board-card {

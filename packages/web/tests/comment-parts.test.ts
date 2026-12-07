@@ -55,4 +55,15 @@ describe('commentParts', () => {
       { kind: 'image', text: 'data:image/png;base64,AAAA', alt: '' },
     ])
   })
+
+  it('hides directory prefix in document selection annotation headers', () => {
+    const windowsBody = '[文档选区批注] C:\\Users\\vhhg\\docs\\webhook-retry-design.md:244-294\n> 引用\n\n测试'
+    expect(commentParts(windowsBody)).toEqual([
+      { kind: 'text', text: '[文档选区批注] webhook-retry-design.md:244-294\n> 引用\n\n测试', alt: '' },
+    ])
+    const posixLineBody = '[文档选区批注] /repo/docs/spec.md:L12-15\n> 引用'
+    expect(commentParts(posixLineBody)).toEqual([
+      { kind: 'text', text: '[文档选区批注] spec.md:L12-15\n> 引用', alt: '' },
+    ])
+  })
 })

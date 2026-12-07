@@ -140,6 +140,14 @@ a:focus-visible {
   outline-offset: 2px;
 }
 
+/* 触屏设备上打开抽屉/弹窗时，Ark UI 会自动聚焦首个按钮；避免在手机上出现刺眼绿框。 */
+@media (pointer: coarse) {
+  button:focus-visible,
+  a:focus-visible {
+    outline: none;
+  }
+}
+
 /* 抽屉/弹窗容器由 Ark UI 设置 tabindex="-1"，按 Shift/Tab 时不应画出浏览器默认黑框。 */
 [role='dialog']:focus,
 [role='dialog']:focus-visible {
@@ -229,25 +237,54 @@ a:focus-visible {
 /* 图标内嵌输入框（授权页）：输入元素自身不带描边，描边落在容器上。 */
 .input-with-icon {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
+  grid-template-columns: 36px minmax(0, 1fr) auto;
   align-items: center;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--paper);
   color: var(--ink-muted);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .input-with-icon > svg {
-  margin-left: 9px;
+  justify-self: center;
+  margin-left: 0;
 }
 
 .input-with-icon input {
+  min-width: 0;
   border: 0;
   background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+
+.input-with-icon input:focus,
+.input-with-icon input:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
 }
 
 .input-with-icon:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgb(16 185 129 / 14%);
+}
+
+.input-eye-btn {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-ter);
+  cursor: pointer;
+}
+
+.input-eye-btn:hover {
+  color: var(--ink);
 }
 

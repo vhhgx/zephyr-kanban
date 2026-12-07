@@ -770,7 +770,18 @@ const worktreeManagerOpen = ref(false)
 const moreMenuOpen = ref(false)
 const moreMenuBtn = ref<HTMLButtonElement | null>(null)
 const moreMenuEl = ref<HTMLElement | null>(null)
+const mobileColumnTabsEl = ref<HTMLElement | null>(null)
 const moreMenuPos = ref<{ top: number; right: number }>({ top: 52, right: 16 })
+
+watch(() => ui.mobileColumn, () => {
+  void nextTick(() => {
+    mobileColumnTabsEl.value?.querySelector<HTMLElement>('button.active')?.scrollIntoView({
+      behavior: 'smooth',
+      inline: 'center',
+      block: 'nearest',
+    })
+  })
+}, { immediate: true })
 
 function toggleMoreMenu(): void {
   if (moreMenuOpen.value) {
@@ -869,12 +880,12 @@ async function onWorktreeAttached(): Promise<void> {
           class="topbar-ai-btn"
           :class="{ active: ui.globalAgentOpen }"
           type="button"
-          title="打开全局 AI 对话框 (Ctrl+K)"
-          aria-label="全局 AI 对话"
+          title="打开 AI 助手 (Ctrl+K)"
+          aria-label="AI 助手"
           @click="ui.globalAgentOpen = !ui.globalAgentOpen"
         >
           <Sparkles :size="14" />
-          <span>AI 对话</span>
+          <span>AI 助手</span>
           <kbd>⌘K</kbd>
         </button>
       </div>
@@ -903,6 +914,14 @@ async function onWorktreeAttached(): Promise<void> {
               role="menu"
               :style="{ top: `${moreMenuPos.top}px`, right: `${moreMenuPos.right}px` }"
             >
+              <button v-if="store.projects.length" type="button" role="menuitem" class="mobile-only-menu-item" @click="moreMenuOpen = false; openAgent(store.defaultProjectId)">
+                <Bot :size="15" />
+                <span>新建任务会话</span>
+              </button>
+              <button v-if="store.projects.length" type="button" role="menuitem" class="mobile-only-menu-item" @click="moreMenuOpen = false; openTerminalWithPicker()">
+                <TerminalSquare :size="15" />
+                <span>新建终端</span>
+              </button>
               <button type="button" role="menuitem" @click="moreMenuOpen = false; ui.archivedCardsOpen = true">
                 <ArchiveRestore :size="15" />
                 <span>卡片归档</span>
@@ -957,7 +976,7 @@ async function onWorktreeAttached(): Promise<void> {
 
       <section v-if="store.board && store.projects.length" class="board-stage">
         <div class="board-scroll" :style="{ '--col-width': ui.columnWidthPx }" @wheel="onBoardWheel">
-          <nav class="mobile-column-tabs" aria-label="看板列">
+          <nav ref="mobileColumnTabsEl" class="mobile-column-tabs" aria-label="看板列">
             <button
               v-for="column in store.board.columns"
               :key="column.id"
@@ -1081,9 +1100,37 @@ async function onWorktreeAttached(): Promise<void> {
           @click="windowsStore.focus('agent', window.id)"
         ><Bot :size="14" /><span>{{ store.projects.find(item => item.id === window.projectId)?.name }} · A{{ window.index + 1 }}</span></button>
         <button type="button" @click="openTerminalWithPicker"><TerminalSquare :size="14" /><span>新终端</span></button>
-        <button type="button" @click="openAgent(store.defaultProjectId)"><Bot :size="14" /><span>新 Agent GUI</span></button>
+        <button type="button" @click="openAgent(store.defaultProjectId)"><Bot :size="14" /><span>新任务会话</span></button>
       </nav>
     </footer>
+    <nav
+      v-if="terminalWindowViews.length + agentWindowViews.length > 0"
+      class="mobile-session-bar"
+      aria-label="后台运行中的会话"
+    >
+      <button
+        v-for="window in agentWindowViews"
+        :key="`mob-a-${window.id}`"
+        type="button"
+        class="mobile-session-chip"
+        :class="{ active: !window.minimized }"
+        @click="windowsStore.focus('agent', window.id)"
+      >
+        <Bot :size="13" />
+        <span>{{ store.projects.find(item => item.id === window.projectId)?.name ?? 'Agent' }} · A{{ window.index + 1 }}</span>
+      </button>
+      <button
+        v-for="window in terminalWindowViews"
+        :key="`mob-t-${window.id}`"
+        type="button"
+        class="mobile-session-chip"
+        :class="{ active: !window.minimized }"
+        @click="windowsStore.focus('terminal', window.id)"
+      >
+        <TerminalSquare :size="13" />
+        <span>{{ store.projects.find(item => item.id === window.projectId)?.name ?? '终端' }} · T{{ window.index + 1 }}</span>
+      </button>
+    </nav>
     <button
       v-if="store.projects.length"
       class="dock-fab"

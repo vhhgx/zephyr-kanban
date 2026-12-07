@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, BookMarked, Bot, ChevronRight, CircleStop, FileText, History, Minus, StickyNote, Trash2, X } from '@lucide/vue'
+import { ArrowUp, BookMarked, Bot, ChevronDown, ChevronRight, FileText, History, StickyNote, Trash2, X } from '@lucide/vue'
 import type { AgentEvent, Card, Execution, Project, DocumentFile } from '@zephyr-kanban/core'
 import MarkdownRender from 'markstream-vue'
 import { api, type RuntimeInfo } from '../api/client.ts'
+import { cachedRuntime, loadRuntime } from '../runtime-cache.ts'
 import { preferredPermissionMode } from '../agent-options.ts'
 import { useAgentSelection } from '../agent-selection.ts'
 import { MARKSTREAM_CUSTOM_ID } from '../markstream.ts'
@@ -224,11 +225,11 @@ watch(activeProjects, list => {
   }
 }, { immediate: true })
 const sessionOptions = computed(() => [
-  { value: '', label: '新需求会话（未绑定卡片）' },
+  { value: '', label: '新任务会话（未绑定卡片）' },
   ...availableCards.value.map(card => ({ value: card.id, label: card.type === 'project' ? '项目审查' : card.title })),
 ])
-// 头部标题：当前会话卡（无绑定即新需求会话）。
-const sessionLabel = computed(() => selectedCard.value?.title ?? '新需求会话')
+// 头部标题：当前会话卡（无绑定即新任务会话）。
+const sessionLabel = computed(() => selectedCard.value?.title ?? '新任务会话')
 
 // 平铺尺寸：以容器下发的值为准，拖拽期间用本地值即时反馈。
 const size = ref({ width: props.tileWidth, height: props.tileHeight })
@@ -484,7 +485,21 @@ async function replayExecution(executionId: string): Promise<void> {
 async function load(): Promise<void> {
   error.value = null
   try {
-    const [runtimeInfo, history] = await Promise.all([api.runtime(), api.projectExecutions(projectId.value)])
+    // 优先复用缓存的 runtime，避免每次打开 Agent 抽屉都等待后端重新探测 CLI。
+    if (cachedRuntime.value !== null && runtime.value === null) {
+      runtime.value = cachedRuntime.value
+      const cached = cachedRuntime.value
+      adapterType.value = cached.adapters.some(item => item.available && item.type === props.initialAdapterType)
+        ? props.initialAdapterType!
+        : cached.adapters.some(item => item.available && item.type === cached.defaultAdapter)
+          ? cached.defaultAdapter
+          : cached.adapters[0]?.type ?? ''
+      const selectedCached = cached.adapters.find(item => item.type === adapterType.value)
+      permissionMode.value = props.initialPermissionMode !== undefined && selectedCached?.permissionModes.includes(props.initialPermissionMode)
+        ? props.initialPermissionMode
+        : selectedCached === undefined ? '' : preferredPermissionMode(selectedCached, 'write')
+    }
+    const [runtimeInfo, history] = await Promise.all([loadRuntime(), api.projectExecutions(projectId.value)])
     runtime.value = runtimeInfo
     executions.value = history
     adapterType.value = runtimeInfo.adapters.some(item => item.available && item.type === props.initialAdapterType)
@@ -784,12 +799,13 @@ watch(projectId, async () => {
 
 <template>
   <Teleport to="body">
+    <div v-if="!minimized" class="tool-sheet-backdrop" aria-hidden="true" @pointerdown.stop.prevent @click.stop.prevent="emit('minimize')" />
     <section
       ref="panel"
       class="tool-window agent-panel"
       :class="{ minimized }"
       :style="panelStyle"
-      aria-label="Agent GUI 工作台"
+      aria-label="任务会话"
       @pointerdown.capture="emit('focus')"
     >
       <header class="agent-header">
@@ -820,8 +836,8 @@ watch(projectId, async () => {
             <Trash2 :size="14" />
           </button>
           <span class="agent-header-sep" aria-hidden="true" />
-          <button class="agent-header-btn" type="button" aria-label="最小化 Agent GUI" title="最小化" @click="emit('minimize')"><Minus :size="14" /></button>
-          <button class="agent-header-btn is-close" type="button" aria-label="关闭 Agent GUI" title="关闭" @click="emit('close')"><X :size="14" /></button>
+          <button class="agent-header-btn agent-minimize-btn" type="button" aria-label="收起保持后台运行" title="收起" @click="emit('minimize')"><ChevronDown :size="17" /></button>
+          <button class="agent-header-btn is-close" type="button" aria-label="关闭任务会话" title="关闭" @click="emit('close')"><X :size="16" /></button>
         </div>
       </header>
 
@@ -839,8 +855,8 @@ watch(projectId, async () => {
         <div ref="streamBody" class="agent-stream-body" @scroll.passive="onStreamScroll">
           <div v-if="visibleLines.length === 0 && !runActive" class="agent-stream-empty">
             <Bot :size="26" />
-            <strong>开始新的对话</strong>
-            <span>向 Agent 描述需求，或从需求池选择一张卡片继续会话</span>
+            <strong>开始新的任务会话</strong>
+            <span>向本地 CLI 下发指令，或选择一张看板卡片继续推进</span>
           </div>
           <article
             v-for="line in visibleLines"
@@ -953,7 +969,7 @@ watch(projectId, async () => {
             v-model="instruction"
             rows="2"
             maxlength="32768"
-            placeholder="输入指令，⌘/Ctrl + Enter 发送…"
+            placeholder="输入指令…"
             :disabled="project?.status !== 'active'"
             @keydown.meta.enter.prevent="run"
             @keydown.ctrl.enter.prevent="run"
@@ -966,7 +982,7 @@ watch(projectId, async () => {
             </div>
             <div class="agent-input-right">
               <button v-if="activeExecution" class="agent-send is-stop" type="button" :disabled="busy" aria-label="停止执行" title="停止" @click="stop">
-                <CircleStop :size="14" />
+                <span class="stop-square" aria-hidden="true" />
               </button>
               <button v-else class="agent-send" type="button" :disabled="busy || !instruction.trim() || project?.status !== 'active'" aria-label="发送并执行" title="发送并执行（⌘/Ctrl + Enter）" @click="run">
                 <ArrowUp :size="14" />

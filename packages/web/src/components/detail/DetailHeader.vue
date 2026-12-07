@@ -47,7 +47,7 @@ function toggleExpanded(): void {
             </p>
             <div class="detail-header-actions">
               <slot name="actions" />
-              <button class="icon-button" type="button" :aria-label="expanded ? '还原悬浮卡片' : '放大卡片详情'" :title="expanded ? '还原' : '放大'" @click="toggleExpanded">
+              <button class="icon-button detail-expand-btn" type="button" :aria-label="expanded ? '还原悬浮卡片' : '放大卡片详情'" :title="expanded ? '还原' : '放大'" @click="toggleExpanded">
                 <Minimize2 v-if="expanded" :size="17" />
                 <Maximize2 v-else :size="17" />
               </button>
