@@ -1,6 +1,7 @@
 import { createKanbanCore } from '@zephyr-kanban/core'
 import { databasePath } from '../config/paths.js'
 import { createServer } from '../server/create-server.js'
+import { AgyAdapter } from '../agents/agy-adapter.js'
 import { ClaudeCodeAdapter } from '../agents/claude-adapter.js'
 import { CodexAdapter, detectCodexSandbox } from '../agents/codex-adapter.js'
 import { CommandCodeAdapter } from '../agents/command-code-adapter.js'
@@ -64,6 +65,7 @@ export async function startWeb(options: WebOptions): Promise<void> {
       new OpencodeAdapter(),
       new CommandCodeAdapter(),
       new KimiAdapter(),
+      new AgyAdapter(),
     ],
   })
   if (codex.note !== null) server.log.warn(codex.note)

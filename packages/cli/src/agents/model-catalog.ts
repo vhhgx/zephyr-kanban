@@ -23,6 +23,7 @@ const SUPPORTED_EFFORTS: Readonly<Record<string, readonly string[]>> = {
   claude: ['low', 'medium', 'high', 'max'],
   codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
   pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['low', 'medium', 'high', 'xhigh', 'max'],
   kimi: [],
   opencode: [],
   harness: [],
@@ -149,6 +150,27 @@ function parseOpenCodeModels(output: string): AdapterModelOption[] {
   return models
 }
 
+export function parseAgyModels(output: string): AdapterModelOption[] {
+  const models: AdapterModelOption[] = []
+  const seen = new Set<string>()
+  for (const rawLine of stripAnsi(output).split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line === '' || line.startsWith('Fetching ')) continue
+    const tabIdx = line.indexOf('\t')
+    if (tabIdx <= 0) continue
+    const id = line.slice(0, tabIdx).trim()
+    const label = line.slice(tabIdx + 1).trim()
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    models.push({
+      id,
+      label: label || id,
+      ...(label && label !== id ? { description: id } : {}),
+    })
+  }
+  return models
+}
+
 function readTomlModels(filePath: string): AdapterModelOption[] {
   if (!existsSync(filePath)) return []
   try {
@@ -224,6 +246,19 @@ export async function listAdapterModels(adapterType: string): Promise<AdapterMod
       models,
       supportedEfforts,
       ...(!res.ok && models.length === 0 ? { error: res.stderr.trim() || '无法执行 opencode models' } : {}),
+    }
+  }
+
+  if (adapterType === 'agy') {
+    // agy models 需联网拉取账号可用模型清单，实测耗时可达 15~20s，放宽超时避免误判失败。
+    const res = await runCommand('agy', ['models'], 25_000)
+    const models = parseAgyModels(res.stdout)
+    return {
+      adapterType,
+      source: 'cli',
+      models,
+      supportedEfforts,
+      ...(!res.ok && models.length === 0 ? { error: res.stderr.trim() || '无法执行 agy models' } : {}),
     }
   }
 

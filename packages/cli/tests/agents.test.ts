@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os'
 import { dirname, basename, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentContext, AgentEvent, AgentTask } from '@zephyr-kanban/core'
+import { AgyAdapter } from '../src/agents/agy-adapter.js'
 import { ClaudeCodeAdapter } from '../src/agents/claude-adapter.js'
 import { CodexAdapter, detectCodexSandbox } from '../src/agents/codex-adapter.js'
 import { CommandCodeAdapter } from '../src/agents/command-code-adapter.js'
 import { HarnessBridgeAdapter } from '../src/agents/harness-bridge-adapter.js'
 import { KimiAdapter } from '../src/agents/kimi-adapter.js'
+import { parseAgyModels } from '../src/agents/model-catalog.js'
 import { parseNodeShim, pickWindowsExecutable, toWindowsShellInvocation } from '../src/agents/process-adapter.js'
 import { OpencodeAdapter } from '../src/agents/opencode-adapter.js'
 import { PiAdapter } from '../src/agents/pi-adapter.js'
@@ -374,6 +376,75 @@ describe('CLI Agent adapters', () => {
       '-p', 'stable prompt', '--output-format', 'stream-json', '--session', 'kimi-session-9',
     ])
     await adapter.stop()
+  })
+
+  it('runs agy in stream-json mode, streams deltas, extracts conversation_id and usage, and supports bypass/resume', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-agy-'))
+    directories.push(directory)
+    const scriptPath = join(directory, 'agy-fixture.mjs')
+    writeFileSync(scriptPath, [
+      '#!/usr/bin/env node',
+      'const argvJson = JSON.stringify(process.argv.slice(2))',
+      'console.log(JSON.stringify({ event: "init", conversation_id: "agy-conv-42", init: { cwd: process.cwd() } }))',
+      'console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "agy-conv-42", step_index: 0, state: "DONE", step_type: "user_input" } }))',
+      'console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "agy-conv-42", step_index: 1, state: "ACTIVE", step_type: "agent_response", thinking_delta: "plan " } }))',
+      'console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "agy-conv-42", step_index: 1, state: "ACTIVE", step_type: "agent_response", text_delta: argvJson } }))',
+      'console.log(JSON.stringify({ event: "result", result: { conversation_id: "agy-conv-42", status: "SUCCESS", response: argvJson, usage: { input_tokens: 120, output_tokens: 34, cache_read_tokens: 10 } } }))',
+      '',
+    ].join('\n'), 'utf8')
+    const filename = spawnable(scriptPath)
+    const adapter = new AgyAdapter({ executable: filename })
+    const events: AgentEvent[] = []
+
+    const run = await adapter.run(
+      { ...task, model: 'gemini-4-neon-high', thinkingEffort: 'high' },
+      directory,
+      context,
+      event => events.push(event),
+    )
+    const result = await run.completed
+    expect(run.sessionId).toBe('agy-conv-42')
+    expect(events).toContainEqual({ type: 'session', sessionId: 'agy-conv-42' })
+    expect(JSON.parse(result.summary)).toEqual([
+      '--output-format', 'stream-json', '--mode', 'auto', '--model', 'gemini-4-neon-high', '--effort', 'high', '-p', 'stable prompt',
+    ])
+    expect(result).toMatchObject({
+      exitCode: 0,
+      inputTokens: 120,
+      outputTokens: 34,
+      cacheReadTokens: 10,
+      tokenEstimated: false,
+    })
+    const stdout = events.filter(event => event.type === 'stdout') as readonly { text: string; stream?: string }[]
+    expect(stdout.map(event => event.stream)).toEqual(['reasoning', undefined])
+    expect(stdout[0]?.text).toBe('plan ')
+
+    const bypass = new AgyAdapter({ executable: filename, permissionMode: 'bypassPermissions' })
+    const bypassRun = await bypass.run(task, directory, context, () => {})
+    expect(JSON.parse((await bypassRun.completed).summary)).toEqual([
+      '--output-format', 'stream-json', '--mode', 'auto', '--dangerously-skip-permissions', '-p', 'stable prompt',
+    ])
+
+    const resumed = await adapter.resume('agy-conv-42', task, directory, context, () => {})
+    expect(JSON.parse((await resumed.completed).summary)).toEqual([
+      '--output-format', 'stream-json', '--mode', 'auto', '--resume', 'agy-conv-42', '-p', 'stable prompt',
+    ])
+    await adapter.stop()
+    await bypass.stop()
+  })
+
+  it('parses tab-separated agy models output', () => {
+    const parsed = parseAgyModels([
+      'Fetching available models...',
+      'gemini-4-neon-high\tGemini 4 Neon (High)',
+      'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+      'gemini-4-neon-high\tDuplicate',
+      'invalid-line-without-tab',
+    ].join('\n'))
+    expect(parsed).toEqual([
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', description: 'gemini-4-neon-high' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', description: 'claude-opus-5-5-high' },
+    ])
   })
 
   it('proxies Harness health, run, resume, events and stop over the loopback bridge', async () => {

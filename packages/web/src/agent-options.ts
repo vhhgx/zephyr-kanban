@@ -20,6 +20,7 @@ export const ADAPTER_NAMES: Readonly<Record<string, string>> = {
   opencode: 'OpenCode',
   'command-code': 'Command Code',
   kimi: 'Kimi Code',
+  agy: 'Antigravity',
   harness: 'Harness',
 }
 
@@ -72,6 +73,6 @@ export const THINKING_EFFORT_OPTIONS: readonly AppSelectOption[] = [
   { value: 'low', label: '低强度', hint: 'low · 轻量推理，速度快' },
   { value: 'medium', label: '中强度', hint: 'medium · 速度与质量均衡' },
   { value: 'high', label: '高强度', hint: 'high · 深度推理，适合复杂编码' },
-  { value: 'xhigh', label: '超高强度', hint: 'xhigh · 极致推理（Codex / Pi）' },
-  { value: 'max', label: '最大强度', hint: 'max · 最深思考（Claude / Pi）' },
+  { value: 'xhigh', label: '超高强度', hint: 'xhigh · 极致推理（Codex / Pi / Antigravity）' },
+  { value: 'max', label: '最大强度', hint: 'max · 最深思考（Claude / Pi / Antigravity）' },
 ]
