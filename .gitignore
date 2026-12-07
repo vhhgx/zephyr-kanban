@@ -19,3 +19,4 @@ packages/web/public/sw.js
 .commandcode/
 release/
 packages/harness-plugin/lib/
+SECURITY_AUDIT_*.md

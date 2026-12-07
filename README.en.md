@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Local-first multi-project AI development workflow board</strong><br />
-  Orchestrate Claude Code, Codex, Command Code, Kimi Code, OpenCode, and Pi in one unified Kanban pipeline.
+  Orchestrate Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, and Antigravity in one unified Kanban pipeline.
 </p>
 
 <p align="center">
@@ -61,10 +61,16 @@
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/assets/mobile-web.png" alt="Mobile Responsive Web / PWA: Kanban Board, Document Review, and AI Assistant" />
+  <br />
+  <sub><strong>Mobile Web / PWA</strong> · Works directly in mobile browsers or installed as a PWA, with touch-friendly board, document annotations, AI Assistant &amp; terminal</sub>
+</p>
+
 ## Key Features
 
 - **End-to-End Engineering Board**: `Project → Backlog → Review → Ready → Dev → Test → Release → Done`, with multi-project global view, independent per-column scrolling, and version batching.
-- **7 Built-in CLI Agent Adapters**: Supports **Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, and DeepSeek Harness**, with dynamic model discovery, per-CLI default model & thinking effort settings, and human-readable permission modes.
+- **8 Built-in CLI Agent Adapters**: Supports **Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, Antigravity (`agy`), and DeepSeek Harness**, with dynamic model discovery, per-CLI default model & thinking effort settings, and human-readable permission modes.
 - **Multi-Agent Orchestration & Speedups**:
   - Master planning → safe DAG execution (concurrent read-only/doc workers, serialized code-write workers) → structured human-advisory synthesis verdict (no blind auto-rework loops).
   - Horizontal stepper UI with interleaved **Thinking → Output** timeline, live token throughput (`tok/s`), and one-click changed-file Diff jump.
@@ -74,28 +80,50 @@
   - Resizable right-side **Git Diff Drawer** (split/unified modes, current-run vs full-workspace scope).
   - **Git Worktree Isolation** per task, feature, or document with one-click merge back.
   - **Project Knowledge Base** (`.zephyr/knowledge/`) with live injection preview and **Document Review** (read-only browsing by default, opt-in review with inline annotations).
-  - Server-hosted floating **PTY Terminals** & **Agent Consoles** that survive page reloads.
+  - Server-hosted floating **PTY Terminals** & **Task Sessions** that survive page reloads, plus a mobile-responsive **Web / PWA** interface. (`packages/mobile` Capacitor native wrapper is currently **Experimental / WIP** and not yet verified on physical devices — use the responsive Web / PWA on mobile today.)
+
+## Two Interactive AI Entry Points
+
+zephyr-kanban separates **read-only exploration** from **card-bound code execution** into two clear entry points:
+
+| Entry Point | Scope & Default Mode | Best For |
+| --- | --- | --- |
+| **AI Assistant** (`⌘K` / `Ctrl+K`) | **Global drawer · Read-only by default** (board-wide or single project) | Brainstorming before creating a card, cross-project Q&A, `@`-referencing cards/docs, and turning conclusions into Requirement/Memo cards in one click |
+| **Task Session** (Card detail / Dock) | **Card-bound floating window · Read-write by default**, supports multi-window tiling & background minimize | Multi-turn coding on a specific card/project with execution logs, token/speed metrics, diff follow-ups, and `.zephyr/knowledge/` memory writes |
+
+- **What you can ask the AI Assistant**:
+  - Cross-project comparison: *"Compare auth handling across `api` and `cli` — what can be extracted into a shared module?"*
+  - Design review with `@card` & `@doc`: *"Does this webhook retry design risk thundering herds on HTTP 429? Help complete the acceptance criteria."*
+  - One-click card creation: click **Convert to Requirement / Memo** directly under any reply to drop structured cards into the Backlog.
+- **What you can do in a Task Session**:
+  - Plan-then-code loop: *"Inspect the module and propose a change plan first"* → follow up in the same session with *"Go with option B and add unit tests."*
+  - Quick follow-up after Diff review: *"Edge cases for empty input and timeouts are missing — please add them."*
+  - Persist project memory: *"Record this Windows ConPTY gotcha into `.zephyr/knowledge/`"* (rendered as a compact memory chip and auto-injected into future tasks).
+  - Run multiple cards in parallel by minimizing Task Sessions to the dock.
+
+> **vs. Orchestration Run Groups**: Use **Task Sessions** when you want turn-by-turn steering; use **Orchestration Run Groups** when requirements and acceptance criteria are ready for automated master-worker execution.
 
 ## Quick Start
 
-Requires **Node.js `>= 22.19.0`**, **Git**, and at least one locally installed CLI agent.
+Requires **Node.js `>= 22.19.0`**, **pnpm `10+`**, **Git**, and at least one locally installed CLI agent (`claude`, `codex`, `command-code`, `agy`, etc.).
 
 ```bash
-# Install globally from npm
-npm i -g zephyr-kanban
-zephyr-kanban setup
-zephyr-kanban web
-```
-
-Or run from source:
-
-```bash
+# Clone and run from source (recommended for now)
 git clone https://github.com/vhhgx/zephyr-kanban.git
 cd zephyr-kanban
 pnpm install
-pnpm check
 pnpm dev
 ```
+
+Or run the production build locally:
+
+```bash
+pnpm build
+node packages/cli/dist/bin.mjs setup
+node packages/cli/dist/bin.mjs web
+```
+
+> Global npm distribution (`npm i -g zephyr-kanban`) is planned for an upcoming release; please run from source for now.
 
 Open `http://127.0.0.1:4178` in your browser. Loopback access requires no login; non-loopback access requires Argon2id password login (HttpOnly cookie + CSRF) or a scoped Bearer token. See [SECURITY.md](SECURITY.md) for deployment guidelines.
 

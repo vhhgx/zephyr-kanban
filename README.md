@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>本地优先的多项目 AI 开发工作流控制台</strong><br />
-  用一条看板流水线，统一调度 Claude Code、Codex、Command Code、Kimi Code、OpenCode、Pi，并可桥接 DeepSeek Harness。
+  用一条看板流水线，统一调度 Claude Code、Codex、Command Code、Kimi Code、OpenCode、Pi、Antigravity，并可桥接 DeepSeek Harness。
 </p>
 
 <p align="center">
@@ -60,7 +60,7 @@ zephyr-kanban 把这些收进一条看板流水线：`项目 → 需求池 → �
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/adapters-settings.png" alt="7 种 CLI Agent 适配器与模型配置" />
+      <img src="docs/assets/adapters-settings.png" alt="8 种 CLI Agent 适配器与模型配置" />
       <br />
       <sub><strong>多 CLI 适配器统一配置</strong> · 自动发现本机 CLI、实时拉取模型列表与思考强度</sub>
     </td>
@@ -72,10 +72,16 @@ zephyr-kanban 把这些收进一条看板流水线：`项目 → 需求池 → �
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/assets/mobile-web.png" alt="移动端响应式 Web / PWA：看板、文档审阅与 AI 助手" />
+  <br />
+  <sub><strong>移动端响应式 Web / PWA</strong> · 手机浏览器或添加到主屏幕即开即用，支持单列看板、文档选区批注、AI 助手与移动端终端</sub>
+</p>
+
 ## 核心能力
 
 - **全生命周期看板**：单项目与全局多项目两种视图，每列独立滚动；「版本容器」可以把一批卡片打包成一次发布。
-- **7 种 CLI Agent 统一接入**：Claude Code、Codex、Command Code、Kimi Code、OpenCode、Pi，加上 DeepSeek Harness 桥接；每个 CLI 各自记住默认模型与思考强度，模型列表可实时拉取。
+- **8 种 CLI Agent 统一接入**：Claude Code、Codex、Command Code、Kimi Code、OpenCode、Pi、Antigravity（`agy`），加上 DeepSeek Harness 桥接；每个 CLI 各自记住默认模型与思考强度，模型列表可实时拉取。
 - **主从编排**：主 Agent 拆计划，子 Agent 按读写类型调度——只读和文档任务按路径范围并发，写代码的任务强制串行；最后只给人工评判建议，是否返工由你决定。
 - **过程可见**：横向步骤条 + 交错的「思考 → 输出」时间线，实时显示输入 / 输出 token 与生成速度（`tok/s`），改动文件一键打开 Diff。
 - **省 Token**：执行前先在本地把卡片涉及的代码片段和大文件符号行号切好喂给 Agent，避免它整文件盲读；只涉及单个文件的缺陷卡跳过主 Agent 直接开工。
@@ -84,7 +90,29 @@ zephyr-kanban 把这些收进一条看板流水线：`项目 → 需求池 → �
 - **Git Worktree 隔离**：按任务 / 功能 / 文档粒度自动建工作树，隔离开发，完成后一键合并回开发分支。
 - **项目知识库**：`.zephyr/knowledge/` 里的长期记忆可视化编辑，注入顺序与按文件开关可预览。
 - **文档审阅**：文档默认只读浏览，需要时显式「加入待审阅」，再做划词批注与审批。
-- **多项目悬浮终端 & Agent 控制台**：PTY 会话由服务端托管（刷新页面不断线），窗口可最小化到底部工具坞。
+- **多项目悬浮终端 & 任务会话**：PTY 终端与任务会话均由服务端托管（刷新页面不断线），窗口可最小化到底部工具坞；同时提供移动端响应式 Web / PWA，手机浏览器打开即可审阅、对话与操作终端。
+
+## 两种交互式 AI 入口（怎么选、能做什么）
+
+看板内置两个定位完全不同的交互式 AI 入口，把「只读想清楚」和「绑定卡片动手改」拆开：
+
+| 入口 | 定位与默认权限 | 适合什么时候用 |
+| --- | --- | --- |
+| **AI 助手**（顶栏 `⌘K` / `Ctrl+K`） | **全局抽屉 · 默认只读**（全看板或指定项目），不直接修改仓库代码 | 还没建卡、跨项目调研、结合 `@卡片 / @文档` 讨论方案、把结论一键转为需求卡或备忘卡 |
+| **任务会话**（卡片详情 / 工具坞） | **卡片级悬浮窗 · 默认读写**，支持多窗口并排与最小化后台运行 | 已经落到具体项目/卡片，需要多轮交互让 CLI 读写代码、记录 Execution 与 Token 统计、沉淀项目记忆 |
+
+### 1. 用「AI 助手」聊思路、孵化需求
+- **跨项目查与对比**：*“对比一下 `api` 和 `cli` 两个项目里的鉴权逻辑，哪些地方可以抽成公共模块？”*
+- **结合已有卡片/文档做方案评审**：输入 `@` 引用任意卡片和文档，问 *“这个 Webhook 重试方案遇到下游 429 会有雪崩风险吗？帮我补全边界条件和验收标准。”*
+- **一键转成看板卡片**：方案聊清楚后，直接点回复底部的「转为需求卡 / 转为备忘卡」，自动带入标题与正文落进需求池，不用手动复制整理。
+
+### 2. 用「任务会话」盯着某张卡把活干完
+- **先看再改的多轮协作**：*“先读相关代码给我列改动方案，别急着写”* → 确认后在同一会话继续说 *“按方案 B 改，顺手把单测补上并跑通。”*
+- **看完 Diff 直接返工微调**：在右侧 Git Diff 抽屉 Review 后，切回该卡的任务会话补一句 *“空值和超时分支漏了，再补一下。”*
+- **沉淀长期项目记忆**：*“把这次踩到的 Windows 路径编码坑记进项目知识库”* —— Agent 写入 `.zephyr/knowledge/` 后会自动折叠为记忆芯片，后续该项目的任务都会自动带上。
+- **多卡并行挂后台**：同时给多个项目或卡片各开一个任务会话，最小化到工具坞各自运行，切回来逐个验收。
+
+> **和「编排运行组」的区别**：想**逐轮对话、随时插话控盘**时用「任务会话」；需求和验收标准已经写清楚、想**一键交给主从 Agent 自动拆解并行跑完再统一验收**时用「编排运行组」。
 
 ## 支持的 CLI 适配器矩阵
 
@@ -96,23 +124,16 @@ zephyr-kanban 把这些收进一条看板流水线：`项目 → 需求池 → �
 | **Kimi Code** | `kimi -p` | 支持 | 本机配置 + 预设 + 自定义 | — | `--session` |
 | **OpenCode** | `opencode run` | — | 实时 `models` | — | `--session` |
 | **Pi** | `pi --mode json` | — | 实时 `--list-models` | `--thinking` | `--session` |
+| **Antigravity** | `agy -p` | 支持 | 实时 `agy models` | `--effort` | `--resume` |
 | **Harness** | DSH Bridge | — | 桥接托管 | — | 桥接会话 |
 
-前 6 种直接调用本机已安装的 CLI；Harness 通过 DSH 桥接会话，不直接起本地进程。
+前 7 种直接调用本机已安装的 CLI；Harness 通过 DSH 桥接会话，不直接起本地进程。
 
 ## 快速开始
 
-需要 Node.js `>= 22.19.0`、Git，以及至少一个已登录的本地 CLI Agent（`claude`、`codex`、`command-code` 等）。
+需要 Node.js `>= 22.19.0`、pnpm `10+`、Git，以及至少一个已登录的本地 CLI Agent（`claude`、`codex`、`command-code`、`agy` 等）。
 
-### 方式一：通过 npm 全局安装
-
-```bash
-npm i -g zephyr-kanban
-zephyr-kanban setup
-zephyr-kanban web
-```
-
-### 方式二：从源码运行（pnpm monorepo）
+### 从源码运行（当前推荐 · pnpm monorepo）
 
 ```bash
 git clone https://github.com/vhhgx/zephyr-kanban.git
@@ -120,6 +141,16 @@ cd zephyr-kanban
 pnpm install
 pnpm dev
 ```
+
+如需以构建产物方式启动：
+
+```bash
+pnpm build
+node packages/cli/dist/bin.mjs setup
+node packages/cli/dist/bin.mjs web
+```
+
+> npm 全局包（`npm i -g zephyr-kanban`）将在后续版本发布，当前请直接使用源码方式运行。
 
 启动后在浏览器打开 `http://127.0.0.1:4178`，回环地址默认免登录。数据默认存在系统用户目录（Windows 为 `%LOCALAPPDATA%`），可以用 `ZEPHYR_KANBAN_DATA_DIR` 或 `--database <path>` 换一个独立的 SQLite 库（比如给测试环境单独一个）。
 
@@ -165,22 +196,22 @@ Windows 已原生适配：数据目录走 `%LOCALAPPDATA%`，终端走 ConPTY，
 flowchart LR
   CLI[zephyr-kanban CLI] --> SVC[Fastify HTTP / WS 服务]
   WEB[Vue 3 Web / PWA] --> SVC
-  MOBILE[Capacitor 伴侣端] --> SVC
+  MOBILE[Capacitor 原生壳 · WIP] --> SVC
   DSH[DeepSeek Harness 插件] --> SVC
   SVC --> CORE[core 工作流与编排引擎]
   CORE --> DB[(SQLite)]
   CORE --> KB[项目 .zephyr/knowledge 知识库]
   CORE --> ADAPTER[AgentAdapter 抽象层]
-  ADAPTER --> CLIS[Claude / Codex / Command Code / Kimi / OpenCode / Pi]
+  ADAPTER --> CLIS[Claude / Codex / Command Code / Kimi / OpenCode / Pi / Antigravity]
 ```
 
 ```text
 packages/
 ├── core/            状态机、工作流与编排引擎、代码预切片、SQLite、知识库、鉴权
-├── cli/             npm bin、setup/迁移/令牌命令、Fastify 服务、WebSocket、PTY、7 种 CLI 适配器
-├── web/             Vue 3 看板、卡片详情、Diff 抽屉、运行组、文档审阅、知识库与 PWA
+├── cli/             npm bin、setup/迁移/令牌命令、Fastify 服务、WebSocket、PTY、8 种 CLI 适配器
+├── web/             Vue 3 看板、卡片详情、AI 助手、任务会话、Diff 抽屉、文档审阅、知识库与移动端 PWA
 ├── harness-plugin/  DeepSeek Harness 桥接与侧边栏挂载
-└── mobile/          Capacitor 伴侣端、审批通知与安全存储
+└── mobile/          [Experimental / WIP] Capacitor 原生壳（开发中，尚未完成真机验证；当前移动端请直接使用响应式 Web / PWA）
 ```
 
 ## 开源协议与致谢
