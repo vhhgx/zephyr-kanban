@@ -21,6 +21,10 @@ export const ADAPTER_NAMES: Readonly<Record<string, string>> = {
   'command-code': 'Command Code',
   kimi: 'Kimi Code',
   agy: 'Antigravity',
+  codebuddy: 'CodeBuddy',
+  'codebuddy-cn': 'CodeBuddy (国内版)',
+  qoder: 'Qoder CLI',
+  'qoder-cn': 'Qoder CLI (国内版)',
   harness: 'Harness',
 }
 
@@ -44,10 +48,14 @@ export const PERMISSION_MODE_META: Readonly<Record<string, { readonly label: str
   'read-only': { label: '只读模式', hint: 'read-only · 仅读取代码，禁止写入' },
   acceptEdits: { label: '自动批准编辑', hint: 'acceptEdits · 自动写入文件，命令需确认' },
   'accept-edits': { label: '自动批准编辑', hint: 'accept-edits · 自动写入文件，命令需确认' },
+  accept_edits: { label: '自动批准编辑', hint: 'accept_edits · 自动写入文件，命令需确认' },
   'workspace-write': { label: '工作区写入', hint: 'workspace-write · 允许读写当前工作区' },
   auto: { label: '自动模式', hint: 'auto · 自动执行，无需人工确认' },
+  dontAsk: { label: '拒绝询问', hint: 'dontAsk · 需要确认的操作直接拒绝' },
+  dont_ask: { label: '拒绝询问', hint: 'dont_ask · 需要确认的操作直接拒绝' },
   yolo: { label: '全自动免确认', hint: 'yolo · 跳过所有权限确认' },
   bypassPermissions: { label: '跳过全部权限', hint: 'bypassPermissions · 跳过所有权限检查' },
+  bypass_permissions: { label: '跳过全部权限', hint: 'bypass_permissions · 跳过所有权限检查' },
   'danger-full-access': { label: '完全访问', hint: 'danger-full-access · 解除沙箱限制' },
 }
 

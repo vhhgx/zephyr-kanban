@@ -545,6 +545,16 @@ export const api = {
     return (await request<{ executions: Execution[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/executions`)).executions
   },
 
+  async uploadAttachment(
+    projectId: string,
+    input: { readonly filename: string; readonly mimeType: string; readonly dataBase64: string },
+  ): Promise<ProjectAttachment> {
+    return (await request<{ attachment: ProjectAttachment }>(`/api/v1/projects/${encodeURIComponent(projectId)}/attachments`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })).attachment
+  },
+
   /** 执行输出回放：后打开的 Agent 窗口用它拿到该执行已落盘的 stdout/stderr 历史。 */
   async executionOutput(executionId: string): Promise<string> {
     return (await request<{ output: string }>(`/api/v1/executions/${encodeURIComponent(executionId)}/output`)).output
@@ -854,4 +864,14 @@ export interface DocumentReviewDetail {
   readonly review: DocumentReview
   readonly markdown: string
   readonly annotations: readonly DocumentAnnotation[]
+}
+
+export interface ProjectAttachment {
+  readonly filename: string
+  readonly originalName: string
+  readonly mimeType: string
+  readonly size: number
+  readonly path: string
+  readonly relativePath: string
+  readonly url: string
 }

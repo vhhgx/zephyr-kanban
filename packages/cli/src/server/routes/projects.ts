@@ -1,10 +1,14 @@
-import { statSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { extname, join, resolve } from 'node:path'
 import {
+  ATTACHMENTS_SUBDIR,
+  attachmentsDirectoryFor,
   DomainError,
   GitService,
   PROJECT_REVIEW_SCOPES,
   PROJECT_STATUSES,
+  ZEPHYR_DIR,
   type GitInfo,
   type KanbanCore,
   type ProjectReviewScope,
@@ -217,4 +221,104 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
       : crypto.randomUUID()
     return { cards: core.workflow.releaseProject(request.params.id, requestId, typeof request.body?.version === 'string' ? request.body.version : undefined) }
   })
+
+  const IMAGE_MIME_EXT: Readonly<Record<string, string>> = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+  }
+  const EXT_IMAGE_MIME: Readonly<Record<string, string>> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+  }
+  const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+  const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/
+
+  function ensureAttachmentsIgnored(projectPath: string): void {
+    const gitignorePath = join(projectPath, '.gitignore')
+    if (!existsSync(join(projectPath, '.git')) && !existsSync(gitignorePath)) return
+    const entry = `${ZEPHYR_DIR}/${ATTACHMENTS_SUBDIR}/`
+    const covering = new Set([entry, `${ZEPHYR_DIR}/${ATTACHMENTS_SUBDIR}`, ZEPHYR_DIR, `${ZEPHYR_DIR}/`])
+    try {
+      const existing = existsSync(gitignorePath) ? readFileSync(gitignorePath, 'utf8') : ''
+      const lines = existing.split(/\r?\n/).map(line => line.trim())
+      if (lines.some(line => covering.has(line))) return
+      const prefix = existing === '' || existing.endsWith('\n') ? '' : '\n'
+      writeFileSync(gitignorePath, `${existing}${prefix}${entry}\n`, 'utf8')
+    } catch {
+      // 忽略 .gitignore 写入失败，不阻断图片上传。
+    }
+  }
+
+  server.post<{ Params: ProjectParams; Body: { filename?: unknown; mimeType?: unknown; dataBase64?: unknown } }>(
+    '/api/v1/projects/:id/attachments',
+    async (request, reply) => {
+      const project = core.repository.getProject(request.params.id)
+      if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+      const mimeType = requiredText(request.body?.mimeType, 'mimeType').toLowerCase()
+      const ext = IMAGE_MIME_EXT[mimeType]
+      if (ext === undefined) {
+        throw new DomainError('validation', '仅支持 PNG、JPEG、WebP、GIF 图片格式', { mimeType })
+      }
+      const rawBase64 = requiredText(request.body?.dataBase64, 'dataBase64')
+      const cleaned = rawBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '')
+      const buffer = Buffer.from(cleaned, 'base64')
+      if (buffer.length === 0) {
+        throw new DomainError('validation', '图片内容为空')
+      }
+      if (buffer.length > MAX_ATTACHMENT_BYTES) {
+        throw new DomainError('validation', '单张图片不能超过 10MB', { size: buffer.length })
+      }
+      const rawName = typeof request.body?.filename === 'string' ? request.body.filename.trim() : ''
+      const stem = rawName
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^A-Za-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32) || 'image'
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const storedName = `${stamp}-${stem}-${randomBytes(3).toString('hex')}${ext}`
+      const dir = attachmentsDirectoryFor(project.path)
+      mkdirSync(dir, { recursive: true })
+      ensureAttachmentsIgnored(project.path)
+      const fullPath = resolve(dir, storedName)
+      writeFileSync(fullPath, buffer)
+      return reply.status(201).send({
+        attachment: {
+          filename: storedName,
+          originalName: rawName || storedName,
+          mimeType,
+          size: buffer.length,
+          path: fullPath,
+          relativePath: `${ZEPHYR_DIR}/${ATTACHMENTS_SUBDIR}/${storedName}`,
+          url: `/api/v1/projects/${encodeURIComponent(project.id)}/attachments/${encodeURIComponent(storedName)}`,
+        },
+      })
+    },
+  )
+
+  server.get<{ Params: ProjectParams & { filename: string } }>(
+    '/api/v1/projects/:id/attachments/:filename',
+    async (request, reply) => {
+      const project = core.repository.getProject(request.params.id)
+      if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+      const filename = request.params.filename
+      if (!SAFE_FILENAME_RE.test(filename) || filename.includes('..')) {
+        throw new DomainError('validation', 'Invalid attachment filename')
+      }
+      const dir = resolve(attachmentsDirectoryFor(project.path))
+      const fullPath = resolve(dir, filename)
+      if (!fullPath.startsWith(dir) || !existsSync(fullPath)) {
+        throw new DomainError('not_found', 'Attachment not found', { filename })
+      }
+      const contentType = EXT_IMAGE_MIME[extname(filename).toLowerCase()] ?? 'application/octet-stream'
+      return reply
+        .header('content-type', contentType)
+        .header('cache-control', 'private, max-age=3600')
+        .send(readFileSync(fullPath))
+    },
+  )
 }

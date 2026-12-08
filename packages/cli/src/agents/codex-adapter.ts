@@ -1,7 +1,25 @@
 import type { AgentContext, AgentTask } from '@zephyr-kanban/core'
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
 import { jsonSessionId, ProcessAgentAdapter } from './process-adapter.js'
+
+const ATTACHMENT_IMAGE_RE = /(?:[A-Za-z]:\\|\/)[^\r\n"'<>|*?]+?\.zephyr[\\/]+attachments[\\/]+[A-Za-z0-9._-]+\.(?:png|jpe?g|webp|gif)/gi
+
+/** 从 prompt 中提取真实存在的项目图片附件路径，供 codex `-i` 原生多模态输入。 */
+export function extractAttachmentImagePaths(prompt: string): readonly string[] {
+  const found: string[] = []
+  const seen = new Set<string>()
+  for (const match of prompt.matchAll(ATTACHMENT_IMAGE_RE)) {
+    const file = match[0]
+    if (seen.has(file)) continue
+    if (!existsSync(file)) continue
+    seen.add(file)
+    found.push(file)
+    if (found.length >= 4) break
+  }
+  return found
+}
 
 /**
  * 探测当前环境能否运行 codex 的 bubblewrap 沙箱（用户命名空间 + uid map）。
@@ -60,18 +78,20 @@ export class CodexAdapter extends ProcessAgentAdapter {
 
   protected runInvocation(task: AgentTask, context: AgentContext) {
     const stdinPrompt = this.usesStdinPrompt()
+    const imageArgs = extractAttachmentImagePaths(context.prompt).flatMap(file => ['-i', file])
     return {
       command: this.executable,
-      args: ['exec', '--json', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...this.modelArgs(task), ...this.extraArgs, ...(stdinPrompt ? ['-'] : [context.prompt])],
+      args: ['exec', '--json', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...this.modelArgs(task), ...imageArgs, ...this.extraArgs, ...(stdinPrompt ? ['-'] : [context.prompt])],
       ...(stdinPrompt ? { stdin: context.prompt } : {}),
     }
   }
 
   protected resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext) {
     const stdinPrompt = this.usesStdinPrompt()
+    const imageArgs = extractAttachmentImagePaths(context.prompt).flatMap(file => ['-i', file])
     return {
       command: this.executable,
-      args: ['exec', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...this.modelArgs(task), ...this.extraArgs, 'resume', '--json', sessionId, ...(stdinPrompt ? ['-'] : [context.prompt])],
+      args: ['exec', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...this.modelArgs(task), ...this.extraArgs, 'resume', '--json', ...imageArgs, sessionId, ...(stdinPrompt ? ['-'] : [context.prompt])],
       ...(stdinPrompt ? { stdin: context.prompt } : {}),
     }
   }

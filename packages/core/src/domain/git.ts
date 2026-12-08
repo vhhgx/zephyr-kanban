@@ -38,6 +38,8 @@ export const ZEPHYR_DIR = '.zephyr'
 export const KNOWLEDGE_SUBDIR = 'knowledge'
 /** Git 工作树子目录。 */
 export const WORKTREES_SUBDIR = 'worktrees'
+/** 聊天/任务图片附件子目录。 */
+export const ATTACHMENTS_SUBDIR = 'attachments'
 /** 工作树的仓库内相对路径，仅供 UI 文案展示（带结尾斜杠）。 */
 export const WORKTREES_DISPLAY = `${ZEPHYR_DIR}/${WORKTREES_SUBDIR}/`
 

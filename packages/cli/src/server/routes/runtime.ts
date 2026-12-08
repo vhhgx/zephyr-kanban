@@ -7,6 +7,9 @@ const PROBE_COMMANDS: Readonly<Record<string, string>> = {
   // adapter type 与可执行文件名不一致的在这里映射；command-code 在
   // Windows 上叫 cmdc（cmd 被系统占用）。
   'command-code': process.platform === 'win32' ? 'cmdc' : 'cmd',
+  'codebuddy-cn': 'codebuddy',
+  qoder: 'qodercli',
+  'qoder-cn': 'qoderclicn',
 }
 
 const AVAILABILITY_TTL_MS = 60_000

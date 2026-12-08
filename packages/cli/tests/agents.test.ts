@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentContext, AgentEvent, AgentTask } from '@zephyr-kanban/core'
 import { AgyAdapter } from '../src/agents/agy-adapter.js'
 import { ClaudeCodeAdapter } from '../src/agents/claude-adapter.js'
+import { CodeBuddyAdapter } from '../src/agents/codebuddy-adapter.js'
 import { CodexAdapter, detectCodexSandbox } from '../src/agents/codex-adapter.js'
 import { CommandCodeAdapter } from '../src/agents/command-code-adapter.js'
 import { HarnessBridgeAdapter } from '../src/agents/harness-bridge-adapter.js'
@@ -15,6 +16,7 @@ import { parseAgyModels } from '../src/agents/model-catalog.js'
 import { parseNodeShim, pickWindowsExecutable, toWindowsShellInvocation } from '../src/agents/process-adapter.js'
 import { OpencodeAdapter } from '../src/agents/opencode-adapter.js'
 import { PiAdapter } from '../src/agents/pi-adapter.js'
+import { QoderAdapter } from '../src/agents/qoder-adapter.js'
 
 const directories: string[] = []
 const servers: Server[] = []
@@ -598,5 +600,66 @@ describe('CLI Agent adapters', () => {
     expect(detectCodexSandbox(missing as never, 'linux')).toBe('danger-full-access')
     expect(detectCodexSandbox(missing as never, 'win32')).toBe('workspace-write')
     expect(detectCodexSandbox(missing as never, 'darwin')).toBe('workspace-write')
+  })
+
+  it('runs CodeBuddy (global & cn) with stream-json deltas, env passthrough, and resume', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-codebuddy-'))
+    directories.push(directory)
+    const scriptPath = join(directory, 'codebuddy-fixture.mjs')
+    writeFileSync(scriptPath, [
+      '#!/usr/bin/env node',
+      'import fs from "node:fs"',
+      'const stdin = fs.readFileSync(0, "utf8")',
+      'console.log(JSON.stringify({ session_id: "cb-sess-1" }))',
+      'console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "分析中" } } }))',
+      'console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "ENV=" + (process.env.CODEBUDDY_INTERNET_ENVIRONMENT || "default") + " ARGS=" + process.argv.slice(2).join(" ") + " STDIN=" + stdin.trim() } } }))',
+      'console.log(JSON.stringify({ type: "result", result: "ignored echo" }))',
+      '',
+    ].join('\n'), 'utf8')
+    const filename = spawnable(scriptPath)
+    const adapter = new CodeBuddyAdapter({ type: 'codebuddy-cn', executable: filename, internetEnvironment: 'china' })
+    const events: AgentEvent[] = []
+
+    const handle = await adapter.run({ ...task, permissionMode: 'acceptEdits', model: 'hunyuan' }, directory, context, event => events.push(event))
+    const result = await handle.completed
+    expect(result.exitCode).toBe(0)
+    expect(events.some(event => event.type === 'session' && event.sessionId === 'cb-sess-1')).toBe(true)
+    expect(events.some(event => event.type === 'stdout' && event.stream === 'reasoning' && event.text === '分析中')).toBe(true)
+    expect(result.summary).toContain('ENV=china')
+    expect(result.summary).toContain('--permission-mode acceptEdits')
+    expect(result.summary).toContain('--model hunyuan')
+    expect(result.summary).not.toContain('ignored echo')
+
+    const resumed = await adapter.resume('cb-sess-1', task, directory, context, () => {})
+    const resumedResult = await resumed.completed
+    expect(resumedResult.summary).toContain('--resume cb-sess-1')
+  })
+
+  it('runs Qoder (global & cn) with stream-json deltas, permission mode, and resume', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-qoder-'))
+    directories.push(directory)
+    const scriptPath = join(directory, 'qoder-fixture.mjs')
+    writeFileSync(scriptPath, [
+      '#!/usr/bin/env node',
+      'import fs from "node:fs"',
+      'const stdin = fs.readFileSync(0, "utf8")',
+      'console.log(JSON.stringify({ session_id: "qd-sess-9" }))',
+      'console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "ARGS=" + process.argv.slice(2).join(" ") + " STDIN=" + stdin.trim() } } }))',
+      '',
+    ].join('\n'), 'utf8')
+    const filename = spawnable(scriptPath)
+    const adapter = new QoderAdapter({ type: 'qoder-cn', executable: filename })
+    const events: AgentEvent[] = []
+
+    const handle = await adapter.run({ ...task, permissionMode: 'auto', model: 'qwen3-coder' }, directory, context, event => events.push(event))
+    const result = await handle.completed
+    expect(result.exitCode).toBe(0)
+    expect(events.some(event => event.type === 'session' && event.sessionId === 'qd-sess-9')).toBe(true)
+    expect(result.summary).toContain('--permission-mode auto')
+    expect(result.summary).toContain('--model qwen3-coder')
+
+    const resumed = await adapter.resume('qd-sess-9', task, directory, context, () => {})
+    const resumedResult = await resumed.completed
+    expect(resumedResult.summary).toContain('--resume qd-sess-9')
   })
 })

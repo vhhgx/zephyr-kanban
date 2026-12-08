@@ -46,6 +46,7 @@ export interface DifficultyConfig {
  */
 export const DANGEROUS_PERMISSION_MODES: ReadonlySet<string> = new Set([
   'bypassPermissions',
+  'bypass_permissions',
   'danger-full-access',
   'yolo',
 ])

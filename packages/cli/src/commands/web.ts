@@ -3,11 +3,13 @@ import { databasePath } from '../config/paths.js'
 import { createServer } from '../server/create-server.js'
 import { AgyAdapter } from '../agents/agy-adapter.js'
 import { ClaudeCodeAdapter } from '../agents/claude-adapter.js'
+import { CodeBuddyAdapter } from '../agents/codebuddy-adapter.js'
 import { CodexAdapter, detectCodexSandbox } from '../agents/codex-adapter.js'
 import { CommandCodeAdapter } from '../agents/command-code-adapter.js'
 import { KimiAdapter } from '../agents/kimi-adapter.js'
 import { OpencodeAdapter } from '../agents/opencode-adapter.js'
 import { PiAdapter } from '../agents/pi-adapter.js'
+import { QoderAdapter } from '../agents/qoder-adapter.js'
 
 export interface WebOptions {
   readonly host: string
@@ -66,6 +68,10 @@ export async function startWeb(options: WebOptions): Promise<void> {
       new CommandCodeAdapter(),
       new KimiAdapter(),
       new AgyAdapter(),
+      new CodeBuddyAdapter(),
+      new CodeBuddyAdapter({ type: 'codebuddy-cn', internetEnvironment: 'china' }),
+      new QoderAdapter(),
+      new QoderAdapter({ type: 'qoder-cn', executable: 'qoderclicn' }),
     ],
   })
   if (codex.note !== null) server.log.warn(codex.note)

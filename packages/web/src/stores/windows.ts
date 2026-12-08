@@ -46,10 +46,10 @@ interface ToolWindowSizeRule {
   readonly maxWidth: number
 }
 
-/** 尺寸规格：终端默认 680×400（≥ 420×240），Agent 默认 500×560（≥ 420×380，避免小屏顶到顶栏无法缩矮）。 */
+/** 尺寸规格：终端默认 680×400（≥ 420×240），Agent 默认 560×560（≥ 420×380，避免小屏顶到顶栏无法缩矮）。 */
 export const TOOL_WINDOW_SIZE_RULE: Record<ToolWindowKind, ToolWindowSizeRule> = {
   terminal: { width: 680, height: 400, minWidth: 420, minHeight: 240, maxWidth: 900 },
-  agent: { width: 500, height: 560, minWidth: 420, minHeight: 380, maxWidth: 720 },
+  agent: { width: 560, height: 560, minWidth: 420, minHeight: 380, maxWidth: 760 },
 }
 
 export interface ToolWindowBounds {

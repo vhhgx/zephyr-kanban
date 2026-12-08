@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, BookMarked, Bot, ChevronDown, ChevronRight, FileText, History, StickyNote, Trash2, X } from '@lucide/vue'
+import { ArrowUp, BookMarked, Bot, ChevronDown, ChevronRight, FileText, History, ImagePlus, StickyNote, Trash2, X } from '@lucide/vue'
 import type { AgentEvent, Card, Execution, Project, DocumentFile } from '@zephyr-kanban/core'
 import MarkdownRender from 'markstream-vue'
-import { api, type RuntimeInfo } from '../api/client.ts'
+import { api, type ProjectAttachment, type RuntimeInfo } from '../api/client.ts'
 import { cachedRuntime, loadRuntime } from '../runtime-cache.ts'
 import { preferredPermissionMode } from '../agent-options.ts'
 import { useAgentSelection } from '../agent-selection.ts'
@@ -43,6 +43,7 @@ interface ConsoleLine {
   readonly text: string
   /** assistant 行的频道：reasoning 折叠进「思考」，answer（省略）是正文。 */
   readonly channel?: 'answer' | 'reasoning' | undefined
+  readonly images?: readonly ProjectAttachment[] | undefined
 }
 
 const runtime = ref<RuntimeInfo | null>(null)
@@ -53,6 +54,10 @@ const sessionCard = ref<Card | null>(null)
 const requirementSessionId = ref<string | null>(null)
 const { adapterType, permissionMode, adapterOptions, permissionOptions } = useAgentSelection(runtime, 'write')
 const instruction = ref('')
+const attachedImages = ref<readonly ProjectAttachment[]>([])
+const uploadingImages = ref(false)
+const dragOver = ref(false)
+const imageFileInput = ref<HTMLInputElement | null>(null)
 const documentPath = ref('')
 const documentPickerOpen = ref(false)
 const documentPickerEl = ref<HTMLElement | null>(null)
@@ -319,7 +324,13 @@ function hasRecordForLiveCard(records: readonly Execution[]): boolean {
   return live !== null && records.some(item => item.cardId === live)
 }
 
-function append(stream: ConsoleLine['stream'], text: string, cardId: string | null = null, channel: ConsoleLine['channel'] = undefined): void {
+function append(
+  stream: ConsoleLine['stream'],
+  text: string,
+  cardId: string | null = null,
+  channel: ConsoleLine['channel'] = undefined,
+  images: readonly ProjectAttachment[] | undefined = undefined,
+): void {
   const previous = lines.value.at(-1)
   if (stream === 'assistant' && previous?.stream === 'assistant' && previous.cardId === cardId && previous.channel === channel) {
     // Keep the last rendered block visible while a stream is still arriving.
@@ -331,7 +342,7 @@ function append(stream: ConsoleLine['stream'], text: string, cardId: string | nu
     persistSessionLine(merged.id)
     return
   }
-  const line: ConsoleLine = { id: ++lineId, stream, text, cardId, channel }
+  const line: ConsoleLine = { id: ++lineId, stream, text, cardId, channel, ...(images && images.length > 0 ? { images } : {}) }
   lines.value = [...lines.value, line].slice(-500)
   persistDraft(true)
   persistSessionLine(line.id)
@@ -546,15 +557,112 @@ async function load(): Promise<void> {
   }
 }
 
+const MAX_ATTACHED_IMAGES = 4
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : ''
+      const idx = result.indexOf(',')
+      resolve(idx >= 0 ? result.slice(idx + 1) : result)
+    }
+    reader.onerror = () => reject(new Error(`无法读取图片：${file.name}`))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function addImageFiles(files: readonly File[]): Promise<void> {
+  if (project.value === null || files.length === 0) return
+  const imageFiles = files.filter(file => ALLOWED_IMAGE_MIMES.has(file.type.toLowerCase()))
+  if (imageFiles.length === 0) {
+    error.value = '仅支持 PNG、JPEG、WebP、GIF 图片'
+    return
+  }
+  const remaining = MAX_ATTACHED_IMAGES - attachedImages.value.length
+  if (remaining <= 0) {
+    error.value = `单次最多附加 ${MAX_ATTACHED_IMAGES} 张图片`
+    return
+  }
+  uploadingImages.value = true
+  error.value = null
+  try {
+    const uploaded: ProjectAttachment[] = []
+    for (const file of imageFiles.slice(0, remaining)) {
+      const dataBase64 = await readFileAsBase64(file)
+      const attachment = await api.uploadAttachment(project.value.id, {
+        filename: file.name || `paste-${Date.now()}.png`,
+        mimeType: file.type.toLowerCase(),
+        dataBase64,
+      })
+      uploaded.push(attachment)
+    }
+    attachedImages.value = [...attachedImages.value, ...uploaded]
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '图片上传失败'
+  } finally {
+    uploadingImages.value = false
+  }
+}
+
+function openImagePicker(): void {
+  imageFileInput.value?.click()
+}
+
+function handleImageInputChange(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const files = input.files ? Array.from(input.files) : []
+  input.value = ''
+  if (files.length > 0) void addImageFiles(files)
+}
+
+function handlePaste(event: ClipboardEvent): void {
+  const items = event.clipboardData?.items
+  if (!items) return
+  const files: File[] = []
+  for (const item of Array.from(items)) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file !== null) files.push(file)
+    }
+  }
+  if (files.length > 0) {
+    event.preventDefault()
+    void addImageFiles(files)
+  }
+}
+
+function handleDrop(event: DragEvent): void {
+  dragOver.value = false
+  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
+  const images = files.filter(file => file.type.startsWith('image/'))
+  if (images.length > 0) void addImageFiles(images)
+}
+
+function removeAttachedImage(filename: string): void {
+  attachedImages.value = attachedImages.value.filter(item => item.filename !== filename)
+}
+
+function buildInstructionWithImages(rawText: string, images: readonly ProjectAttachment[]): string {
+  if (images.length === 0) return rawText
+  const header = rawText !== '' ? `${rawText}\n\n` : '请查看附件图片并结合内容回复：\n\n'
+  const list = images.map(img => `- ${img.path}`).join('\n')
+  return `${header}[附件图片] 请使用文件/看图工具读取以下本地图片文件：\n${list}`
+}
+
 async function run(): Promise<void> {
-  if (busy.value || instruction.value.trim() === '' || project.value === null) return
+  if (busy.value || uploadingImages.value || (instruction.value.trim() === '' && attachedImages.value.length === 0) || project.value === null) return
   busy.value = true
   error.value = null
   try {
     // 面板一打开就能输入：等首屏初始化落地再发指令，否则会带着空的 adapter / 权限启动，
     // 并且随后返回的 load() 会覆盖掉这一轮刚建立的会话绑定。
     await initialLoad
-    const text = instruction.value.trim()
+    const rawText = instruction.value.trim()
+    const images = [...attachedImages.value]
+    const text = buildInstructionWithImages(rawText, images)
+    const displayUserText = rawText || `（发送了 ${images.length} 张图片）`
     pendingRun.value = true
     sawLiveOutput.value = false
     liveCardId.value = selectedCard.value?.id ?? null
@@ -562,7 +670,7 @@ async function run(): Promise<void> {
     pendingRunTimer = setTimeout(endPendingRun, PENDING_RUN_TIMEOUT_MS)
     void scrollToLatest(true)
     if (selectedCard.value === null) {
-      append('user', text)
+      append('user', displayUserText, null, undefined, images)
       if (requirementSessionId.value) void api.addRequirementMessage(requirementSessionId.value, 'user', text)
       const card = await api.createCard({
         projectId: project.value.id,
@@ -581,7 +689,7 @@ async function run(): Promise<void> {
         ...(permissionMode.value === '' || permissionMode.value === 'default' ? {} : { permissionMode: permissionMode.value }),
       })
     } else {
-      append('user', text, selectedCard.value.id)
+      append('user', displayUserText, selectedCard.value.id, undefined, images)
       await api.addComment(selectedCard.value.id, text)
       await api.continueCard(selectedCard.value.id, {
         conversationOnly: true,
@@ -593,6 +701,7 @@ async function run(): Promise<void> {
       if (hasRecordForLiveCard(executions.value)) endPendingRun()
     }
     instruction.value = ''
+    attachedImages.value = []
     emit('changed')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Agent 启动失败'
@@ -786,6 +895,7 @@ watch(() => props.minimized, minimized => { if (minimized !== true) void scrollT
 watch(projectId, async () => {
   emit('projectChange', projectId.value)
   lines.value = []
+  attachedImages.value = []
   mcpWarningShown = false
   selectedCardId.value = ''
   sessionCard.value = null
@@ -843,10 +953,9 @@ watch(projectId, async () => {
 
       <div class="agent-context-bar">
         <div class="agent-context-selects">
-          <AppSelect v-model="projectId" class="agent-pill-select" :options="projectOptions" aria-label="项目" />
+          <AppSelect v-model="projectId" class="agent-pill-select" :options="projectOptions" :title="project?.path" aria-label="项目" />
           <AppSelect v-model="selectedCardId" class="agent-pill-select" :options="sessionOptions" aria-label="会话" />
         </div>
-        <code class="agent-cwd" :title="project?.path">{{ project?.path }}</code>
       </div>
 
       <p v-if="error" class="inline-error agent-error" role="alert">{{ error }}</p>
@@ -918,7 +1027,14 @@ watch(projectId, async () => {
                 :typewriter="false"
               />
               <!-- 用户气泡是自己的指令，不是要渲染的 Markdown：维持纯文本（displayText）。 -->
-              <p v-else>{{ displayText(line.text) }}</p>
+              <template v-else>
+                <div v-if="line.images && line.images.length > 0" class="chat-bubble-images">
+                  <a v-for="img in line.images" :key="img.filename" :href="img.url" target="_blank" rel="noopener noreferrer" :title="img.originalName">
+                    <img :src="img.url" :alt="img.originalName" />
+                  </a>
+                </div>
+                <p>{{ displayText(line.text) }}</p>
+              </template>
               <div v-if="line.stream === 'assistant' && memoryWriteTargets(line.text).length" class="memory-chips">
                 <span v-for="target in memoryWriteTargets(line.text)" :key="target"><BookMarked :size="12" /> 已写入 {{ target }}</span>
               </div>
@@ -952,7 +1068,23 @@ watch(projectId, async () => {
           <span :title="documentPath">{{ documentPath.split('/').pop() }}</span>
           <button type="button" aria-label="移除文档" title="移除文档" @click="documentPath = ''"><X :size="11" /></button>
         </div>
-        <div class="agent-input-box">
+        <div
+          class="agent-input-box"
+          :class="{ 'is-dragover': dragOver }"
+          @dragover.prevent="dragOver = true"
+          @dragleave.self="dragOver = false"
+          @drop.prevent="handleDrop"
+        >
+          <div v-if="attachedImages.length > 0 || uploadingImages" class="agent-attached-images">
+            <div v-for="img in attachedImages" :key="img.filename" class="agent-image-chip" :title="img.path">
+              <img :src="img.url" :alt="img.originalName" />
+              <span>{{ img.originalName }}</span>
+              <button type="button" aria-label="移除图片" title="移除图片" @click="removeAttachedImage(img.filename)">
+                <X :size="11" />
+              </button>
+            </div>
+            <span v-if="uploadingImages" class="agent-image-uploading">上传图片中…</span>
+          </div>
           <div v-if="documentPickerOpen" ref="documentPickerEl" class="document-picker-popover">
             <div class="document-picker-head">
               <span>选择参考文档</span>
@@ -965,12 +1097,21 @@ watch(projectId, async () => {
             </button>
             <p v-if="!documentLoading && filteredDocumentFiles.length === 0" class="muted-copy">没有匹配的 Markdown 文档</p>
           </div>
+          <input
+            ref="imageFileInput"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            @change="handleImageInputChange"
+          />
           <textarea
             v-model="instruction"
             rows="2"
             maxlength="32768"
-            placeholder="输入指令…"
+            placeholder="输入指令…（支持粘贴或拖拽图片）"
             :disabled="project?.status !== 'active'"
+            @paste="handlePaste"
             @keydown.meta.enter.prevent="run"
             @keydown.ctrl.enter.prevent="run"
           />
@@ -978,13 +1119,14 @@ watch(projectId, async () => {
             <div class="agent-input-left">
               <AppSelect v-model="adapterType" class="agent-pill-select agent-adapter-select" :options="adapterOptions" aria-label="Agent" />
               <AppSelect v-model="permissionMode" class="agent-pill-select agent-perm-select" :options="permissionOptions" aria-label="权限" />
+              <button class="composer-ghost" type="button" title="附加图片（也支持直接粘贴/拖拽）" :disabled="busy || uploadingImages || project === null || attachedImages.length >= MAX_ATTACHED_IMAGES" @click="openImagePicker"><ImagePlus :size="13" /><span>图片</span></button>
               <button ref="documentPickerButton" class="composer-ghost" type="button" title="附加项目文档" :disabled="busy || project === null" @click="toggleDocumentPicker"><FileText :size="13" /><span>文档</span></button>
             </div>
             <div class="agent-input-right">
               <button v-if="activeExecution" class="agent-send is-stop" type="button" :disabled="busy" aria-label="停止执行" title="停止" @click="stop">
                 <span class="stop-square" aria-hidden="true" />
               </button>
-              <button v-else class="agent-send" type="button" :disabled="busy || !instruction.trim() || project?.status !== 'active'" aria-label="发送并执行" title="发送并执行（⌘/Ctrl + Enter）" @click="run">
+              <button v-else class="agent-send" type="button" :disabled="busy || uploadingImages || (!instruction.trim() && attachedImages.length === 0) || project?.status !== 'active'" aria-label="发送并执行" title="发送并执行（⌘/Ctrl + Enter）" @click="run">
                 <ArrowUp :size="14" />
               </button>
             </div>

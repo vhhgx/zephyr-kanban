@@ -6,6 +6,7 @@ import {
   Bot,
   ChevronRight,
   FileText,
+  ImagePlus,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
@@ -18,7 +19,7 @@ import {
 } from '@lucide/vue'
 import type { Card, DocumentFile, Project, RequirementSession, RequirementSessionMessage } from '@zephyr-kanban/core'
 import MarkdownRender from 'markstream-vue'
-import { api, type RuntimeInfo } from '../api/client.ts'
+import { api, type ProjectAttachment, type RuntimeInfo } from '../api/client.ts'
 import { preferredPermissionMode } from '../agent-options.ts'
 import { useAgentSelection } from '../agent-selection.ts'
 import { MARKSTREAM_CUSTOM_ID } from '../markstream.ts'
@@ -44,6 +45,7 @@ interface ChatItem {
   readonly channel: 'answer' | 'reasoning'
   readonly content: string
   readonly streaming?: boolean
+  readonly images?: readonly ProjectAttachment[]
 }
 
 const sessions = ref<readonly RequirementSession[]>([])
@@ -69,6 +71,10 @@ const { adapterType, permissionMode, adapterOptions, permissionOptions } = useAg
 
 const attachedCardIds = ref<string[]>([])
 const attachedDocumentPaths = ref<string[]>([])
+const attachedImages = ref<readonly ProjectAttachment[]>([])
+const uploadingImages = ref(false)
+const dragOver = ref(false)
+const imageFileInput = ref<HTMLInputElement | null>(null)
 const attachMenuMode = ref<'card' | 'doc' | null>(null)
 const attachQuery = ref('')
 const docFiles = ref<readonly DocumentFile[]>([])
@@ -355,9 +361,109 @@ async function ensureInitialized(): Promise<void> {
   }
 }
 
+const MAX_ATTACHED_IMAGES = 4
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : ''
+      const idx = result.indexOf(',')
+      resolve(idx >= 0 ? result.slice(idx + 1) : result)
+    }
+    reader.onerror = () => reject(new Error(`无法读取图片：${file.name}`))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function addImageFiles(files: readonly File[]): Promise<void> {
+  const projectId = targetProjectForCard()
+  if (projectId === null) {
+    error.value = '请先注册至少一个项目，再上传图片'
+    return
+  }
+  const imageFiles = files.filter(file => ALLOWED_IMAGE_MIMES.has(file.type.toLowerCase()))
+  if (imageFiles.length === 0) {
+    error.value = '仅支持 PNG、JPEG、WebP、GIF 图片'
+    return
+  }
+  const remaining = MAX_ATTACHED_IMAGES - attachedImages.value.length
+  if (remaining <= 0) {
+    error.value = `单次最多附加 ${MAX_ATTACHED_IMAGES} 张图片`
+    return
+  }
+  uploadingImages.value = true
+  error.value = null
+  try {
+    const uploaded: ProjectAttachment[] = []
+    for (const file of imageFiles.slice(0, remaining)) {
+      const dataBase64 = await readFileAsBase64(file)
+      const attachment = await api.uploadAttachment(projectId, {
+        filename: file.name || `paste-${Date.now()}.png`,
+        mimeType: file.type.toLowerCase(),
+        dataBase64,
+      })
+      uploaded.push(attachment)
+    }
+    attachedImages.value = [...attachedImages.value, ...uploaded]
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '图片上传失败'
+  } finally {
+    uploadingImages.value = false
+  }
+}
+
+function openImagePicker(): void {
+  imageFileInput.value?.click()
+}
+
+function handleImageInputChange(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const files = input.files ? Array.from(input.files) : []
+  input.value = ''
+  if (files.length > 0) void addImageFiles(files)
+}
+
+function handlePaste(event: ClipboardEvent): void {
+  const items = event.clipboardData?.items
+  if (!items) return
+  const files: File[] = []
+  for (const item of Array.from(items)) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file !== null) files.push(file)
+    }
+  }
+  if (files.length > 0) {
+    event.preventDefault()
+    void addImageFiles(files)
+  }
+}
+
+function handleDrop(event: DragEvent): void {
+  dragOver.value = false
+  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
+  const images = files.filter(file => file.type.startsWith('image/'))
+  if (images.length > 0) void addImageFiles(images)
+}
+
+function removeAttachedImage(filename: string): void {
+  attachedImages.value = attachedImages.value.filter(item => item.filename !== filename)
+}
+
+function buildContentWithImages(rawText: string, images: readonly ProjectAttachment[]): string {
+  if (images.length === 0) return rawText
+  const header = rawText !== '' ? `${rawText}\n\n` : '请查看附件图片并结合内容回复：\n\n'
+  const list = images.map(img => `- ${img.path}`).join('\n')
+  return `${header}[附件图片] 请使用文件/看图工具读取以下本地图片文件：\n${list}`
+}
+
 async function send(): Promise<void> {
-  const text = instruction.value.trim()
-  if (text === '' || sending.value || running.value) return
+  const rawText = instruction.value.trim()
+  const images = [...attachedImages.value]
+  if ((rawText === '' && images.length === 0) || sending.value || uploadingImages.value || running.value) return
+  const text = buildContentWithImages(rawText, images)
   sending.value = true
   error.value = null
   try {
@@ -380,15 +486,20 @@ async function send(): Promise<void> {
       ...(attachedCardIds.value.length > 0 ? { attachedCardIds: [...attachedCardIds.value] } : {}),
       ...(attachedDocumentPaths.value.length > 0 ? { attachedDocumentPaths: [...attachedDocumentPaths.value] } : {}),
     })
-    messages.value = [...messages.value, mapStoredMessage(result.userMessage)]
+    const stored = mapStoredMessage(result.userMessage)
+    messages.value = [...messages.value, {
+      ...stored,
+      ...(images.length > 0 ? { content: rawText || `（发送了 ${images.length} 张图片）`, images } : {}),
+    }]
     running.value = true
     attachedCardIds.value = []
     attachedDocumentPaths.value = []
+    attachedImages.value = []
     sessions.value = [result.session, ...sessions.value.filter(item => item.id !== result.session.id)]
     void scrollToBottom(true)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '发送失败'
-    instruction.value = text
+    instruction.value = rawText
   } finally {
     sending.value = false
   }
@@ -730,7 +841,14 @@ onBeforeUnmount(() => {
                     :render-code-blocks-as-pre="true"
                     :typewriter="false"
                   />
-                  <p v-else class="ga-user-text">{{ item.content }}</p>
+                  <template v-else>
+                    <div v-if="item.images && item.images.length > 0" class="ga-bubble-images">
+                      <a v-for="img in item.images" :key="img.filename" :href="img.url" target="_blank" rel="noopener noreferrer" :title="img.originalName">
+                        <img :src="img.url" :alt="img.originalName" />
+                      </a>
+                    </div>
+                    <p class="ga-user-text">{{ item.content }}</p>
+                  </template>
                 </div>
                 <div v-if="item.role === 'assistant' && !item.streaming" class="ga-msg-actions">
                   <button type="button" @click="convertMessageToCard(item, 'requirement')"><Sparkles :size="11" /> 形成需求卡</button>
@@ -760,7 +878,23 @@ onBeforeUnmount(() => {
               </span>
             </div>
 
-            <div class="ga-input-card">
+            <div
+              class="ga-input-card"
+              :class="{ 'is-dragover': dragOver }"
+              @dragover.prevent="dragOver = true"
+              @dragleave.self="dragOver = false"
+              @drop.prevent="handleDrop"
+            >
+              <div v-if="attachedImages.length > 0 || uploadingImages" class="ga-attached-images">
+                <div v-for="img in attachedImages" :key="img.filename" class="ga-image-chip" :title="img.path">
+                  <img :src="img.url" :alt="img.originalName" />
+                  <span>{{ img.originalName }}</span>
+                  <button type="button" aria-label="移除图片" title="移除图片" @click="removeAttachedImage(img.filename)">
+                    <X :size="11" />
+                  </button>
+                </div>
+                <span v-if="uploadingImages" class="ga-image-uploading">上传图片中…</span>
+              </div>
               <div v-if="attachMenuMode !== null" ref="attachPopoverEl" class="ga-attach-popover">
                 <div class="ga-attach-head">
                   <span>{{ attachMenuMode === 'card' ? '引用看板卡片作为上下文' : '引用项目文档' }}</span>
@@ -786,12 +920,21 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
+              <input
+                ref="imageFileInput"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                hidden
+                @change="handleImageInputChange"
+              />
               <textarea
                 ref="inputEl"
                 v-model="instruction"
                 rows="2"
                 maxlength="32768"
-                placeholder="输入问题或需求想法…"
+                placeholder="输入问题或需求想法…（支持粘贴或拖拽图片）"
+                @paste="handlePaste"
                 @keydown="handleInputKeydown"
               />
 
@@ -806,6 +949,15 @@ onBeforeUnmount(() => {
                     aria-label="权限模式"
                   />
                   <span v-else class="ga-readonly-badge" title="全局模式强制只读安全执行">只读</span>
+                  <button
+                    class="ga-ghost-btn"
+                    type="button"
+                    title="附加图片（也支持直接粘贴/拖拽）"
+                    :disabled="sending || uploadingImages || running || attachedImages.length >= MAX_ATTACHED_IMAGES"
+                    @click="openImagePicker"
+                  >
+                    <ImagePlus :size="13" /><span>图片</span>
+                  </button>
                   <button class="ga-ghost-btn" type="button" title="引用看板卡片" @click="openAttachMenu('card')">
                     <AtSign :size="13" /><span>卡片</span>
                   </button>
@@ -835,7 +987,7 @@ onBeforeUnmount(() => {
                     v-else
                     class="ga-send-btn"
                     type="button"
-                    :disabled="sending || !instruction.trim()"
+                    :disabled="sending || uploadingImages || (!instruction.trim() && attachedImages.length === 0)"
                     aria-label="发送"
                     title="发送（⌘/Ctrl + Enter）"
                     @click="send"
@@ -1694,6 +1846,95 @@ onBeforeUnmount(() => {
 
 .ga-sidebar-backdrop {
   display: none;
+}
+
+.ga-input-card.is-dragover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.ga-attached-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 0;
+}
+
+.ga-image-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  padding: 3px 22px 3px 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--canvas);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.ga-image-chip img {
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  object-fit: cover;
+  flex: none;
+  background: #ffffff;
+}
+
+.ga-image-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ga-image-chip button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-ter);
+  cursor: pointer;
+}
+
+.ga-image-chip button:hover {
+  background: rgb(0 0 0 / 8%);
+  color: var(--ink);
+}
+
+.ga-image-uploading {
+  font-size: 11px;
+  color: var(--ink-ter);
+}
+
+.ga-bubble-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.ga-bubble-images a {
+  display: block;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 18%);
+}
+
+.ga-bubble-images img {
+  display: block;
+  max-width: 160px;
+  max-height: 120px;
+  object-fit: cover;
 }
 
 .global-agent-backdrop.mobile-only {

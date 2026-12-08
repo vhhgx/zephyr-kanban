@@ -42,7 +42,7 @@ function defaultWebRoot(): string | undefined {
 }
 
 export async function createServer(options: CreateServerOptions): Promise<FastifyInstance> {
-  const server = Fastify({ logger: options.logger ?? false })
+  const server = Fastify({ logger: options.logger ?? false, bodyLimit: 16 * 1024 * 1024 })
   const core = createKanbanCore(options.databaseFile, {
     ...(options.defaultAdapter === undefined ? {} : { defaultAdapter: options.defaultAdapter }),
     // 看板 API 基地址注入卡片上下文：agent 据此回写 checklist 勾选状态（loopback 自带写权限）。

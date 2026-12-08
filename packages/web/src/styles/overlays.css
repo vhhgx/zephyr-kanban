@@ -502,8 +502,8 @@
     display: none;
   }
 
-  .agent-input-left .agent-adapter-select,
-  .agent-input-left .agent-perm-select {
+  .agent-input-left .app-select.agent-pill-select.agent-adapter-select,
+  .agent-input-left .app-select.agent-pill-select.agent-perm-select {
     flex: none;
     max-width: 132px;
   }
