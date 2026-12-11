@@ -2905,7 +2905,7 @@ export class WorkflowEngine {
   }
 
   /**
-   * 给一次执行加超时：到点调用 `adapter.stop()` 并返回带超时标记的结果。
+   * 给一次执行加超时：到点调用 `adapter.stop()`，等进程实际退出后返回带超时标记的结果。
    *
    * 不抛异常 —— 抛异常会让调用方走 catch 分支覆盖掉「超时」这个更精确的原因。
    * 返回的 `exitCode` 用哨兵值，调用方据此区分「超时」与「普通失败」。
@@ -2918,15 +2918,19 @@ export class WorkflowEngine {
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<AgentResult>((resolve) => {
       timer = setTimeout(() => {
-        // 先尝试优雅停止；失败也不阻塞返回（进程可能已僵死）。
-        void adapter.stop(handle.sessionId).catch(() => {})
-        resolve({
-          summary: 'timed out',
-          exitCode: TIMEOUT_EXIT_CODE,
-          inputTokens: 0,
-          outputTokens: 0,
-          tokenEstimated: true,
-        })
+        // 先停进程并等它真正退出，再返回超时结果：调用方随后会释放写入许可、
+        // 派发下一次执行，提前返回会让残留进程与下一次写入同时改同一目录。
+        void adapter.stop(handle.sessionId)
+          .catch(() => {})
+          .then(() => {
+            resolve({
+              summary: 'timed out',
+              exitCode: TIMEOUT_EXIT_CODE,
+              inputTokens: 0,
+              outputTokens: 0,
+              tokenEstimated: true,
+            })
+          })
       }, timeoutMs)
     })
     try {

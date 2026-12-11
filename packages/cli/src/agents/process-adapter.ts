@@ -24,6 +24,28 @@ function terminateChild(child: ChildProcess): void {
   child.kill('SIGTERM')
 }
 
+/** 进程已结束：exitCode 或 signalCode 任一非 null 即已退出（被信号杀死时 exitCode 为 null）。 */
+function hasExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null
+}
+
+/** 等待退出，最多 ms 毫秒；返回是否真的等到了退出。 */
+function exitedWithin(child: ChildProcess, ms: number): Promise<boolean> {
+  if (hasExited(child)) return Promise.resolve(true)
+  return new Promise(resolve => {
+    const onExit = (): void => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    const timer = setTimeout(() => {
+      child.removeListener('exit', onExit)
+      resolve(false)
+    }, ms)
+    timer.unref()
+    child.once('exit', onExit)
+  })
+}
+
 /** 静默看门狗超时：默认 10 分钟，环境变量 ZEPHYR_AGENT_SILENCE_TIMEOUT_MS 可覆盖。 */
 function readSilenceTimeout(): number {
   const raw = Number.parseInt(process.env.ZEPHYR_AGENT_SILENCE_TIMEOUT_MS ?? '', 10)
@@ -220,20 +242,24 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
   async stop(sessionId: string): Promise<void> {
     const child = this.processes.get(sessionId)
     if (child === undefined) return
-    this.terminate(child)
+    await this.terminateAndWait(child)
   }
 
   async stopAll(): Promise<void> {
-    for (const child of new Set(this.processes.values())) this.terminate(child)
+    await Promise.allSettled([...new Set(this.processes.values())].map(child => this.terminateAndWait(child)))
   }
 
-  private terminate(child: ChildProcess): void {
-    if (child.exitCode !== null || child.killed) return
+  /**
+   * 终止并等待进程真正退出后才返回：调用方（超时守护、用户停止）随后会释放
+   * 写入许可并派发下一个执行，若此处提前返回，残留进程会与下一次写入同时改同一目录。
+   * 先 SIGTERM/taskkill，宽限期内没退出再 SIGKILL，再等一段；无论如何都要返回。
+   */
+  private async terminateAndWait(child: ChildProcess): Promise<void> {
+    if (hasExited(child)) return
     terminateChild(child)
-    const timer = setTimeout(() => {
-      if (child.exitCode === null) child.kill('SIGKILL')
-    }, 3_000)
-    timer.unref()
+    if (await exitedWithin(child, 3_000)) return
+    if (!hasExited(child)) child.kill('SIGKILL')
+    await exitedWithin(child, 2_000)
   }
 
   private launch(

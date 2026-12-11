@@ -82,6 +82,40 @@ describe('execution timeout guard', () => {
     expect(executions[0]?.resultSummary ?? '').toContain('超时')
   }, 20_000)
 
+  it('waits for adapter.stop to finish before returning the timeout result', async () => {
+    const core = newCore()
+    const project = core.projects.create({ name: 'P', path: '/tmp/timeout-exit' })
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'hang', columnKey: 'dev' })
+
+    // 停止需要时间（真实实现要等进程退出）。超时结果必须在停止完成之后才返回，
+    // 否则调用方会立刻释放写入许可并派发下一次执行，与残留进程同时写同一目录。
+    const order: string[] = []
+    const slowStop: AgentAdapter = {
+      type: 'slow-stop-cli',
+      permissionModes: ['default'],
+      defaultPermissionMode: 'default',
+      async run() { return { sessionId: 'slow-stop-session', completed: new Promise(() => {}) } },
+      async resume() { return { sessionId: 'slow-stop-session', completed: new Promise(() => {}) } },
+      async stop() {
+        await new Promise(resolve => setTimeout(resolve, 150))
+        order.push('stopped')
+      },
+    } as AgentAdapter
+    core.workflow.registerAdapter(slowStop)
+
+    const result = await core.workflow.launchWorker(
+      card.id,
+      'do something',
+      { adapterType: 'slow-stop-cli' },
+      { id: 'grp-exit', role: 'worker' },
+      100,
+    )
+    order.push('returned')
+
+    expect(result.summary).toContain('超时')
+    expect(order).toEqual(['stopped', 'returned'])
+  }, 20_000)
+
   it('does not time out an execution that finishes quickly', async () => {
     const core = newCore()
     const project = core.projects.create({ name: 'P', path: '/tmp/timeout-fast' })
