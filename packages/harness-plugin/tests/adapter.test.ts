@@ -197,7 +197,7 @@ describe('HarnessAgentAdapter', () => {
     const h1 = await adapter.run(task, 'C:\\repo', { prompt: 'p1', frozenContext: '' }, () => {})
     const h2 = await adapter.run(task, 'C:\\repo', { prompt: 'p2', frozenContext: '' }, () => {})
 
-    await expect(adapter.stop()).resolves.toBeUndefined()
+    await expect(adapter.stopAll()).resolves.toBeUndefined()
     expect(cancelled).toEqual([h1.sessionId, h2.sessionId])
     await expect(h1.completed).rejects.toThrow('aborted')
     await expect(h2.completed).rejects.toThrow('aborted')

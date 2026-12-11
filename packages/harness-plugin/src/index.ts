@@ -140,8 +140,15 @@ export class HarnessAgentAdapter implements AgentAdapter {
     return this.prompt(sessionId, task, context, onEvent)
   }
 
-  async stop(sessionId?: string): Promise<void> {
-    const sessionIds = sessionId === undefined ? [...this.active.keys()] : [sessionId]
+  async stop(sessionId: string): Promise<void> {
+    await this.cancelSessions([sessionId])
+  }
+
+  async stopAll(): Promise<void> {
+    await this.cancelSessions([...this.active.keys()])
+  }
+
+  private async cancelSessions(sessionIds: readonly string[]): Promise<void> {
     await Promise.allSettled(sessionIds.map(async id => {
       this.active.get(id)?.abort(new Error('Harness execution cancelled'))
       await this.gateway.cancel({ sessionId: id })
@@ -298,7 +305,7 @@ export class ZephyrKanbanHostService extends Service {
         finally { clearTimeout(timer) }
       }
       for (const dispose of routeDisposers.reverse()) dispose()
-      await this.adapter.stop().catch(() => undefined)
+      await this.adapter.stopAll().catch(() => undefined)
     }
   }
 }

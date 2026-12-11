@@ -107,5 +107,12 @@ export interface AgentAdapter {
     context: AgentContext,
     onEvent: AgentEventHandler,
   ): Promise<AgentSessionHandle>
-  stop(sessionId?: string): Promise<void>
+  /**
+   * 停止指定会话的进程。必须给出目标 sessionId：停止是卡片级动作，
+   * 不得因为拿不到 ID 就退化成「停掉该 CLI 的全部进程」而误伤其他卡片。
+   * 实现应在返回前等待进程实际退出（有上限），调用方据此释放写入许可。
+   */
+  stop(sessionId: string): Promise<void>
+  /** 关停整个 adapter 的全部进程，仅用于服务关闭与 adapter 卸载。 */
+  stopAll?(): Promise<void>
 }

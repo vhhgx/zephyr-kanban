@@ -129,8 +129,8 @@ describe('CLI Agent adapters', () => {
     expect(JSON.parse((await isolatedRun.completed).summary)).toEqual([
       'exec', '--json', '--ignore-user-config', '--sandbox', 'workspace-write', 'stable prompt',
     ])
-    await adapter.stop()
-    await isolated.stop()
+    await adapter.stopAll()
+    await isolated.stopAll()
   })
 
   it('passes the prompt to the codex CLI via stdin with an argv placeholder', async () => {
@@ -162,7 +162,7 @@ describe('CLI Agent adapters', () => {
       argv: ['exec', '--sandbox', 'workspace-write', 'resume', '--json', 'existing-session', '-'],
       stdin: 'stable prompt',
     })
-    await adapter.stop()
+    await adapter.stopAll()
   })
 
   it('passes Claude permission mode to both fresh and resumed sessions', async () => {
@@ -179,7 +179,7 @@ describe('CLI Agent adapters', () => {
       '-p', 'stable prompt', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'acceptEdits',
       '--resume', 'claude-session',
     ])
-    await adapter.stop()
+    await adapter.stopAll()
   })
 
   it('streams Claude partial messages, tags thinking, and drops echoed frames', async () => {
@@ -268,8 +268,8 @@ describe('CLI Agent adapters', () => {
 
     const resumed = await adapter.resume('pi-session-1', task, directory, context, () => {})
     expect((await resumed.completed).summary).toContain(JSON.stringify(['--mode', 'json', '--session', 'pi-session-1', 'stable prompt']))
-    await adapter.stop()
-    await readOnly.stop()
+    await adapter.stopAll()
+    await readOnly.stopAll()
   })
 
   it('runs opencode with --auto, discovers sessionID and injects read-only permissions via env', async () => {
@@ -301,8 +301,8 @@ describe('CLI Agent adapters', () => {
     const resumed = await adapter.resume('ses_test', task, directory, context, () => {})
     expect(JSON.parse((await resumed.completed).summary).argv)
       .toEqual(['run', 'stable prompt', '--format', 'json', '--auto', '--session', 'ses_test'])
-    await adapter.stop()
-    await readOnly.stop()
+    await adapter.stopAll()
+    await readOnly.stopAll()
   })
 
   it('streams Command Code deltas, tags thinking, and never re-emits echoed frames', async () => {
@@ -346,8 +346,8 @@ describe('CLI Agent adapters', () => {
     expect(JSON.parse((await resumed.completed).summary)).toEqual([
       '-p', '--output-format', 'json', '--permission-mode', 'accept-edits', '--resume', 'cmd-session',
     ])
-    await adapter.stop()
-    await yolo.stop()
+    await adapter.stopAll()
+    await yolo.stopAll()
   })
 
   it('runs kimi in stream-json mode and discovers the session id from the stderr hint', async () => {
@@ -377,7 +377,7 @@ describe('CLI Agent adapters', () => {
     expect(JSON.parse((await resumed.completed).summary)).toEqual([
       '-p', 'stable prompt', '--output-format', 'stream-json', '--session', 'kimi-session-9',
     ])
-    await adapter.stop()
+    await adapter.stopAll()
   })
 
   it('runs agy in stream-json mode, streams deltas, extracts conversation_id and usage, and supports bypass/resume', async () => {
@@ -431,8 +431,8 @@ describe('CLI Agent adapters', () => {
     expect(JSON.parse((await resumed.completed).summary)).toEqual([
       '--output-format', 'stream-json', '--mode', 'auto', '--resume', 'agy-conv-42', '-p', 'stable prompt',
     ])
-    await adapter.stop()
-    await bypass.stop()
+    await adapter.stopAll()
+    await bypass.stopAll()
   })
 
   it('parses tab-separated agy models output', () => {

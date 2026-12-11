@@ -214,7 +214,8 @@ export function makeHarnessBridgeRoutes(
       } catch {
         return writeJson(response, 400, { error: 'invalid-request' })
       }
-      await adapter.stop(sessionId)
+      if (sessionId === undefined) await adapter.stopAll()
+      else await adapter.stop(sessionId)
       writeJson(response, 200, { stopped: true })
     },
   }

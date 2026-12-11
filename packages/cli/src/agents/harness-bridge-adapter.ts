@@ -104,10 +104,18 @@ export class HarnessBridgeAdapter implements AgentAdapter {
     return await this.launch('resume', task, cwd, context, onEvent, sessionId)
   }
 
-  async stop(sessionId?: string): Promise<void> {
-    const targets = sessionId === undefined
-      ? [...new Set(this.active.values())]
-      : [this.active.get(sessionId)].filter((value): value is AbortController => value !== undefined)
+  async stop(sessionId: string): Promise<void> {
+    await this.requestStop([sessionId], { sessionId })
+  }
+
+  async stopAll(): Promise<void> {
+    await this.requestStop([...this.active.keys()], {})
+  }
+
+  private async requestStop(sessionIds: readonly string[], body: Record<string, unknown>): Promise<void> {
+    const targets = sessionIds
+      .map(id => this.active.get(id))
+      .filter((value): value is AbortController => value !== undefined)
     try {
       const response = await this.fetcher(`${this.bridgeUrl}/stop`, {
         method: 'POST',
@@ -115,7 +123,7 @@ export class HarnessBridgeAdapter implements AgentAdapter {
           authorization: `Bearer ${this.token}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ ...(sessionId === undefined ? {} : { sessionId }) }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(5_000),
       })
       if (!response.ok) throw new Error(`Harness bridge stop failed (${response.status})`)

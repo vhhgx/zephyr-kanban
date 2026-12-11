@@ -217,18 +217,23 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     return this.launch(this.resumeInvocation(sessionId, task, context), cwd, context, onEvent, sessionId)
   }
 
-  async stop(sessionId?: string): Promise<void> {
-    const targets = sessionId === undefined
-      ? [...new Set(this.processes.values())]
-      : [this.processes.get(sessionId)].filter((value): value is ChildProcess => value !== undefined)
-    for (const child of targets) {
-      if (child.exitCode !== null || child.killed) continue
-      terminateChild(child)
-      const timer = setTimeout(() => {
-        if (child.exitCode === null) child.kill('SIGKILL')
-      }, 3_000)
-      timer.unref()
-    }
+  async stop(sessionId: string): Promise<void> {
+    const child = this.processes.get(sessionId)
+    if (child === undefined) return
+    this.terminate(child)
+  }
+
+  async stopAll(): Promise<void> {
+    for (const child of new Set(this.processes.values())) this.terminate(child)
+  }
+
+  private terminate(child: ChildProcess): void {
+    if (child.exitCode !== null || child.killed) return
+    terminateChild(child)
+    const timer = setTimeout(() => {
+      if (child.exitCode === null) child.kill('SIGKILL')
+    }, 3_000)
+    timer.unref()
   }
 
   private launch(

@@ -526,7 +526,8 @@ export class WorkflowEngine {
     if (entry === undefined) return { stopped: false }
     entry.aborted = true
     this.activeSessions.delete(sessionId)
-    await entry.adapter.stop(entry.cliSessionId ?? undefined).catch(() => {})
+    const cliSessionId = entry.cliSessionId
+    if (cliSessionId) await entry.adapter.stop(cliSessionId).catch(() => {})
     const session = this.repository.getRequirementSession(sessionId)
     this.emit({
       type: 'session',
@@ -700,8 +701,9 @@ export class WorkflowEngine {
     for (const execution of executions) {
       if (execution.status !== 'pending' && execution.status !== 'running') continue
       const adapter = this.adapters.get(execution.adapterType)
-      if (adapter !== undefined) {
-        await adapter.stop(execution.sessionId ?? undefined).catch(() => {})
+      // 拿不到 sessionId 时不得退化成「停掉该 CLI 全部进程」：那会误伤其他卡片。
+      if (adapter !== undefined && execution.sessionId) {
+        await adapter.stop(execution.sessionId).catch(() => {})
       }
       this.repository.finishExecutionIfOpen(execution.id, {
         status: 'cancelled',
@@ -1249,7 +1251,7 @@ export class WorkflowEngine {
       this.repository.settleClaimedTrigger(execution.triggerId, 'cancelled', this.now(), 'Stopped by user')
     }
     const adapter = this.adapters.get(execution.adapterType)
-    if (adapter !== undefined) await adapter.stop(execution.sessionId ?? undefined)
+    if (adapter !== undefined && execution.sessionId) await adapter.stop(execution.sessionId)
   }
 
   /**

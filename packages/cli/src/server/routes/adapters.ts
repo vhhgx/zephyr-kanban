@@ -59,7 +59,7 @@ export function registerAdapterRoutes(server: FastifyInstance, core: KanbanCore,
     registrations.delete(type)
     clearTimeout(existing.lease)
     existing.dispose()
-    await existing.adapter.stop().catch(() => undefined)
+    await existing.adapter.stopAll?.().catch(() => undefined)
     return true
   }
 

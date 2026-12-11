@@ -123,7 +123,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   }
 
   server.addHook('onClose', async () => {
-    for (const adapter of options.adapters ?? []) await adapter.stop()
+    for (const adapter of options.adapters ?? []) await adapter.stopAll?.()
     await core.workflow.waitForIdle()
     core.close()
   })
