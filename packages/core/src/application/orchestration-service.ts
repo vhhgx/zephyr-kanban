@@ -568,7 +568,8 @@ export class OrchestrationService {
 
   /**
    * 解析 `<<<VERDICT>>>` 评判块。
-   * 模型没按格式输出时返回 null（调用方按 pass 降级），不破坏既有行为。
+   * 格式不合法、或 decision 是未知值时返回 null，由调用方落「未取得结论」评论。
+   * 未知值不得降级成 pass —— 那等于让模型的一处笔误变成验收通过。
    */
   parseVerdict(output: string): VerdictBlock | null {
     const match = VERDICT_PATTERN.exec(output)
@@ -581,7 +582,8 @@ export class OrchestrationService {
     }
     if (raw === null || typeof raw !== 'object') return null
     const record = raw as Record<string, unknown>
-    const decision = record.decision === 'rework' ? 'rework' : 'pass'
+    const decision = record.decision
+    if (decision !== 'pass' && decision !== 'rework') return null
     const summary = typeof record.summary === 'string' ? record.summary : ''
     const issues = Array.isArray(record.issues)
       ? record.issues.filter((item): item is string => typeof item === 'string')

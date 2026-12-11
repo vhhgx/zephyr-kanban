@@ -136,6 +136,33 @@ describe('主 Agent 评判只产出建议、不自动返工', () => {
     expect(bodies.some(body => body.includes('[主 Agent 评判：未取得结论]'))).toBe(true)
   }, 30_000)
 
+  it('decision 是未知值时按未取得结论处理，绝不降级成 pass', async () => {
+    const core = newCore()
+    const calls: Call[] = []
+    const unknownDecision = [
+      '汇总结论',
+      '<<<VERDICT>>>',
+      JSON.stringify({ decision: 'looks-fine', summary: '我觉得没问题', issues: [], reworkWorkers: [] }),
+      '<<<END_VERDICT>>>',
+    ].join('\n')
+    core.workflow.registerAdapter(fakeAdapter('alpha-cli', calls, instruction => {
+      if (instruction.includes('编排调遣任务')) return TWO_WORKER_PLAN
+      if (instruction.includes('汇总任务')) return unknownDecision
+      return 'done'
+    }))
+    core.workflow.registerAdapter(fakeAdapter('beta-cli', calls, () => 'done'))
+    core.settings.update({ orchestrationEnabled: true })
+    const project = newProject(core, 'P')
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 't' })
+    const outcome = await core.workflow.orchestrate(card.id, {})
+
+    expect(outcome.verdict).toBeNull()
+    expect(core.workflow.runGroup(outcome.groupId).verdict).toBeNull()
+    const bodies = core.comments.list(card.id).map(comment => comment.body)
+    expect(bodies.some(body => body.includes('[主 Agent 评判：通过]'))).toBe(false)
+    expect(bodies.some(body => body.includes('[主 Agent 评判：未取得结论]'))).toBe(true)
+  }, 30_000)
+
   it('幻觉 key 与空 reworkWorkers 只影响建议清单，不触发重跑', async () => {
     const core = newCore()
     const calls: Call[] = []
