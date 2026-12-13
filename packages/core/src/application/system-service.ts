@@ -1,5 +1,14 @@
-import type { Card } from '../domain/card.js'
-import { wrapUntrustedData } from './knowledge-service.js'
+import {
+  contractPath,
+  affectedModules,
+  moduleOrder,
+  verifyModules,
+  checkContracts,
+  snapshotContracts,
+  runIntegration,
+  libraryReady,
+  integrationAction,
+} from './integration.js'
 import { randomUUID, createHash } from 'node:crypto'
 import {
   existsSync,
@@ -14,7 +23,8 @@ import {
 } from 'node:fs'
 import { resolve, join, relative, isAbsolute, sep, basename } from 'node:path'
 import type { KanbanCore } from '../index.js'
-import { invariant } from '../domain/errors.js'
+import { DomainError, invariant } from '../domain/errors.js'
+import type { Card } from '../domain/card.js'
 import {
   MODULE_ROLES,
   type SystemRepo,
@@ -22,7 +32,9 @@ import {
   type SystemState,
   type SystemPlan,
 } from '../domain/system.js'
+import { head } from './verification.js'
 import { GitService } from './git-service.js'
+import { wrapUntrustedData } from './knowledge-service.js'
 
 type Input = Record<string, unknown>
 const required = (v: unknown, label: string) => {
@@ -315,6 +327,175 @@ export class SystemService {
       .filter((parts) => parts.length > 1)
       .map(([pattern, ...owners]) => ({ pattern, owners }))
   }
+
+  split(projectId: string, input: Input, affected: string[]) {
+    const feature = this.repo.getCard(required(input.featureId, '功能卡'))
+    invariant(
+      feature?.projectId === projectId &&
+        feature.type === 'feature' &&
+        feature.columnKey === 'ready' &&
+        !feature.parentCardId,
+      'validation',
+      '请选择待开发功能卡',
+    )
+    const plans = this.plans(projectId)
+    invariant(
+      !plans.some((p) => p.featureId === feature.id) && !this.repo.listSubtasks(feature.id).length,
+      'conflict',
+      '功能卡已拆分',
+    )
+    const modules = this.modules(projectId).filter((m) => affected.includes(m.id))
+    invariant(modules.length && modules.length === affected.length, 'validation', '模块范围无效')
+    const rank = (m: SystemModule) =>
+      [
+        'shared-lib',
+        'service',
+        'backend',
+        'fullstack',
+        'gateway',
+        'bff',
+        'mf-remote',
+        'frontend',
+        'mf-host',
+        'mobile',
+      ].indexOf(m.role)
+    modules.sort((a, b) => rank(a) - rank(b))
+    const provider =
+      modules.find((m) => m.id === input.providerId) ??
+      modules.find((m) => ['backend', 'service', 'fullstack'].includes(m.role)) ??
+      modules[0]!
+    const store = this.core.workflow.collaboration.store
+    return this.repo.transaction(() => {
+      this.core.cards.update(feature.id, { repoScope: affected })
+      const ids: string[] = []
+      const create = (
+        type: 'contract' | 'task' | 'integration',
+        scope: SystemModule[],
+        title: string,
+        deps: string[],
+        detail: string,
+      ) => {
+        const created = this.core.cards.create(
+          {
+            projectId,
+            type,
+            versionCardId: feature.versionCardId,
+            repoScope: scope.map((m) => m.id),
+            sourceCardId: feature.id,
+            title: (title + ' · ' + feature.title).slice(0, 240),
+            body: [feature.body, detail].join('\n\n').slice(0, 65536),
+            acceptanceCriteria: feature.acceptanceCriteria,
+            tags: [
+              '跨仓库',
+              ...(type === 'contract' && provider.role !== 'shared-lib' ? ['http'] : []),
+              ...new Set(scope.map((m) => m.role)),
+            ],
+            columnKey: 'ready',
+          },
+          'system',
+        )
+        if (deps.length)
+          store.dependencies(created.id, {
+            expectedUpdatedAt: created.updatedAt,
+            requestId: randomUUID(),
+            dependencies: deps,
+          })
+        ids.push(created.id)
+        return created.id
+      }
+      const contractFile =
+        input.contract === false || provider.role === 'shared-lib' ? null : contractPath(this.core, provider)
+      const contract =
+        input.contract === false
+          ? []
+          : [
+              create(
+                'contract',
+                [provider],
+                '定义接口契约',
+                [],
+                contractFile
+                  ? '在 ' + contractFile + ' 定义可向后兼容的 OpenAPI 接口，记录字段与示例。'
+                  : '定义公共库导出契约和版本。',
+              ),
+            ]
+      if (contractFile && contract[0]) store.record(contract[0], 'targets', [contractFile])
+      const migrations =
+        input.migration === true
+          ? [
+              create(
+                'task',
+                [provider],
+                '数据库迁移',
+                contract,
+                '编写兼容当前版本的增量迁移脚本。先扩展再收缩，不得在共享环境执行。',
+              ),
+            ]
+          : []
+      const shared: string[] = [],
+        tasks: string[] = [],
+        remotes: string[] = []
+      for (const m of modules) {
+        const deps = [
+          ...contract,
+          ...migrations,
+          ...(m.role === 'shared-lib' ? [] : shared),
+          ...(m.role === 'mf-host' ? remotes : []),
+        ]
+        const task = create(
+          'task',
+          [m],
+          m.name,
+          deps,
+          '仅修改模块 ' + m.subPath + '，按冻结契约实现，保留兼容性。负责人 ' + m.owners.join('、'),
+        )
+        tasks.push(task)
+        if (m.role === 'shared-lib') shared.push(task)
+        if (m.role === 'mf-remote') remotes.push(task)
+      }
+      create('integration', modules, '联调', tasks, '仅执行联调验证，禁止修改代码。')
+      const plan = {
+        featureId: feature.id,
+        modules: affected,
+        cardIds: ids,
+        releaseOrder: moduleOrder(
+          this.core,
+          projectId,
+          modules.map((m) => m.id),
+        ),
+      }
+      this.repo.setSetting('system.plans:' + projectId, JSON.stringify([...plans, plan]))
+      return plan
+    })
+  }
+  plan(card: Card) {
+    return this.plans(card.projectId).find((plan) => plan.featureId === card.id || plan.cardIds.includes(card.id))
+  }
+  planReady(plan: SystemPlan) {
+    return plan.cardIds.every(
+      (id) =>
+        this.core.workflow.collaboration.store.state(id)?.phase === 'merged' &&
+        this.repo.getCard(id)?.archivedAt === null,
+    )
+  }
+  assertRelease(card: Card) {
+    const plan = this.plan(card)
+    if (!plan) return
+    const parent = this.repo.getCard(plan.featureId)
+    invariant(
+      parent &&
+        this.planReady(plan) &&
+        ['release', 'done'].includes(parent.columnKey) &&
+        this.repo.findCardsBySource(parent.id, 'acceptance').length === 0,
+      'conflict',
+      '跨仓库任务尚未全部合并、联调或验收',
+    )
+    invariant(
+      [parent.id, ...plan.cardIds].every((id) => this.repo.getCard(id)?.versionCardId === parent.versionCardId),
+      'conflict',
+      '跨仓库功能及其任务需要位于同一发布批次',
+    )
+  }
   prompt(card: Card) {
     if (!card.repoScope?.length) return ''
     const modules = this.modules(card.projectId).filter((m) => card.repoScope!.includes(m.id))
@@ -326,5 +507,322 @@ export class SystemService {
 
   route(card: Card) {
     return card.repoScope?.length ? this.modules(card.projectId).find((m) => m.id === card.repoScope![0]) : undefined
+  }
+  isContainer(card: Card) {
+    return card.type === 'feature' && !!this.plan(card)
+  }
+  accept(card: Card) {
+    const plan = this.plan(card)
+    if (plan && plan.featureId === card.id)
+      invariant(this.planReady(plan), 'conflict', '各仓库尚未全部合并或联调未通过')
+  }
+  schedule(card: Card) {
+    if (card.type === 'integration') return '请在系统联调面板重试'
+    const scope = this.route(card)
+    if (scope) {
+      for (const dep of this.core.workflow.collaboration.store.deps(card.id)) {
+        const source = this.repo.getCard(dep)
+        const mod = source && this.route(source)
+        if (mod?.role === 'shared-lib' && mod.repoId !== scope.repoId && !libraryReady(this.core, mod))
+          return '等待发布可安装的组件库版本 ' + mod.name
+      }
+    }
+    return null
+  }
+  async verify(card: Card, cwd: string, level: 'L1' | 'L2' | 'L3', files: readonly string[], signal: AbortSignal) {
+    const plan = this.modules(card.projectId).filter((m) => card.repoScope?.includes(m.id))
+    if (plan.length && files.some((file) => !plan.some((m) => m.subPath === '.' || file.startsWith(m.subPath + '/'))))
+      return '修改超出所选模块范围'
+    const result = await verifyModules(this.core, card, cwd, level, signal)
+    return result
+  }
+  async beforeMerge(card: Card, cwd: string, signal: AbortSignal) {
+    const issue = await verifyModules(this.core, card, cwd, 'L3', signal)
+    return issue ?? checkContracts(this.core, card, cwd)
+  }
+  merged(card: Card) {
+    try {
+      const plan = this.plan(card)
+      const mod = this.route(card)
+      if (plan && mod) {
+        // The merge commit (not the task tip) is what CI must deploy. Later
+        // unrelated pushes must not silently change this plan's expected SHA.
+        const store = this.core.workflow.collaboration.store
+        const target = store.state(card.id)?.target
+        invariant(target, 'conflict', '缺少合并目标分支')
+        store.record(plan.featureId, 'merged-revision:' + mod.repoId, {
+          revision: head(mod.path, target),
+          cardId: card.id,
+        })
+      }
+      snapshotContracts(this.core, card, this.repo.projectForCard(card).path)
+      this.core.workflow.systemMerged(card)
+    } catch (error) {
+      this.core.comments.add(card.id, '合并后资料更新失败 ' + String(error), 'system')
+    }
+  }
+  summary(card: Card) {
+    const plan = this.plan(card)
+    const store = this.core.workflow.collaboration.store
+    const modules = this.modules(card.projectId)
+    const repos = this.repos(card.projectId)
+    const ids = plan && card.id === plan.featureId ? plan.cardIds : card.repoScope?.length ? [card.id] : []
+    return ids
+      .flatMap((id) => {
+        const task = this.repo.getCard(id)
+        if (!task) return []
+        const flow = store.state(id)
+        const last = this.repo.listExecutions(id)[0]
+        const check =
+          store.latest<{ command: string; exitCode: number }>(id, 'module-verification') ??
+          store.latest<{ command: string; exitCode: number }>(id, 'verification')
+        const result = store.latest<{ message: string }>(id, 'integration')
+        return modules
+          .filter((m) => task.repoScope?.includes(m.id))
+          .map((m) => ({
+            id,
+            repo: repos.find((r) => r.id === m.repoId)?.name ?? '',
+            module: m.name,
+            role: m.role,
+            owners: m.owners,
+            number: task.cardNumber,
+            branch: flow?.branch ?? task.gitBranch,
+            head: flow?.head,
+            phase: flow?.phase,
+            note: flow?.note,
+            execution: last ? last.adapterType + ' · ' + last.status : '',
+            verification:
+              result?.message ?? (check ? check.command + ' · ' + (check.exitCode === 0 ? '通过' : '失败') : ''),
+            order: plan ? plan.releaseOrder.indexOf(m.id) + 1 : 0,
+          }))
+      })
+      .sort((a, b) => a.order - b.order)
+  }
+  async launch(plan: SystemPlan) {
+    const { workflow } = this.core
+    for (const id of plan.cardIds) {
+      const card = this.repo.getCard(id)
+      if (card?.columnKey !== 'ready' || card.type === 'integration') continue
+      await workflow.move(id, {
+        toColumnKey: 'dev',
+        gitIsolation: 'worktree',
+        gitGranularity: 'task',
+        gitBranch: 'card/' + card.cardNumber,
+        requestId: 'system-run:' + randomUUID(),
+        triggeredBy: 'automatic',
+      })
+    }
+  }
+  private integrating = new Set<string>()
+  async integrate(card: Card, mode?: 'local' | 'remote' | 'hybrid'): Promise<{ status: string; message: string }> {
+    const { workflow, cards } = this.core
+    const store = workflow.collaboration.store
+    invariant(
+      card.type === 'integration' && card.columnKey === 'dev' && !this.integrating.has(card.id),
+      'conflict',
+      '联调卡未就绪',
+    )
+    invariant(
+      store.deps(card.id).every((id) => store.state(id)?.phase === 'merged'),
+      'conflict',
+      '请先完成所有依赖任务',
+    )
+    this.integrating.add(card.id)
+    try {
+      store.put(card.id, { phase: 'running', since: Date.now() })
+      const report = await runIntegration(this.core, card, undefined, mode)
+      if (!this.db.open) return report
+      if (report.status === 'passed') {
+        this.repo.transaction(() => {
+          cards.move(card.id, { toColumnKey: 'test', requestId: randomUUID(), triggeredBy: 'automatic' })
+          cards.move(card.id, { toColumnKey: 'release', requestId: randomUUID(), triggeredBy: 'automatic' })
+          store.put(card.id, { phase: 'merged', since: Date.now(), note: report.message })
+        })
+      } else
+        store.put(card.id, {
+          phase: report.status === 'waiting' ? 'waiting' : 'blocked',
+          since: Date.now(),
+          note: report.message,
+        })
+      this.core.comments.add(card.id, report.message, 'system')
+      return report
+    } catch (error) {
+      if (this.db.open) store.put(card.id, { phase: 'blocked', since: Date.now(), note: String(error) })
+      throw error
+    } finally {
+      this.integrating.delete(card.id)
+      if (this.db.open) store.emit(card.id)
+    }
+  }
+  async advance(card: Card) {
+    const plan = this.plan(card)
+    if (!plan || plan.featureId === card.id) return
+    const tasks = plan.cardIds.map((id) => this.repo.getCard(id))
+    const test = tasks.find((t) => t?.type === 'integration' && t.columnKey === 'ready')
+    if (
+      test?.columnKey === 'ready' &&
+      tasks.every(
+        (t) => t && (t.id === test.id || this.core.workflow.collaboration.store.state(t.id)?.phase === 'merged'),
+      )
+    ) {
+      await this.core.workflow.move(test.id, {
+        toColumnKey: 'dev',
+        requestId: 'integration:' + randomUUID(),
+        triggeredBy: 'automatic',
+      })
+    }
+  }
+  async action(id: string, action: string, input: Input = {}): Promise<unknown> {
+    const project = this.project(id)
+    if (action === 'state') return this.state(id)
+    invariant(project.status === 'active', 'conflict', '项目已暂停')
+    if (action === 'attribute') {
+      const feature = this.repo.getCard(required(input.featureId, '功能卡'))
+      invariant(feature?.projectId === id && feature.columnKey === 'dev', 'conflict', '功能不在开发中')
+      const plan = this.plan(feature)
+      const store = this.core.workflow.collaboration.store
+      const failed = plan?.cardIds
+        .map((key) => this.repo.getCard(key))
+        .find((c) => c?.type === 'integration' && c.columnKey === 'dev' && store.state(c.id)?.phase === 'blocked')
+      invariant(plan?.featureId === feature.id && failed, 'conflict', '未找到失败的联调卡')
+      const report = store.latest<{ message: string; moduleId?: string }>(failed.id, 'integration')
+      invariant(report, 'conflict', '缺少联调报告')
+      if (report.moduleId && plan.modules.includes(report.moduleId))
+        return { moduleId: report.moduleId, feedback: report.message }
+      const modules = this.modules(id)
+        .filter((m) => plan.modules.includes(m.id))
+        .map(({ id, name, role }) => ({ id, name, role }))
+      const result = await this.core.workflow.launchWorker(
+        feature.id,
+        '只读分析联调失败原因，从候选模块中选择责任模块。输出 JSON {"moduleId":"模块 ID","feedback":"依据与返工建议"}，不得修改代码。\n' +
+          wrapUntrustedData(
+            'integration',
+            JSON.stringify({
+              modules,
+              message: report.message.slice(0, 3000),
+              evidence: typeof input.evidence === 'string' ? input.evidence.slice(0, 3000) : '',
+            }),
+          ),
+        {},
+        { id: randomUUID(), role: 'master', readOnly: true },
+        120000,
+      )
+      invariant(result.exitCode === 0, 'conflict', '归因失败，请手工指定返工模块')
+      let suggestion: Input
+      try {
+        suggestion = JSON.parse(result.summary.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''))
+      } catch {
+        throw new DomainError('validation', '归因格式无效，请手工指定返工模块')
+      }
+      const moduleId = required(suggestion?.moduleId, '模块')
+      invariant(plan.modules.includes(moduleId), 'validation', '归因模块不在本次计划内')
+      return { moduleId, feedback: required(suggestion.feedback, '返工要求') }
+    }
+    if (action === 'rework') {
+      const feature = this.repo.getCard(required(input.featureId, '功能卡'))
+      invariant(feature?.projectId === id && feature.columnKey === 'dev', 'conflict', '功能不在开发中')
+      const plan = this.plan(feature)
+      const moduleId = required(input.moduleId, '返工模块')
+      invariant(
+        plan?.featureId === feature.id && plan.modules.includes(moduleId),
+        'conflict',
+        '功能范围发生变化或已在返工',
+      )
+      const store = this.core.workflow.collaboration.store
+      const retry = plan.cardIds
+        .map((key) => this.repo.getCard(key))
+        .find(
+          (c) =>
+            c?.type === 'integration' &&
+            c.columnKey === 'dev' &&
+            !c.archivedAt &&
+            ['blocked', 'waiting'].includes(store.state(c.id)?.phase ?? ''),
+        )
+      invariant(
+        this.planReady({ ...plan, cardIds: plan.cardIds.filter((key) => key !== retry?.id) }),
+        'conflict',
+        '请先处理尚未合并的任务',
+      )
+      return this.repo.transaction(() => {
+        const changes = this.core.cards.create({
+          projectId: id,
+          type: 'task',
+          title: ('联调返工 · ' + feature.title).slice(0, 240),
+          sourceCardId: feature.id,
+          body: required(input.feedback, '返工要求'),
+          tags: ['跨仓库', '联调返工'],
+          columnKey: 'ready',
+          versionCardId: feature.versionCardId,
+          repoScope: [moduleId],
+        })
+        const test = retry
+          ? this.core.cards.move(retry.id, { toColumnKey: 'ready', requestId: randomUUID(), triggeredBy: 'automatic' })
+              .card
+          : this.core.cards.create({
+              projectId: id,
+              type: 'integration',
+              title: ('重新联调 · ' + feature.title).slice(0, 240),
+              sourceCardId: feature.id,
+              repoScope: plan.modules,
+              tags: ['跨仓库', '重新联调'],
+              columnKey: 'ready',
+              versionCardId: feature.versionCardId,
+            })
+        store.dependencies(test.id, {
+          requestId: randomUUID(),
+          expectedUpdatedAt: test.updatedAt,
+          dependencies: [...store.deps(test.id), changes.id],
+        })
+        const plans = this.plans(id).map((p) =>
+          p.featureId === feature.id ? { ...p, cardIds: [...p.cardIds, changes.id, ...(retry ? [] : [test.id])] } : p,
+        )
+        this.repo.setSetting('system.plans:' + id, JSON.stringify(plans))
+        return changes
+      })
+    }
+    if (action === 'owners') return this.owners(id, required(input.repoId, '仓库'))
+    if (action === 'split' || action === 'impact') {
+      const ids = input.modules
+      invariant(
+        Array.isArray(ids) && ids.length > 0 && ids.every((k) => typeof k === 'string'),
+        'validation',
+        '请选择模块',
+      )
+      const modules = affectedModules(this.core, id, ids)
+      if (action === 'impact') return modules
+      return this.split(id, input, modules)
+    }
+    if (action === 'start' || action === 'integrate') {
+      const card = this.repo.getCard(required(input.cardId, '卡片'))
+      invariant(card?.projectId === id, 'not_found', '卡片不存在')
+      if (action === 'start') {
+        const plan = this.plan(card)
+        invariant(plan?.featureId === card.id, 'validation', '请先按仓库拆分')
+        if (card.columnKey === 'ready')
+          await this.core.workflow.move(card.id, { toColumnKey: 'dev', requestId: randomUUID() })
+        else {
+          invariant(card.columnKey === 'dev', 'conflict', '功能卡不在开发中')
+          await this.launch(plan)
+        }
+        return plan
+      }
+      invariant(card.type === 'integration', 'validation', '请选择联调卡')
+      const mode = input.mode
+      invariant(
+        mode === undefined || mode === 'local' || mode === 'remote' || mode === 'hybrid',
+        'validation',
+        '联调模式无效',
+      )
+      if (card.columnKey === 'ready')
+        return this.core.workflow.move(card.id, { toColumnKey: 'dev', requestId: randomUUID() }, mode)
+      return this.integrate(card, mode)
+    }
+    if (action.startsWith('integration.')) {
+      const fn = integrationAction
+      const result = await fn(this.core, id, action.slice(action.indexOf('.') + 1), input)
+      if (!action.endsWith('.state')) this.core.workflow.collaboration.wake(id)
+      return result
+    }
+    return this.configure(id, action, input)
   }
 }

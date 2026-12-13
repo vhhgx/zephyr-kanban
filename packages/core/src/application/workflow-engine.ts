@@ -1037,10 +1037,11 @@ export class WorkflowEngine {
     return () => { this.listeners.delete(listener) }
   }
 
-  async move(cardId: string, request: MoveCardRequest): Promise<WorkflowMoveResult> {
+  async move(cardId: string, request: MoveCardRequest, integrationMode?: 'local' | 'remote' | 'hybrid'): Promise<WorkflowMoveResult> {
     const before = this.requireCard(cardId)
     const flow = this.collaboration.store.state(cardId)
     const replay = this.repository.getTransitionByRequestId(request.requestId)
+    const container = this.systemHooks?.isContainer(before)
     if (!replay) {
       if (request.toColumnKey==='done') this.assertMerged([before])
       const children = before.type==='feature' ? this.repository.listSubtasks(cardId).filter(c=>c.type==='task') : []
@@ -1052,7 +1053,10 @@ export class WorkflowEngine {
       if (request.toColumnKey==='dev') {
         if (before.type==='integration') invariant(this.collaboration.store.deps(cardId).every(id=>this.collaboration.store.state(id)?.phase==='merged'),'conflict','等待各仓库任务合并')
         invariant(before.type!=='decision','conflict','决策卡需要人工处理')
+        if (before.type==='feature' && (before.repoScope?.length??0)>1) invariant(container,'conflict','请先按仓库拆分功能')
       }
+      if (container && request.toColumnKey==='test') this.systemHooks!.accept(before)
+      if (container && request.toColumnKey==='release')throw new DomainError('conflict','请通过验收卡批准')
       if (before.type==='integration' && before.columnKey==='dev' && (request.toColumnKey!=='ready' || flow?.phase==='running'))throw new DomainError('conflict','请执行联调')
     }
     if (flow && !replay) {
@@ -1081,7 +1085,15 @@ export class WorkflowEngine {
     })
     
     if (trigger !== null) this.dispatch(trigger)
-    if (result.card.type === 'feature' && result.transition.toColumnKey === 'dev') {
+    if (!result.replayed && result.card.type==='integration' && result.card.columnKey==='dev' && this.systemHooks) {
+      this.track(this.systemHooks.integrate(result.card, integrationMode).then(()=>{}))
+    }
+    if (container && !result.replayed && this.systemHooks) {
+      const plan=this.systemHooks.plan(result.card)
+      if (result.card.columnKey==='dev' && plan) await this.systemHooks.launch(plan)
+      if (result.card.columnKey==='test') this.createAcceptance(cardId)
+    }
+    if (!container && result.card.type === 'feature' && result.transition.toColumnKey === 'dev') {
       // 功能卡自身不产生触发动作；隔离意图先落到维度锚点卡，子任务调度时按链复用。
       const granularity = this.granularityOf(request)
       this.recordGitIntent(result.card, {...request,gitGranularity:granularity})
@@ -1133,6 +1145,7 @@ export class WorkflowEngine {
       this.assertProjectActive(card.projectId)
       const source = card.sourceCardId === null ? null : this.repository.getCard(card.sourceCardId)
       // 功能卡先走流转：验收通过即具备发布条件。
+      if (source && this.systemHooks?.isContainer(source)) this.systemHooks.accept(source)
       if (source !== null && source.columnKey === 'test') {
         this.cards.move(source.id, {
           toColumnKey: 'release',
@@ -1151,7 +1164,7 @@ export class WorkflowEngine {
       }
       // 验收通过后按留存策略处理工作树：干净才合并，冲突降级为人工提示，不阻塞验收。
       if (source && this.collaboration.store.state(source.id)?.phase === 'in_acceptance') this.collaboration.merge(source)
-      else this.applyWorktreeRetention(card.sourceCardId ?? cardId)
+      else if (!source || !this.systemHooks?.isContainer(source)) this.applyWorktreeRetention(card.sourceCardId ?? cardId)
       const transition = this.recordApproval(card, requestId)
       const result: WorkflowMoveResult = {
         card: this.requireCard(card.id),
@@ -1215,7 +1228,7 @@ export class WorkflowEngine {
             triggeredBy: 'automatic',
           })
           if (this.collaboration.store.state(source.id)) this.collaboration.reject(source,feedback)
-          else this.dispatch(this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume:${requestId}`))
+          else if (!this.systemHooks?.isContainer(source)) this.dispatch(this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume:${requestId}`))
         }
       }
       // 验收卡随驳回软归档：返工后再进待测试时复用同一张，body 刷新为本次重点。
@@ -1337,6 +1350,7 @@ export class WorkflowEngine {
   private assertMerged(cards: readonly Card[]) {
     for (const card of cards) {
       const state = this.collaboration.store.state(card.id)
+      this.systemHooks?.assertRelease(card)
       for(const child of this.repository.listSubtasks(card.id)){
         const childState=this.collaboration.store.state(child.id)
         invariant(!childState || childState.phase==='merged','conflict','子任务尚未合并 #'+child.cardNumber)
@@ -1778,6 +1792,12 @@ export class WorkflowEngine {
       if (this.projectHasBlockingExecution(card.projectId, this.triggerClass(next))) continue
       this.track(this.executeTrigger(next))
     }
+  }
+
+  systemMerged(card:Card) {
+    if(this.systemHooks) this.track(this.systemHooks.advance(card).catch(error=>{
+      this.comments.add(card.id,'联调未启动 '+String(error),'system')
+    }))
   }
 
   private track(promise: Promise<void>): void {
@@ -2677,7 +2697,7 @@ export class WorkflowEngine {
     if (adapter === undefined) throw new DomainError('unavailable', 'No Agent adapter is configured')
     const project = this.repository.projectForCard(card)
     if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: card.projectId })
-    const readOnlyScope = (card.repoScope?.length ?? 0)>1 || card.type==='integration' || card.type==='refactor'
+    const readOnlyScope = (card.repoScope?.length ?? 0)>1 || card.type==='integration' || card.type==='refactor' || this.systemHooks?.isContainer(card)
     if(readOnlyScope){
       const cap=capabilitiesOf(adapter)
       invariant(cap.level!=='C' && cap.readOnly,'forbidden','跨仓库规划和联调卡只允许只读会话')

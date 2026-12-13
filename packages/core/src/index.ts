@@ -1,3 +1,4 @@
+import { cancelIntegrations } from './application/integration.js'
 import { SystemService } from './application/system-service.js'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
@@ -140,7 +141,7 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
     requirementSessions,
     routing,
     orchestration,
-    close: () => { workflow.collaboration.close(); database.close() },
+    close: () => { cancelIntegrations(core); workflow.collaboration.close(); database.close() },
   }
   workflow.systemHooks = system
   return core

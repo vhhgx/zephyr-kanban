@@ -302,7 +302,7 @@ export class CollaborationEngine {
           this.block(id, flow, 'dependency_failed', '等待失败的依赖 ' + missing.join(', '))
         continue
       }
-      if (this.scheduled.has(id) || card.columnKey !== 'dev') continue
+      if (this.scheduled.has(id) || card.columnKey !== 'dev' || this.workflow.systemHooks?.schedule(card)) continue
       this.scheduled.add(id)
       this.track(
         Promise.resolve().then(() => {
@@ -665,6 +665,10 @@ export class CollaborationEngine {
     const exception =
       c.cfg.allowValidationChanges && /验证配置|测试配置|验证脚本|lint 配置/.test(c.card.acceptanceCriteria)
     if (loss.length && !exception) return 'V9 验证强度下降 ' + loss.join(', ')
+    if (level !== 'merge') {
+      const failure = await this.workflow.systemHooks?.verify(c.card, c.cwd, level, files, c.signal)
+      if (failure) return failure
+    }
     return verify(
       c.cwd,
       exception ? after : before,
@@ -1100,6 +1104,11 @@ export class CollaborationEngine {
         return result()
       }
       delete flow.refs
+      const wait = this.workflow.systemHooks?.schedule(card)
+      if (wait) {
+        this.shift(card.id, flow, 'waiting', wait)
+        return result()
+      }
       invariant(sameRepository(card, source), 'conflict', '跨仓库任务必须以独立卡片执行')
       invariant(
         !options.permissionMode || !DANGEROUS_PERMISSION_MODES.has(options.permissionMode),
@@ -1448,6 +1457,7 @@ export class CollaborationEngine {
       }
     }
     this.store.comments.add(card.id, '验收与合并验证通过，已完成合并。', 'system')
+    this.workflow.systemHooks?.merged(card)
     this.wake(card.projectId)
     this.refreshProfile(card)
   }
@@ -1569,6 +1579,13 @@ export class CollaborationEngine {
           this.store.saveMeasurements(project.id, cfg.sampleSize)
         })
         if (failure) throw new Error(failure)
+        for (const item of [card, ...shared]) {
+          const error = await this.workflow.systemHooks?.beforeMerge(item, cwd,signal)
+          if (error) {
+            this.block(card.id, flow, 'merge_conflict', error)
+            return
+          }
+        }
         if (branch) {
           invariant(head(cwd) === flow.head && !git(cwd, 'status', '--porcelain'), 'conflict', '合并验证期间发生变化')
           git(cwd, 'merge-base', '--is-ancestor', flow.target!, 'HEAD')
