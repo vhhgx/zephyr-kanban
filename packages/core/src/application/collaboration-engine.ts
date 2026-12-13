@@ -515,6 +515,10 @@ export class CollaborationEngine {
       )
     }
     this.store.record(c.card.id, actual, value, c.group, result.executionId)
+    if (actual === 'STEP_REPORT' || actual === 'HANDOFF') {
+      const findings = (value as { findings?: unknown }).findings
+      if (findings !== undefined) this.workflow.systemHooks?.findings(c.card, findings,result.executionId)
+    }
     if (actual === 'QUESTION' && kind !== 'QUESTION') {
       const q = value as { kind: string; question: string; options: string[] }
       if (q.kind === 'implementation' && step && !attempt && capabilitiesOf(this.adapter(c.lead)).level !== 'C') {
@@ -560,8 +564,20 @@ export class CollaborationEngine {
 
   private async analyze(c: Context): Promise<Plan> {
     const { card, cfg, flow, files } = c
+    const codemod = this.workflow.systemHooks?.shouldCodemod(card)
+    const trial = codemod ? this.store.latest<{ script: { paths: string[] } }>(card.id, 'codemod') : null
+    if (trial) {
+      invariant(
+        strings(trial.script.paths) && trial.script.paths.length && trial.script.paths.every(validPath),
+        'validation',
+        '批量迁移缺少有效文件范围',
+      )
+      files.splice(0, files.length, ...trial.script.paths)
+    }
     const before = flow.plan
     if (
+      !codemod &&
+      !before?.codemodHash &&
       before &&
       (before.base === c.base ||
         (before.base &&
@@ -572,7 +588,15 @@ export class CollaborationEngine {
       this.risks(c, before)
       return before
     }
-    delete flow.approved
+    if (
+      !codemod ||
+      !before ||
+      before.codemodHash !== digest(JSON.stringify(trial ?? null)) ||
+      before.mode !== 'Solo' ||
+      before.base !== c.base ||
+      JSON.stringify(before.steps[0]?.scope) !== JSON.stringify(files)
+    )
+      delete flow.approved
     const modules = new Set(files.map((f) => f.split('/').slice(0, 2).join('/')))
     const cross = files.some((f) => /frontend|web\//.test(f)) && files.some((f) => /backend|server\//.test(f))
     let mode =
@@ -583,6 +607,7 @@ export class CollaborationEngine {
         : cfg.mode
     let reason = '文件数 ' + files.length + '，模块数 ' + modules.size
     if (
+      !codemod &&
       cfg.mode === 'auto' &&
       !files.length &&
       card.body.length > 1500 &&
@@ -594,9 +619,10 @@ export class CollaborationEngine {
       mode = triage.mode
       reason = triage.reason
     }
-    if (flow.repairOf) mode = 'Solo'
+    if (flow.repairOf || codemod) mode = 'Solo'
     this.store.record(card.id, 'triage', { mode, reason, files }, c.group)
     const plan: Plan = { mode, base: c.base, contract: {}, risks: [], steps: [] }
+    if (codemod) plan.codemodHash = digest(JSON.stringify(trial ?? null))
     if (mode === 'Lead') {
       const parsed = await this.call<Plan>(c, 'lead.analyze', 'RUN_PLAN', {
         body: card.body,
@@ -646,7 +672,7 @@ export class CollaborationEngine {
   private risks(c: Context, plan: Plan) {
     const risks = new Set<string>()
     for (const step of plan.steps) {
-      if (capabilitiesOf(this.adapter(step.adapter)).level === 'C')
+      if (!this.workflow.systemHooks?.shouldCodemod(c.card) && capabilitiesOf(this.adapter(step.adapter)).level === 'C')
         risks.add('受限 CLI')
       if (step.parallel) risks.add('并行步骤')
       if (step.scope.some((f) => matchesAny(f, c.cfg.sensitive))) risks.add('敏感路径')
@@ -709,7 +735,41 @@ export class CollaborationEngine {
         throw new Failure('locate_failed', '基线定位失效 ' + step.key)
       let files: string[] = []
       let report: { summary: string; unfinished?: string[] }
+      const hooks = this.workflow.systemHooks
+      const scripted = hooks?.shouldCodemod(card)
       try {
+        invariant(!!scripted === !!flow.plan?.codemodHash, 'conflict', '批量迁移状态变化，请重新审批')
+        if (hooks && scripted) {
+          c.signal.throwIfAborted()
+          const hash = digest(JSON.stringify(this.store.latest(card.id, 'codemod') ?? null))
+          invariant(hash === flow.plan?.codemodHash, 'conflict', '批量迁移方案变化，请重新审批')
+          if (flow.appliedCodemod) {
+            invariant(
+              flow.appliedCodemod.hash === hash &&
+                flow.appliedCodemod.files.every((file) => old.get(file) === flow.appliedCodemod!.fingerprints[file]),
+              'conflict',
+              '迁移或工作区已变化，请重新试运行',
+            )
+          } else {
+            const changed = hooks.codemod(card, c.cwd)
+            invariant(changed, 'conflict', '迁移试运行已失效')
+            flow.appliedCodemod = {
+              hash,
+              files: changed,
+              fingerprints: Object.fromEntries(gitService.snapshotDirtyFingerprints(c.cwd)),
+            }
+            this.store.put(card.id, flow)
+          }
+          const handoff = {
+            summary: '已执行试运行通过的批量迁移',
+            changedFiles: flow.appliedCodemod.files,
+            contract: {},
+            remaining: [],
+            deviations: [],
+          }
+          this.store.record(card.id, 'HANDOFF', handoff, c.group)
+          report = handoff
+        } else
           report = await this.call<{ summary: string; unfinished?: string[] }>(
             c,
             error
@@ -739,6 +799,7 @@ export class CollaborationEngine {
         const after = gitService.snapshotDirtyFingerprints(c.cwd)
         files = [
           ...new Set([
+            ...(flow.appliedCodemod?.files ?? []),
             ...this.committedFiles(c.cwd, start),
             ...[...after.keys(), ...old.keys()].filter((file) => old.get(file) !== after.get(file)),
           ]),
@@ -763,7 +824,7 @@ export class CollaborationEngine {
       skip.clear()
       this.store.record(card.id, 'repair', { step: step.key, error, attempt }, c.group)
       const signature = this.signature(error)
-      if (signature === previous) break
+      if (signature === previous || scripted) break
       previous = signature
     }
     throw new Failure('rework_exhausted', '步骤 ' + step.key + ' 修复未通过\n' + error)
@@ -902,7 +963,7 @@ export class CollaborationEngine {
       }
       const signature = this.signature(failure)
       this.store.record(card.id, 'rework', { failure, attempt: failures.length }, c.group)
-      if (failures.length >= cfg.maxRework || failures.at(-1) === signature)
+      if (flow.appliedCodemod || failures.length >= cfg.maxRework || failures.at(-1) === signature)
         throw new Failure('rework_exhausted', failure)
       failures.push(signature)
       flow.feedback = failure
@@ -936,6 +997,7 @@ export class CollaborationEngine {
       this.pool.git.commitAll(c.cwd, '#' + card.cardNumber + ' ' + card.title)
       flow.head = head(c.cwd)
     }
+    delete flow.appliedCodemod
     delete flow.writeBase
     delete flow.writeScope
     if (flow.repairOf) return

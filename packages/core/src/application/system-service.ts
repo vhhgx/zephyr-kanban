@@ -9,6 +9,18 @@ import {
   libraryReady,
   integrationAction,
 } from './integration.js'
+import {
+  refactorCodemod,
+  shouldCodemod,
+  refactorAction,
+  refactorGate,
+  refactorAcceptance,
+  refactorVerify,
+  refactorFindings,
+  refactorPrompt,
+  conventionReview,
+} from './refactor.js'
+import { belonging } from './refactor-model.js'
 import { randomUUID, createHash } from 'node:crypto'
 import {
   existsSync,
@@ -508,13 +520,24 @@ export class SystemService {
   route(card: Card) {
     return card.repoScope?.length ? this.modules(card.projectId).find((m) => m.id === card.repoScope![0]) : undefined
   }
+  requireDesign(card: Card) {
+    invariant(belonging(this.core, card)?.accepted, 'conflict', '请先在重构面板审批设计')
+  }
   isContainer(card: Card) {
-    return card.type === 'feature' && !!this.plan(card)
+    return card.type === 'refactor' || (card.type === 'feature' && (!!this.plan(card) || !!belonging(this.core, card)))
   }
   accept(card: Card) {
     const plan = this.plan(card)
     if (plan && plan.featureId === card.id)
       invariant(this.planReady(plan), 'conflict', '各仓库尚未全部合并或联调未通过')
+    const error = refactorGate(this.core, card, 'accept')
+    invariant(!error, 'conflict', error ?? '尚未达到验收条件')
+  }
+  acceptance(card: Card) {
+    return refactorAcceptance(this.core, card)
+  }
+  review(card: Card, pass: boolean) {
+    return conventionReview(this.core, card, pass)
   }
   schedule(card: Card) {
     if (card.type === 'integration') return '请在系统联调面板重试'
@@ -527,18 +550,32 @@ export class SystemService {
           return '等待发布可安装的组件库版本 ' + mod.name
       }
     }
-    return null
+    return refactorGate(this.core, card, 'schedule')
+  }
+  shouldCodemod(card: Card) {
+    return shouldCodemod(this.core, card)
+  }
+  codemod(card: Card, cwd: string) {
+    return refactorCodemod(this.core, card, cwd)
   }
   async verify(card: Card, cwd: string, level: 'L1' | 'L2' | 'L3', files: readonly string[], signal: AbortSignal) {
     const plan = this.modules(card.projectId).filter((m) => card.repoScope?.includes(m.id))
     if (plan.length && files.some((file) => !plan.some((m) => m.subPath === '.' || file.startsWith(m.subPath + '/'))))
       return '修改超出所选模块范围'
+    if (level === 'L1') {
+      const reason = refactorGate(this.core, card, 'verify', cwd, files)
+      if (reason) return reason
+    }
+    if (level === 'L2') {
+      const reason = await refactorVerify(this.core, card, cwd, files)
+      if (reason) return reason
+    }
     const result = await verifyModules(this.core, card, cwd, level, signal)
     return result
   }
   async beforeMerge(card: Card, cwd: string, signal: AbortSignal) {
     const issue = await verifyModules(this.core, card, cwd, 'L3', signal)
-    return issue ?? checkContracts(this.core, card, cwd)
+    return issue ?? refactorGate(this.core, card, 'verify', cwd) ?? checkContracts(this.core, card, cwd)
   }
   merged(card: Card) {
     try {
@@ -555,11 +592,19 @@ export class SystemService {
           cardId: card.id,
         })
       }
+      refactorGate(this.core, card, 'merged', this.repo.projectForCard(card).path)
       snapshotContracts(this.core, card, this.repo.projectForCard(card).path)
       this.core.workflow.systemMerged(card)
     } catch (error) {
       this.core.comments.add(card.id, '合并后资料更新失败 ' + String(error), 'system')
     }
+  }
+  findings(card: Card, data: unknown, executionId?: string) {
+    refactorFindings(this.core, card, data, executionId)
+  }
+  instruction(card: Card) {
+    const text = refactorPrompt(this.core, card)
+    return [this.prompt(card), text].filter(Boolean).join('\n')
   }
   summary(card: Card) {
     const plan = this.plan(card)
@@ -817,8 +862,8 @@ export class SystemService {
         return this.core.workflow.move(card.id, { toColumnKey: 'dev', requestId: randomUUID() }, mode)
       return this.integrate(card, mode)
     }
-    if (action.startsWith('integration.')) {
-      const fn = integrationAction
+    if (action.startsWith('integration.') || action.startsWith('refactor.')) {
+      const fn = action.startsWith('refactor.') ? refactorAction : integrationAction
       const result = await fn(this.core, id, action.slice(action.indexOf('.') + 1), input)
       if (!action.endsWith('.state')) this.core.workflow.collaboration.wake(id)
       return result

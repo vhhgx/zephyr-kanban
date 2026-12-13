@@ -291,7 +291,11 @@ export class WorkflowEngine {
         } else await this.completeDevelopment(id, group)
         const card = this.requireCard(id)
         const source = this.requireCard(card.parentCardId ?? id)
-        if (source.columnKey === 'test') this.createAcceptance(source.id)
+        if (source.columnKey === 'test' && this.systemHooks?.acceptance(source)===null){
+          // The active lease is released in CollaborationEngine.run's finally block.
+          // Automatic migration merges are started only after that promise resolves.
+          return
+        } else if (source.columnKey === 'test') this.createAcceptance(source.id)
       },
       (job) => this.track(job),
     )
@@ -1051,6 +1055,7 @@ export class WorkflowEngine {
         invariant(!active || flow,'conflict','子任务尚未通过整体验证')
       }
       if (request.toColumnKey==='dev') {
+        if (before.type==='refactor') this.systemHooks?.requireDesign(before)
         if (before.type==='integration') invariant(this.collaboration.store.deps(cardId).every(id=>this.collaboration.store.state(id)?.phase==='merged'),'conflict','等待各仓库任务合并')
         invariant(before.type!=='decision','conflict','决策卡需要人工处理')
         if (before.type==='feature' && (before.repoScope?.length??0)>1) invariant(container,'conflict','请先按仓库拆分功能')
@@ -1123,7 +1128,7 @@ export class WorkflowEngine {
     if (card.reviewKind === 'knowledge_change') {
       const replayed = this.replayedApproval(cardId, requestId)
       if (replayed !== null) return replayed
-      this.knowledge.applyProposal(cardId)
+      if (!this.systemHooks?.review(card,true)) this.knowledge.applyProposal(cardId)
       const result = this.cards.move(cardId, { toColumnKey: 'done', requestId, triggeredBy: 'manual' }, { approvalExit: true })
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
       return { ...result, trigger: null }
@@ -1202,6 +1207,7 @@ export class WorkflowEngine {
     if (card.reviewKind === 'document') this.documents.requestChangesByCard(cardId)
     // 知识修改提案被驳回即作废：清空提案体并归档，不残留在看板。
     if (card.reviewKind === 'knowledge_change') {
+      this.systemHooks?.review(card,false)
       this.cards.update(cardId, { body: '', acceptanceCriteria: '' }, 'human')
       this.cards.archive(cardId)
       const transition = this.recordApproval(card, requestId)
@@ -1589,7 +1595,7 @@ export class WorkflowEngine {
     const column = this.repository.getColumn(card.projectId, card.columnKey)
     const configured = column?.triggerAction?.action
     if (configured === 'run_development' && from === 'ready' && to === 'dev') return configured
-    if (configured === 'create_acceptance' && from === 'dev' && to === 'test') return configured
+    if (configured === 'create_acceptance' && from === 'dev' && to === 'test' && this.systemHooks?.acceptance(card)!==null) return configured
     return null
   }
 
@@ -1958,7 +1964,7 @@ export class WorkflowEngine {
         throw new DomainError('conflict', 'Daily token budget exceeded', { limit: budget.limit, used: budget.used })
       }
     }
-    invariant(this.adapters.size || this.collaboration.store.state(card.id)?.pendingL3,'unavailable','No Agent adapter is configured')
+    invariant(this.adapters.size || this.systemHooks?.shouldCodemod(card) || this.collaboration.store.state(card.id)?.pendingL3,'unavailable','No Agent adapter is configured')
     const cfg = this.collaboration.config.get(card.projectId, card.id)
     const flow = this.collaboration.store.state(card.id)
     const duration = flow?.started ? this.runs.elapsed(card.id, flow.started) : 0
@@ -1974,6 +1980,11 @@ export class WorkflowEngine {
     )
     try {
       await run.done
+      const completed=this.requireCard(card.id)
+      if (completed.columnKey==='test' && this.collaboration.store.state(card.id)?.phase==='in_acceptance' && this.systemHooks?.acceptance(completed)===null) {
+        const released=this.cards.move(card.id,{toColumnKey:'release',requestId:'auto-migrate:'+run.groupId,triggeredBy:'automatic'})
+        this.collaboration.merge(released.card)
+      }
     } catch (error) {
       // 失败阶段由协同状态机负责恢复，旧触发器不可自动重放整组。
       this.repository.settleClaimedTrigger(
@@ -2056,6 +2067,8 @@ export class WorkflowEngine {
       .filter(comment => comment.body.startsWith('[验收驳回]'))
       .at(-1)?.body
     const sections = [base]
+    const regression=this.systemHooks?.acceptance(source)
+    if(regression) sections.push(regression)
     if (verdict !== undefined) sections.push(`## 主 Agent 质检意见（未通过）\n${verdict.trim()}`)
     if (rework !== undefined) sections.push(`## 上一轮返工重点\n${rework.replace('[验收驳回]', '').trim()}`)
     return sections.join('\n\n')
@@ -2727,7 +2740,7 @@ export class WorkflowEngine {
       ? [
           contextPackage!.prompt,
           runtimeNote,
-          this.systemHooks?.prompt(card) ?? '',
+          this.systemHooks?.instruction(card) ?? '',
           ...(codeBrief === '' ? [] : [codeBrief]),
           `# Execution Instruction\n\n${instruction}`,
         ].join('\n\n')
