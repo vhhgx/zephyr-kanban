@@ -6,14 +6,16 @@ import { request } from '../api/client.ts'
 import { useBoardStore } from '../stores/board.ts'
 import BaseDialog from './BaseDialog.vue'
 import { phaseNames } from '../collaboration.ts'
+import RegressionPanel from './RegressionPanel.vue'
 import IntegrationPanel from './IntegrationPanel.vue'
+import RefactorPanel from './RefactorPanel.vue'
 
 const props = defineProps<{ initial: string }>()
 defineEmits<{ close: [] }>()
 const store = useBoardStore()
 const projectId = ref(props.initial)
 const data = ref<SystemState>()
-const tabs = ['仓库与模块', '跨仓库开发', '技术栈与联调']
+const tabs = ['仓库与模块', '跨仓库开发', '技术栈与联调', '团队规范与重构', '回归证据']
 const tab = ref(0),
   busy = ref(false),
   error = ref(''),
@@ -423,6 +425,22 @@ watch(tab, () => {
       </fieldset>
       <IntegrationPanel
         v-if="tab === 2"
+        :key="projectId"
+        :project-id="projectId"
+        :cards="cards"
+        :modules="data.modules"
+        :run="run"
+      />
+      <RegressionPanel
+        v-if="tab === 4"
+        :key="projectId"
+        :project-id="projectId"
+        :cards="cards"
+        :modules="data.modules"
+        :run="run"
+      />
+      <RefactorPanel
+        v-if="tab === 3"
         :key="projectId"
         :project-id="projectId"
         :cards="cards"
