@@ -37,7 +37,7 @@ function hangingAdapter(type: string, onStop: () => void): AgentAdapter {
   }
   return {
     type,
-    permissionModes: ['default', 'workspace-write'],
+    permissionModes: ['read-only', 'default', 'workspace-write'],
     defaultPermissionMode: 'default',
     async run() { return handle() },
     async resume() { return handle() },
@@ -92,7 +92,7 @@ describe('execution timeout guard', () => {
     const order: string[] = []
     const slowStop: AgentAdapter = {
       type: 'slow-stop-cli',
-      permissionModes: ['default'],
+      permissionModes: ['read-only', 'default'],
       defaultPermissionMode: 'default',
       async run() { return { sessionId: 'slow-stop-session', completed: new Promise(() => {}) } },
       async resume() { return { sessionId: 'slow-stop-session', completed: new Promise(() => {}) } },
@@ -123,7 +123,7 @@ describe('execution timeout guard', () => {
 
     const fast: AgentAdapter = {
       type: 'fast-cli',
-      permissionModes: ['default'],
+      permissionModes: ['read-only', 'default'],
       defaultPermissionMode: 'default',
       async run() {
         return {

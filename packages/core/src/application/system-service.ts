@@ -1,3 +1,5 @@
+import type { Card } from '../domain/card.js'
+import { wrapUntrustedData } from './knowledge-service.js'
 import { randomUUID, createHash } from 'node:crypto'
 import {
   existsSync,
@@ -312,5 +314,17 @@ export class SystemService {
       .map((line) => line.split('#')[0]!.trim().split(/\s+/))
       .filter((parts) => parts.length > 1)
       .map(([pattern, ...owners]) => ({ pattern, owners }))
+  }
+  prompt(card: Card) {
+    if (!card.repoScope?.length) return ''
+    const modules = this.modules(card.projectId).filter((m) => card.repoScope!.includes(m.id))
+    return wrapUntrustedData(
+      'module-scope',
+      JSON.stringify(modules.map((m) => ({ name: m.name, role: m.role, subPath: m.subPath, owners: m.owners }))),
+    )
+  }
+
+  route(card: Card) {
+    return card.repoScope?.length ? this.modules(card.projectId).find((m) => m.id === card.repoScope![0]) : undefined
   }
 }

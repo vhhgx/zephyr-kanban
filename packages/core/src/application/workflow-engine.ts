@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  PROJECT_REVIEW_SCOPES,
+  PROJECT_REVIEW_SCOPES, capabilitiesOf,
   type AgentAdapter,
   type AgentContext,
   type AgentEvent,
@@ -28,7 +28,11 @@ import type { ExecutionOutputService } from './execution-output-service.js'
 import type { KnowledgeService } from './knowledge-service.js'
 import type { DocumentReviewService } from './document-review-service.js'
 import type { ServiceDependencies } from './project-service.js'
-import { DEFAULT_ADAPTER_KEY, DEFAULT_GIT_COMMIT_TEMPLATE, DEFAULT_MODELS_KEY, DEFAULT_PERMISSION_MODES_KEY, DEFAULT_THINKING_EFFORTS_KEY, GIT_AUTO_COMMIT_NON_WORKTREE_KEY, GIT_COMMIT_TEMPLATE_KEY, GIT_SPLIT_GRANULARITY_KEY, WORKTREE_RETENTION_KEY } from './settings-service.js'
+import { CollaborationEngine } from './collaboration-engine.js'
+import { CollaborationStore, type Part } from './collaboration-store.js'
+import { RunRegistry } from './run-registry.js'
+import type { KanbanDatabase } from '../storage/database.js'
+import { isDangerousPermissionMode, DANGEROUS_PERMISSION_MODES, DEFAULT_ADAPTER_KEY, DEFAULT_GIT_COMMIT_TEMPLATE, DEFAULT_MODELS_KEY, DEFAULT_PERMISSION_MODES_KEY, DEFAULT_THINKING_EFFORTS_KEY, GIT_AUTO_COMMIT_NON_WORKTREE_KEY, GIT_COMMIT_TEMPLATE_KEY, GIT_SPLIT_GRANULARITY_KEY, WORKTREE_RETENTION_KEY } from './settings-service.js'
 import { extractCodeContextBrief } from './code-context-extractor.js'
 import { RoutingService } from './routing-service.js'
 import { renderCommitMessage } from '../domain/commit-message.js'
@@ -228,7 +232,14 @@ export function hasSubstantiveOutput(summary: string): boolean {
   return kept.join('\n').length >= 40
 }
 
+interface GroupOptions { id: string; role: 'master' | 'worker' | 'synth'; readOnly?: boolean; cwd?: string; session?: string; executionId?: string; selfCheck?: 'none' | 'light' | 'full' }
+type StartOptions = { planOnly?: boolean; requestId?: string; goal?: string }
+
 export class WorkflowEngine {
+  systemHooks?: import('./system-service.js').SystemService
+  private readonly stopping = new Map<string, Promise<void>>()
+  private readonly runs: RunRegistry
+  readonly collaboration: CollaborationEngine
   private readonly adapters = new Map<string, AgentAdapter>()
   private readonly active = new Set<Promise<void>>()
   private readonly activeSessions = new Map<string, { adapter: AgentAdapter; cliSessionId: string | null; aborted: boolean }>()
@@ -250,15 +261,40 @@ export class WorkflowEngine {
     private readonly comments: CommentService,
     private readonly knowledge: KnowledgeService,
     private readonly documents: DocumentReviewService,
+    database: KanbanDatabase,
+    directory: string | null,
     dependencies: WorkflowDependencies = {},
   ) {
     this.id = dependencies.id ?? randomUUID
+    this.runs = new RunRegistry(database, dependencies.now ?? Date.now, this.id)
     this.now = dependencies.now ?? Date.now
     this.defaultAdapter = dependencies.defaultAdapter ?? 'codex'
     this.triggerLeaseMs = dependencies.triggerLeaseMs ?? 30_000
     this.git = dependencies.git ?? new GitService()
     // 执行输出落盘：WS 只推增量，后打开的 Agent 窗口靠它回放正在跑的执行已产出的内容。
     this.executionOutput = dependencies.executionOutput ?? null
+    this.collaboration = new CollaborationEngine(
+      new CollaborationStore(database, repository, cards, comments, this.now, (id) =>
+        this.emitForCard(id, 'board', {}),
+      ),
+      directory,
+      this,
+      this.adapters,
+      (id) => {
+        const card = this.requireCard(id)
+        this.dispatch(this.ensureTrigger(card, null, 'run_development', 'resume:' + this.id()))
+      },
+      async (id, group) => {
+        const prior = this.requireCard(id)
+        if (prior.columnKey === 'release') {
+          this.cards.move(id, { toColumnKey: 'test', requestId: 'repair-recheck:' + group, triggeredBy: 'automatic' })
+        } else await this.completeDevelopment(id, group)
+        const card = this.requireCard(id)
+        const source = this.requireCard(card.parentCardId ?? id)
+        if (source.columnKey === 'test') this.createAcceptance(source.id)
+      },
+      (job) => this.track(job),
+    )
   }
 
   registerAdapter(adapter: AgentAdapter): () => void {
@@ -624,10 +660,50 @@ export class WorkflowEngine {
    *
    * `planOnly` 时只返回计划，不启动任何执行。
    */
-  async orchestrate(
-    cardId: string,
-    options: { readonly planOnly?: boolean; readonly requestId?: string; readonly goal?: string } = {},
-  ): Promise<OrchestrationOutcome> {
+  async orchestrate(cardId: string, options: StartOptions = {}): Promise<OrchestrationOutcome> {
+    return this.startOrchestration(cardId, options).done
+  }
+
+  startOrchestration(cardId: string, options: StartOptions = {}) {
+    const card = this.requireCard(cardId)
+    this.assertProjectActive(card.projectId)
+    invariant(!card.archivedAt && this.orchestration, 'validation', '无法启动编排')
+    const config = this.orchestration.readConfig(new Set(this.adapters.keys()))
+    invariant(config.enabled, 'validation', 'Orchestration mode is disabled in settings')
+    if (!this.runs.current(cardId)) {
+      this.assertIdle(cardId)
+      const phase = this.collaboration.store.state(cardId)?.phase
+      invariant(!phase || ['cancelled', 'merged'].includes(phase), 'conflict', '已有协同流程，请从协同面板继续')
+    }
+    const run = this.runs.start(
+      cardId,
+      options.requestId ?? null,
+      JSON.stringify([!!options.planOnly, options.goal ?? '']),
+      null,
+      config.timeoutMinutes,
+      (id, signal) => this.executeManual(cardId, options, id, signal),
+      (id) => this.stopRunGroup(id),
+    )
+    this.track(
+      run.done.then(
+        () => {},
+        () => {},
+      ),
+    )
+    return run
+  }
+
+  private assertIdle(cardId: string) {
+    invariant(
+      !this.runs.current(cardId) &&
+        !this.repository.listExecutions(cardId).some((e) => e.status === 'running' || e.status === 'pending'),
+      'conflict',
+      '卡片正在执行',
+      { cardId },
+    )
+  }
+
+  private async executeManual(cardId: string, options: StartOptions, groupId: string, signal: AbortSignal): Promise<OrchestrationOutcome> {
     if (this.orchestration === null) {
       throw new DomainError('unavailable', 'Orchestration is not configured')
     }
@@ -644,7 +720,6 @@ export class WorkflowEngine {
         throw new DomainError('conflict', 'Daily token budget exceeded', { limit: budget.limit, used: budget.used })
       }
     }
-    const groupId = this.id()
     // 写入类别决定并行/串行；调试入口按卡片当前动作派生，缺省为只读。
     const writeClass: WriteClass = this.routing === null
       ? 'read-only'
@@ -663,6 +738,8 @@ export class WorkflowEngine {
       ...fullConfig,
       ...(options.goal === undefined ? {} : { goal: options.goal }),
     })
+    signal.throwIfAborted()
+    this.runs.plan(groupId, plan)
     if (options.planOnly === true) {
       return { groupId, plan, planOnly: true, workers: [], synthesis: null }
     }
@@ -671,52 +748,53 @@ export class WorkflowEngine {
     return { groupId, plan, planOnly: false, ...result }
   }
 
-  /**
-   * 解析各 CLI 的权限档。
-   *
-   * **master 不设档**：它只输出 JSON 计划、不碰文件，设只读档反而踩坑 ——
-   * 实测 claude 的 `plan` 模式在 `--print` 下会挂起等待交互确认，把 master 卡死。
-   *
-   * **worker 用执行档**（`silentModes.write`）：worker 是要真正干活的，
-   * 只读档会让它无法写文件；且 `review` 档在 claude 上同样是 plan 模式。
-   */
-  private orchestrationModes(masterAdapter: string): {
-    readonly readOnlyMode: string | null
-    readonly workerDefaultMode: Readonly<Record<string, string>>
-  } {
-    const readOnlyMode: string | null = null
+  private orchestrationModes(masterAdapter: string) {
     const workerDefaultMode: Record<string, string> = {}
     for (const adapter of this.adapters.values()) {
-      // 优先执行档；没有声明时退回默认档。
       const mode = adapter.silentModes?.write ?? adapter.defaultPermissionMode
-      if (mode !== undefined) workerDefaultMode[adapter.type] = mode
+      if (mode && !DANGEROUS_PERMISSION_MODES.has(mode)) workerDefaultMode[adapter.type] = mode
     }
-    return { readOnlyMode, workerDefaultMode }
+    const master = this.adapters.get(masterAdapter)
+    return { readOnlyMode: master ? capabilitiesOf(master).readOnly : null, workerDefaultMode }
   }
 
   /** 组级停止：取消未启动 + 停止运行中（文档 §10「用户停止」）。 */
   async stopRunGroup(groupId: string): Promise<{ readonly stopped: number }> {
-    const executions = this.repository.listExecutionsByRunGroup(groupId)
-    let stopped = 0
-    for (const execution of executions) {
-      if (execution.status !== 'pending' && execution.status !== 'running') continue
-      const adapter = this.adapters.get(execution.adapterType)
-      // 拿不到 sessionId 时不得退化成「停掉该 CLI 全部进程」：那会误伤其他卡片。
-      if (adapter !== undefined && execution.sessionId) {
-        await adapter.stop(execution.sessionId).catch(() => {})
-      }
-      this.repository.finishExecutionIfOpen(execution.id, {
-        status: 'cancelled',
-        resultSummary: 'Run group stopped by user',
-        exitCode: null,
-        inputTokens: execution.inputTokens,
-        outputTokens: execution.outputTokens,
-        tokenEstimated: execution.tokenEstimated,
-        endedAt: this.now(),
-      })
-      stopped += 1
+    const barrier = Promise.withResolvers<void>()
+    const prior = this.stopping.get(groupId)
+    if (prior) {
+      await prior
+      return { stopped: 0 }
     }
-    return { stopped }
+    this.stopping.set(groupId, barrier.promise)
+    try {
+      const run = this.runs.cancel(groupId)
+      if (run?.triggerId) this.repository.settleClaimedTrigger(run.triggerId, 'cancelled', this.now(), '编排已停止')
+      const executions = this.repository.listExecutionsByRunGroup(groupId)
+      let stopped = 0
+      for (const execution of executions) {
+        if (execution.status !== 'pending' && execution.status !== 'running') continue
+        const adapter = this.adapters.get(execution.adapterType)
+        // 拿不到 sessionId 时不得退化成「停掉该 CLI 全部进程」：那会误伤其他卡片。
+        if (adapter !== undefined && execution.sessionId) {
+          await this.stopAndWait(adapter, execution.sessionId)
+        }
+        this.repository.finishExecutionIfOpen(execution.id, {
+          status: 'cancelled',
+          resultSummary: 'Run group stopped by user',
+          exitCode: null,
+          inputTokens: execution.inputTokens,
+          outputTokens: execution.outputTokens,
+          tokenEstimated: execution.tokenEstimated,
+          endedAt: this.now(),
+        })
+        stopped += 1
+      }
+      return { stopped }
+    } finally {
+      barrier.resolve()
+      this.stopping.delete(groupId)
+    }
   }
 
   /** 运行组详情：plan + 执行列表 + 进度（文档 §7）。 */
@@ -746,9 +824,11 @@ export class WorkflowEngine {
     else status = 'mixed'
     // 真实拆解计划：优先取 trigger 上持久化的 runPlan；手动 orchestrate() 没有 trigger 时，
     // 回落为解析该组 master 执行的输出（master 的唯一产出就是计划块）。
-    let plan: RunPlan | null = null
+    const record = this.runs.get(groupId)
+    if (record) status = record.status
+    let plan: RunPlan | null = record?.plan ? JSON.parse(record.plan) as RunPlan : null
     const triggerId = executions.find(item => item.triggerId !== null)?.triggerId ?? null
-    if (triggerId !== null) plan = this.repository.getTrigger(triggerId)?.runPlan ?? null
+    if (plan === null && triggerId !== null) plan = this.repository.getTrigger(triggerId)?.runPlan ?? null
     if (plan === null) {
       const master = executions.find(item => item.runRole === 'master' && item.resultSummary !== null && item.resultSummary !== '')
       plan = master?.resultSummary == null ? null : this.orchestration?.parsePlan(master.resultSummary) ?? null
@@ -756,9 +836,9 @@ export class WorkflowEngine {
     // 计划拆解完成后即锁定预期总步数（拆解 + 全部子步骤 + 多步骤时的汇总），
     // 避免每起一个子 Agent 分母才 +1（从 1/2 跳到 2/3 再跳 3/4）。
     const plannedTotal = plan !== null && plan.workers.length > 0
-      ? 1 + plan.workers.length + (plan.workers.length > 1 ? 1 : 0)
+      ? Number(executions.some(e => e.runRole === 'master')) + plan.workers.length + (plan.workers.length > 1 ? 1 : 0)
       : 0
-    const effectiveTotal = Math.max(total, plannedTotal)
+    const effectiveTotal = record?.ended_at ? total : Math.max(total, plannedTotal)
     // 质检评判：取本组最后一次 synth 的产出解析。评判只是建议，引擎不会据此重跑 worker。
     let verdict: OrchestrationVerdictView | null = null
     const synth = [...executions]
@@ -789,7 +869,7 @@ export class WorkflowEngine {
   changedPaths(cardId: string): readonly string[] | null {
     const card = this.repository.getCard(cardId)
     if (card === null) return null
-    const project = this.repository.getProject(card.projectId)
+    const project = this.repository.projectForCard(card)
     if (project === null) return null
     try {
       const cwd = this.resolveExecutionCwd(card, project, {})
@@ -810,9 +890,20 @@ export class WorkflowEngine {
     cardId: string,
     instruction: string,
     options: AgentRunOptions,
-    runGroup: { readonly id: string; readonly role: 'master' | 'worker' | 'synth' },
+    runGroup: GroupOptions,
     timeoutMs?: number,
-  ): Promise<{ readonly summary: string; readonly exitCode: number | null }> {
+  ): Promise<{
+    summary: string
+    exitCode: number | null
+    executionId: string
+    sessionId: string | null
+    readFiles: number | null
+    inputTokens: number
+    outputTokens: number
+    estimated: boolean
+  }> {
+    const signal = this.runs.signal(runGroup.id)
+    signal?.throwIfAborted()
     const card = this.requireCard(cardId)
     const adapterType = options.adapterType ?? this.resolveDefaultAdapterType()
     if (this.routing !== null) {
@@ -826,8 +917,45 @@ export class WorkflowEngine {
         groupId: runGroup.id,
       })
     }
-    const result = await this.launch(card, instruction, options, null, undefined, undefined, runGroup, timeoutMs)
-    return { summary: result.summary, exitCode: result.exitCode }
+    const adapter = this.adapters.get(adapterType)
+    invariant(adapter, 'unavailable', '未注册的 CLI ' + adapterType)
+    if (runGroup.role !== 'worker' || runGroup.readOnly) {
+      const cap = capabilitiesOf(adapter)
+      invariant(cap.level !== 'C' && cap.readOnly, 'forbidden', adapterType + ' 无法保证只读')
+      options = { ...options, permissionMode: cap.readOnly }
+    }
+    const mode = options.permissionMode ?? adapter.defaultPermissionMode
+    const constrainedPi =
+      adapter.type === 'pi' && (mode === 'read-only' || (mode === 'default' && runGroup.selfCheck === 'none'))
+    invariant(constrainedPi || !isDangerousPermissionMode(mode, adapter.type), 'forbidden', '编排禁止危险权限档')
+    if (runGroup.role === 'worker' && !runGroup.readOnly && capabilitiesOf(adapter).level === 'C') {
+      const flow = this.collaboration.store.state(card.id)
+      invariant(flow?.group === runGroup.id && flow.approved, 'forbidden', '受限 CLI 需要本次计划审批')
+    }
+    const executionId = this.id()
+    const result = await this.launch(
+      card,
+      instruction,
+      options,
+      null,
+      undefined,
+      undefined,
+      { ...runGroup, executionId },
+      timeoutMs,
+    )
+    signal?.throwIfAborted()
+    const sessionId =
+      this.repository.listExecutionsByRunGroup(runGroup.id).find((e) => e.id === executionId)?.sessionId ?? null
+    return {
+      summary: result.summary,
+      exitCode: result.exitCode,
+      executionId,
+      sessionId,
+      readFiles: result.readFiles ?? null,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      estimated: result.tokenEstimated,
+    }
   }
 
   /**
@@ -838,6 +966,10 @@ export class WorkflowEngine {
     if (this.orchestration === null) return undefined
     const config = this.orchestration.readConfig(new Set(this.adapters.keys()))
     return Math.max(1, config.timeoutMinutes) * 60_000
+  }
+
+  capabilityMatrix() {
+    return [...this.adapters.values()].map(adapter=>({type:adapter.type,...capabilitiesOf(adapter)}))
   }
 
   adapterTypes(): readonly string[] {
@@ -907,6 +1039,27 @@ export class WorkflowEngine {
 
   async move(cardId: string, request: MoveCardRequest): Promise<WorkflowMoveResult> {
     const before = this.requireCard(cardId)
+    const flow = this.collaboration.store.state(cardId)
+    const replay = this.repository.getTransitionByRequestId(request.requestId)
+    if (!replay) {
+      if (request.toColumnKey==='done') this.assertMerged([before])
+      const children = before.type==='feature' ? this.repository.listSubtasks(cardId).filter(c=>c.type==='task') : []
+      if (children.length && ['test','release','done'].includes(request.toColumnKey)) {
+        const active = children.some(c => this.collaboration.store.state(c.id) || this.runs.current(c.id))
+          || this.repository.listUnsettledTriggers().some(t=>children.some(c=>c.id===t.cardId) && t.action==='run_development' && this.repository.latestExecutionForTrigger(t.id)?.status!=='succeeded')
+        invariant(!active || flow,'conflict','子任务尚未通过整体验证')
+      }
+      if (request.toColumnKey==='dev') {
+        if (before.type==='integration') invariant(this.collaboration.store.deps(cardId).every(id=>this.collaboration.store.state(id)?.phase==='merged'),'conflict','等待各仓库任务合并')
+        invariant(before.type!=='decision','conflict','决策卡需要人工处理')
+      }
+      if (before.type==='integration' && before.columnKey==='dev' && (request.toColumnKey!=='ready' || flow?.phase==='running'))throw new DomainError('conflict','请执行联调')
+    }
+    if (flow && !replay) {
+      if (request.toColumnKey === 'test' && before.columnKey === 'dev') invariant(flow.phase === 'in_acceptance','conflict','L3 验证尚未通过')
+      if (request.toColumnKey === 'release' && before.columnKey === 'test') throw new DomainError('conflict','必须先通过验收')
+      if (request.toColumnKey === 'ready') invariant(!this.runs.current(cardId),'conflict','请先停止执行')
+    }
     if (request.toColumnKey === 'dev') this.assertProjectActive(before.projectId)
     
     // T-02: 将 trigger 创建移入卡片迁移的事务中，确保提交原子性。
@@ -930,8 +1083,9 @@ export class WorkflowEngine {
     if (trigger !== null) this.dispatch(trigger)
     if (result.card.type === 'feature' && result.transition.toColumnKey === 'dev') {
       // 功能卡自身不产生触发动作；隔离意图先落到维度锚点卡，子任务调度时按链复用。
-      this.recordGitIntent(result.card, request)
-      this.scheduleFeatureTasks(result.card, request)
+      const granularity = this.granularityOf(request)
+      this.recordGitIntent(result.card, {...request,gitGranularity:granularity})
+      this.scheduleFeatureTasks(result.card, {...request,gitGranularity:granularity})
     }
     this.noteDoneReversal(result)
     this.emit({ type: 'board', projectId: result.card.projectId, cardId, payload: result })
@@ -982,7 +1136,7 @@ export class WorkflowEngine {
       if (source !== null && source.columnKey === 'test') {
         this.cards.move(source.id, {
           toColumnKey: 'release',
-          requestId: `acceptance:${card.id}:source-release`,
+          requestId: `acceptance:${card.id}:source-release:${requestId}`,
           triggeredBy: 'automatic',
         })
       }
@@ -996,7 +1150,8 @@ export class WorkflowEngine {
         this.comments.add(source.id, `[验收通过] 验收卡 #${card.cardNumber} 已通过并归档，本卡进入待发布。`)
       }
       // 验收通过后按留存策略处理工作树：干净才合并，冲突降级为人工提示，不阻塞验收。
-      this.applyWorktreeRetention(card.sourceCardId ?? cardId)
+      if (source && this.collaboration.store.state(source.id)?.phase === 'in_acceptance') this.collaboration.merge(source)
+      else this.applyWorktreeRetention(card.sourceCardId ?? cardId)
       const transition = this.recordApproval(card, requestId)
       const result: WorkflowMoveResult = {
         card: this.requireCard(card.id),
@@ -1007,6 +1162,7 @@ export class WorkflowEngine {
       this.emit({ type: 'board', projectId: card.projectId, cardId, payload: result })
       return result
     }
+    invariant(card.type !== 'refactor','conflict','请在重构面板审批目标设计和业务清单')
     invariant(card.type === 'requirement', 'validation', 'Only requirement review cards can be approved')
     this.assertProjectActive(card.projectId)
     const result = this.cards.move(cardId, { toColumnKey: 'ready', requestId, triggeredBy: 'manual' }, { approvalExit: true })
@@ -1058,8 +1214,8 @@ export class WorkflowEngine {
             requestId: `acceptance:${card.id}:source-rework:${requestId}`,
             triggeredBy: 'automatic',
           })
-          const trigger = this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume:${requestId}`)
-          this.dispatch(trigger)
+          if (this.collaboration.store.state(source.id)) this.collaboration.reject(source,feedback)
+          else this.dispatch(this.ensureTrigger(source, null, 'run_development', `acceptance:${card.id}:resume:${requestId}`))
         }
       }
       // 验收卡随驳回软归档：返工后再进待测试时复用同一张，body 刷新为本次重点。
@@ -1131,7 +1287,7 @@ export class WorkflowEngine {
     invariant(card.archivedAt === null, 'invalid_transition', 'Archived requirements cannot be converted')
     invariant(this.repository.findCardsBySource(card.id).length === 0, 'invalid_transition', 'Requirement already converted')
     invariant(card.body.trim().length > 0, 'validation', 'Requirement content is empty')
-    const project = this.repository.getProject(card.projectId)
+    const project = this.repository.projectForCard(card)
     if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: card.projectId })
     const review = this.cards.create({
       projectId: card.projectId,
@@ -1178,6 +1334,29 @@ export class WorkflowEngine {
    * 由 `releaseVersion` 按批次发布，这里刻意排除它们，避免绕开批次记录（项目卡回写、
    * 随版卡片数）把整只容器当普通卡上线。
    */
+  private assertMerged(cards: readonly Card[]) {
+    for (const card of cards) {
+      const state = this.collaboration.store.state(card.id)
+      for(const child of this.repository.listSubtasks(card.id)){
+        const childState=this.collaboration.store.state(child.id)
+        invariant(!childState || childState.phase==='merged','conflict','子任务尚未合并 #'+child.cardNumber)
+      }
+      invariant(!state || state.phase === 'merged', 'conflict', '批次内存在尚未合并的卡片 #' + card.cardNumber)
+      if (!state && card.gitBranch) {
+        const project = this.repository.projectForCard(card)!
+        const target = project.devBranch ?? this.git.defaultBase(project.path)
+        invariant(
+          target &&
+            this.git.branchExists(project.path, target) &&
+            this.git.branchExists(project.path, card.gitBranch) &&
+            this.git.aheadCount(project.path, card.gitBranch, target) === 0,
+          'conflict',
+          '分支尚未合并 #' + card.cardNumber,
+        )
+      }
+    }
+  }
+
   releaseProject(projectId: string, requestId: string, version?: string): readonly Card[] {
     const board = this.repository.getBoard(projectId)
     if (board === null) throw new DomainError('not_found', 'Project not found', { projectId })
@@ -1185,6 +1364,7 @@ export class WorkflowEngine {
     const releasable = board.cards.filter(card => (
       card.columnKey === 'release' && card.versionCardId === null && card.type !== 'version'
     ))
+    this.assertMerged(releasable)
     const released = this.repository.transaction(() => releasable.map(card => this.cards.move(card.id, {
       toColumnKey: 'done',
       requestId: `${requestId}:${card.id}`,
@@ -1212,6 +1392,7 @@ export class WorkflowEngine {
     this.assertProjectActive(versionCard.projectId)
     const board = this.repository.getBoard(versionCard.projectId)
     if (board === null) throw new DomainError('not_found', 'Project not found', { projectId: versionCard.projectId })
+    this.assertMerged(board.cards.filter(card=>card.versionCardId===versionCard.id))
     const batch = board.cards.filter(card => card.versionCardId === versionCard.id && card.columnKey === 'release')
     const released = this.repository.transaction(() => [
       this.cards.move(versionCard.id, {
@@ -1235,6 +1416,8 @@ export class WorkflowEngine {
   }
 
   async stop(cardId: string): Promise<void> {
+    const groupId = this.runs.current(cardId)
+    if (groupId) { await this.stopRunGroup(groupId); return }
     const execution = this.repository.listExecutions(cardId).find(item => item.status === 'running' || item.status === 'pending')
     if (execution === undefined) throw new DomainError('not_found', 'Card has no active execution', { cardId })
     const cancelled = this.repository.finishExecutionIfOpen(execution.id, {
@@ -1281,7 +1464,20 @@ export class WorkflowEngine {
     return open.length
   }
 
+  // Dynamic adapter registration must never run cold-start cleanup.
+  resumeRegisteredAdapter(type:string):void {
+    for (const trigger of this.repository.listUnsettledTriggers()) {
+      if ((trigger.resolvedAdapter ?? trigger.adapterType) !== type || trigger.status === 'claimed' || this.runs.current(trigger.cardId)) continue
+      this.dispatch(trigger)
+    }
+    for (const project of this.repository.listProjects()) this.collaboration.wake(project.id)
+  }
+
   recover(): void {
+    if (this.runs.busy || this.activeSessions.size || this.active.size) return
+    for (const run of this.runs.recover()) {
+      if (run.trigger_id) this.repository.settleClaimedTrigger(run.trigger_id, 'cancelled', this.now(), '重启中断')
+    }
     const openExecutions = this.repository.listOpenExecutions()
     const recoveredTriggerIds = new Set<string>()
     const recoveredCards = new Set<string>()
@@ -1300,6 +1496,7 @@ export class WorkflowEngine {
             this.interruptExecution(sibling, 'Orchestration run group interrupted by service restart')
           }
         }
+        if (this.collaboration.store.state(execution.cardId)) continue
         const groupCard = this.repository.getCard(execution.cardId)
         if (groupCard !== null) {
           this.comments.add(
@@ -1345,6 +1542,7 @@ export class WorkflowEngine {
         ? this.resumeLegacyExecution(card, execution)
         : this.resumeTriggerExecution(card, execution, trigger))
     }
+    this.collaboration.recover()
     for (const unsettled of this.repository.listUnsettledTriggers()) {
       if (recoveredTriggerIds.has(unsettled.id) || recoveredCards.has(unsettled.cardId)) continue
       const completedExecution = this.repository.latestExecutionForTrigger(unsettled.id)
@@ -1373,7 +1571,7 @@ export class WorkflowEngine {
   }
 
   private actionForTransition(card: Card, from: string, to: string): WorkflowAction | null {
-    if (card.type === 'feature') return null
+    if (['feature','refactor','integration','decision'].includes(card.type)) return null
     const column = this.repository.getColumn(card.projectId, card.columnKey)
     const configured = column?.triggerAction?.action
     if (configured === 'run_development' && from === 'ready' && to === 'dev') return configured
@@ -1389,6 +1587,9 @@ export class WorkflowEngine {
     const tasks = this.repository.listSubtasks(feature.id)
       .filter(task => task.type === 'task' && task.columnKey === 'dev')
     for (const task of tasks) {
+      if (options.gitIsolation==='worktree' && this.granularityOf(options)==='task') {
+        this.recordGitIntent(task,{gitIsolation:'worktree',gitGranularity:'task'})
+      }
       const trigger = this.ensureTrigger(task, null, 'run_development', `feature:${feature.id}:task:${task.id}:dev`, taskOptions)
       this.dispatch(trigger)
     }
@@ -1439,7 +1640,8 @@ export class WorkflowEngine {
     options: AgentRunOptions = {},
   ): WorkflowTrigger {
     const idempotencyKey = explicitKey ?? this.triggerKey(card.id, action, transitionId)
-    const requestedAdapterType = options.adapterType?.trim() || null
+    const module = this.systemHooks?.route(card)
+    const requestedAdapterType = options.adapterType?.trim() || module?.adapter || null
     const selectedAdapter = requestedAdapterType === null
       ? (card.sessionAdapterType === null ? undefined : this.adapters.get(card.sessionAdapterType))
         ?? this.adapters.get(this.resolveDefaultAdapterType())
@@ -1475,7 +1677,7 @@ export class WorkflowEngine {
     // T-03: 指纹收窄 —— 只包含用户意图（cardId、action、编排意图、显式指定的 adapter/model），
     // 移除 adapterType 与 permissionMode（它们由路由决策后再确定）。同键不同决策可以复用。
     const explicitAdapter = requestedAdapterType ?? null
-    const explicitModel = options.model?.trim() || null
+    const explicitModel = options.model?.trim() || module?.model || null
     const fingerprint = createHash('sha256')
       .update(JSON.stringify({ 
         cardId: card.id, 
@@ -1580,7 +1782,7 @@ export class WorkflowEngine {
 
   private track(promise: Promise<void>): void {
     this.active.add(promise)
-    void promise.finally(() => { this.active.delete(promise) })
+    void promise.then(() => this.active.delete(promise), () => this.active.delete(promise))
   }
 
   private async executeTrigger(trigger: WorkflowTrigger): Promise<void> {
@@ -1723,6 +1925,7 @@ export class WorkflowEngine {
     const registered = new Set(this.adapters.keys())
     const config = this.orchestration === null ? null : this.orchestration.readConfig(registered)
     if (this.orchestration === null || config === null || !config.enabled) {
+      invariant(!card.repoScope?.length,'conflict','按模块开发需要开启协同编排')
       // 降级：编排未启用时保持旧行为（单 agent 直接执行）。
       // 这是正常配置状态而非异常，**不写卡片评论** —— 否则会污染正常的讨论流。
       await this.runAgent(trigger.cardId, trigger.action as 'run_development' | 'conversation', options, trigger.id, recoveryExecution)
@@ -1735,60 +1938,48 @@ export class WorkflowEngine {
         throw new DomainError('conflict', 'Daily token budget exceeded', { limit: budget.limit, used: budget.used })
       }
     }
-    const writeClass = trigger.writeClass ?? (this.routing === null ? 'code-write' : this.routing.writeClassFor(this.routing.derivePurpose(trigger.action as WorkflowAction, card)))
-    const modes = this.orchestrationModes(config.masterAdapter)
-    // worker 的默认 CLI 取「用途映射」而不是路由解析结果：
-    // 路由解析出的是**这张卡该用谁**（含会话优先、显式指定等），它是给单 agent 路径用的；
-    // 编排场景下 worker 该用「这个用途配了谁」，没配就交给 master 在计划里指定，
-    // 再不济才回落到全局默认。这样「没配用途」不会强行把 master 的 CLI 塞给 worker。
-    const purposeAdapter = this.routing === null
-      ? null
-      : this.routing.purposeAdapterFor(this.routing.derivePurpose(trigger.action as WorkflowAction, card))
-    const fullConfig: OrchestrationRuntimeConfig = {
-      ...config,
-      ...modes,
-      writeClass,
-      inheritedAdapter: purposeAdapter ?? options.adapterType ?? null,
-      inheritedModel: options.model ?? null,
-      // 用户显式指定了 CLI（trigger 上冻结的请求值）时锁定，Master 不得改派。
-      lockedAdapter: trigger.adapterType !== null && trigger.adapterType !== ''
-        ? (trigger.resolvedAdapter ?? trigger.adapterType)
-        : null,
-    }
-    const groupId = this.id()
-    // 运行组与 trigger 绑定：恢复时按组整批重排（文档 §10）。
-    const plan = trigger.runPlan ?? await this.orchestration.plan(card, groupId, fullConfig)
-    if (trigger.runPlan === null) {
-      this.repository.updateTriggerRouting(trigger.id, {
-        resolvedAdapter: trigger.resolvedAdapter,
-        resolvedModel: trigger.resolvedModel,
-        routingState: trigger.routingState,
-        decisionId: trigger.decisionId,
-        runPlan: JSON.stringify(plan),
-        writeClass,
-        updatedAt: this.now(),
-      })
-    }
-    const outcome = await this.orchestration.execute(card, groupId, plan, fullConfig, writeClass)
-    const hasFailed = outcome.workers.some(worker => worker.status === 'failed')
-    const hasSucceeded = outcome.workers.some(worker => worker.status === 'succeeded')
-    if (hasFailed && !hasSucceeded) {
-      const reasons = outcome.workers
-        .filter(worker => worker.status === 'failed')
-        .map(worker => `${worker.key}: ${worker.summary ?? 'failed'}`)
-        .join('; ')
-      throw new Error(`Orchestration failed: ${reasons}`)
-    }
-    if (outcome.synthesis !== null && outcome.synthesis !== '') {
-      this.applyMemoryWrites(card.projectId, outcome.synthesis)
-    }
-    if (trigger.action === 'run_development') {
-      this.autoCommitIfEnabled(card, options)
-      await this.completeDevelopment(
-        card.id,
-        recoveryExecution?.id ?? this.repository.listExecutions(card.id)[0]?.id ?? groupId,
+    invariant(this.adapters.size || this.collaboration.store.state(card.id)?.pendingL3,'unavailable','No Agent adapter is configured')
+    const cfg = this.collaboration.config.get(card.projectId, card.id)
+    const flow = this.collaboration.store.state(card.id)
+    const duration = flow?.started ? this.runs.elapsed(card.id, flow.started) : 0
+    const remaining = Math.min(cfg.timeoutMinutes, config.timeoutMinutes) - duration / 60000
+    const run = this.runs.start(
+      card.id,
+      null,
+      trigger.id,
+      trigger.id,
+      Math.max(remaining, 1 / 60000),
+      (id, signal) => this.collaboration.run(card, options, id, signal),
+      (id) => this.stopRunGroup(id),
+    )
+    try {
+      await run.done
+    } catch (error) {
+      // 失败阶段由协同状态机负责恢复，旧触发器不可自动重放整组。
+      this.repository.settleClaimedTrigger(
+        trigger.id,
+        'cancelled',
+        this.now(),
+        error instanceof Error ? error.message : String(error),
       )
+      throw error
+    } finally {
+      this.collaboration.wake(card.projectId)
     }
+  }
+
+  async suggestSplit(id:string): Promise<Part[]> {
+    const card=this.collaboration.store.card(id)
+    invariant(card.type==='task'||card.type==='feature','validation','请选择功能卡或任务卡')
+    this.assertIdle(id)
+    let parts:Part[]=[]
+    const run=this.runs.start(id,null,'split',null,10,async (group,signal)=>{
+      parts=await this.collaboration.suggest(card,group,signal)
+      return {groupId:group,planOnly:true,plan:{goal:card.title,workers:[],synthesis:''},workers:[],synthesis:null}
+    },group=>this.stopRunGroup(group))
+    this.track(run.done.then(()=>{},()=>{}))
+    await run.done
+    return parts
   }
 
   private createAcceptance(sourceCardId: string): Card {
@@ -1798,7 +1989,7 @@ export class WorkflowEngine {
       if (existing.columnKey === 'dev') {
         return this.cards.move(existing.id, {
           toColumnKey: 'test',
-          requestId: `acceptance:${existing.id}:retest`,
+          requestId: `acceptance:${existing.id}:retest:${this.id()}`,
           triggeredBy: 'automatic',
         }).card
       }
@@ -1858,7 +2049,10 @@ export class WorkflowEngine {
     for (const item of this.cards.checklist(acceptanceCardId)) {
       this.cards.deleteChecklistItem(acceptanceCardId, item.id)
     }
-    const titles = parseAcceptanceCriteria(source.acceptanceCriteria)
+    const titles = this.collaboration.store.state(source.id)
+      ? [source,...this.repository.listSubtasks(source.id)].flatMap(c=>this.collaboration.store.items(c)
+          .filter(x=>x.type==='manual'||(!x.executable&&x.type!=='command')).map(x=>x.check.slice(0,500)))
+      : parseAcceptanceCriteria(source.acceptanceCriteria)
     for (const title of titles.length > 0 ? titles : ['核对执行结果与验收标准，未引入明显回归']) {
       this.cards.addChecklistItem(acceptanceCardId, title, 'agent')
     }
@@ -1897,7 +2091,7 @@ export class WorkflowEngine {
     const current = this.repository.getCard(card.id) ?? card
     const isolated = current.worktreePath !== null
     if (!isolated && this.repository.getSetting(GIT_AUTO_COMMIT_NON_WORKTREE_KEY) !== 'true') return
-    const project = this.repository.getProject(current.projectId)
+    const project = this.repository.projectForCard(current)
     if (project === null || !this.git.isRepo(project.path)) return
     let cwd: string
     try {
@@ -2364,7 +2558,7 @@ export class WorkflowEngine {
    * 链断裂逐级回退，最坏落到卡片自身。
    */
   private gitAnchorFor(card: Card, granularity: GitSplitGranularity): Card {
-    if (granularity === 'task') return card
+    if (granularity === 'task' || (card.repoScope?.length && !card.parentCardId)) return card
     const parent = card.parentCardId === null ? null : this.repository.getCard(card.parentCardId)
     if (granularity === 'feature') return parent ?? card
     const viaParent = parent?.sourceCardId != null ? this.repository.getCard(parent.sourceCardId) : null
@@ -2376,7 +2570,7 @@ export class WorkflowEngine {
   private granularityOf(options: AgentRunOptions): GitSplitGranularity {
     if (options.gitGranularity !== undefined) return options.gitGranularity
     const configured = this.repository.getSetting(GIT_SPLIT_GRANULARITY_KEY)
-    return configured === 'feature' || configured === 'document' ? configured : 'task'
+    return configured === 'task' || configured === 'document' ? configured : 'feature'
   }
 
   /**
@@ -2389,6 +2583,7 @@ export class WorkflowEngine {
     while (current !== null && !seen.has(current.id)) {
       if (current.gitBranch !== null || current.worktreePath !== null) return current
       seen.add(current.id)
+      if (current.repoScope?.length && !current.parentCardId) break
       const nextId: string | null = current.parentCardId ?? current.sourceCardId
       current = nextId === null ? null : this.repository.getCard(nextId)
     }
@@ -2418,7 +2613,7 @@ export class WorkflowEngine {
     if (card === null) return
     const owner = this.gitOwnerOf(card)
     if (owner.gitBranch === null) return
-    const project = this.repository.getProject(card.projectId)
+    const project = this.repository.projectForCard(card)
     if (project === null || !this.git.isRepo(project.path)) return
     const target = project.devBranch ?? this.git.defaultBase(project.path)
     if (target === null || target === owner.gitBranch) return
@@ -2471,7 +2666,7 @@ export class WorkflowEngine {
     recoveryExecution?: Execution,
     review?: { batchId: string; role: 'audit' | 'arbiter'; concurrent: boolean },
     /** 编排执行组：worker/synth 共享同一组 id，并标注角色，供组级停止与前端分流。 */
-    runGroup?: { id: string; role: 'master' | 'worker' | 'synth' },
+    runGroup?: GroupOptions,
     /** 超时（毫秒）。到点停止 CLI 并判 failed；省略表示不设上限（手动执行路径）。 */
     timeoutMs?: number,
   ): Promise<AgentResult> {
@@ -2480,9 +2675,18 @@ export class WorkflowEngine {
         ?? this.adapters.values().next().value as AgentAdapter | undefined
       : this.adapters.get(recoveryExecution.adapterType)
     if (adapter === undefined) throw new DomainError('unavailable', 'No Agent adapter is configured')
-    const project = this.repository.getProject(card.projectId)
+    const project = this.repository.projectForCard(card)
     if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: card.projectId })
-    const cwd = this.resolveExecutionCwd(card, project, options)
+    const readOnlyScope = (card.repoScope?.length ?? 0)>1 || card.type==='integration' || card.type==='refactor'
+    if(readOnlyScope){
+      const cap=capabilitiesOf(adapter)
+      invariant(cap.level!=='C' && cap.readOnly,'forbidden','跨仓库规划和联调卡只允许只读会话')
+      options={...options,permissionMode:cap.readOnly}
+    }
+    const signal = runGroup ? this.runs.signal(runGroup.id) : undefined
+    const groupId = runGroup?.id
+    if (!runGroup) invariant(!this.runs.current(card.id), 'conflict', '该卡正在编排')
+    const cwd = runGroup?.cwd ?? this.resolveExecutionCwd(card, project, options)
     // 批次内的并行审计共用一张卡片，跳过"卡片已有活跃执行"的门禁。
     // 编排组内的 worker/synth 同理：它们按设计就要在同一张卡上并发。
     if (recoveryExecution === undefined && review?.concurrent !== true && runGroup === undefined) {
@@ -2494,7 +2698,7 @@ export class WorkflowEngine {
     }
     const resolvedPermissionMode = options.permissionMode ?? adapter.defaultPermissionMode
     const runtimeNote = `# 本次运行环境\n- CLI：${adapter.type}（权限档位：${resolvedPermissionMode ?? 'default'}）\n- 工作目录：${cwd}`
-    const contextPackage = recoveryExecution === undefined ? this.knowledge.context(card.id) : null
+    const contextPackage = recoveryExecution === undefined ? this.knowledge.context(card.id, !!readOnlyScope || runGroup?.cwd !== undefined) : null
     // 方案 1：非项目审查时，零耗时预提取卡片提到的关键代码片段与大文件符号行号索引。
     const codeBrief = recoveryExecution === undefined && card.type !== 'project'
       ? extractCodeContextBrief(cwd, `${card.title}\n${card.body}\n${card.acceptanceCriteria}\n${instruction}`)
@@ -2503,6 +2707,7 @@ export class WorkflowEngine {
       ? [
           contextPackage!.prompt,
           runtimeNote,
+          this.systemHooks?.prompt(card) ?? '',
           ...(codeBrief === '' ? [] : [codeBrief]),
           `# Execution Instruction\n\n${instruction}`,
         ].join('\n\n')
@@ -2524,6 +2729,7 @@ export class WorkflowEngine {
       title: card.title,
       instruction,
       acceptanceCriteria: card.acceptanceCriteria,
+      ...(runGroup?.selfCheck ? { selfCheck:runGroup.selfCheck } : {}),
       ...((options.permissionMode ?? adapter.defaultPermissionMode) === undefined
         ? {}
         : { permissionMode: options.permissionMode ?? adapter.defaultPermissionMode }),
@@ -2537,7 +2743,7 @@ export class WorkflowEngine {
       && card.sessionId !== null
       && card.sessionAdapterType === adapter.type
     const execution = recoveryExecution ?? this.repository.insertExecution({
-      id: this.id(),
+      id: runGroup?.executionId ?? this.id(),
       cardId: card.id,
       triggerId,
       sessionId: canResumeCardSession ? card.sessionId : null,
@@ -2563,7 +2769,7 @@ export class WorkflowEngine {
       if (event.type === 'stdout' && firstTokenAt === null && event.text.trim() !== '') {
         firstTokenAt = this.now()
       }
-      if (event.type === 'session') {
+      if (event.type === 'session' && !signal?.aborted) {
         this.repository.updateExecutionSession(execution.id, event.sessionId, 'running')
         // 组内执行不回写卡片会话（见上：编排会话是编排私有的）。
         if (runGroup === undefined && this.isRealCliSessionId(event.sessionId, adapter.type)) {
@@ -2588,11 +2794,15 @@ export class WorkflowEngine {
     }
     let handle
     try {
-      const rawResumeId = recoveryExecution?.sessionId ?? (canResumeCardSession ? card.sessionId : null)
+      const rawResumeId = readOnlyScope ? null : runGroup?.session ?? recoveryExecution?.sessionId ?? (canResumeCardSession ? card.sessionId : null)
       const resumeSessionId = this.isRealCliSessionId(rawResumeId, adapter.type) ? rawResumeId : null
       handle = resumeSessionId === null
         ? await adapter.run(task, cwd, context, onEvent)
         : await this.resumeOrRun(adapter, resumeSessionId, task, cwd, context, onEvent)
+      if (signal?.aborted) {
+        await this.stopAndWait(adapter, handle.sessionId)
+        signal.throwIfAborted()
+      }
       this.repository.updateExecutionSession(execution.id, handle.sessionId, 'running')
       // 组内执行不写回卡片的会话字段；同时过滤 ProcessAgentAdapter 的临时占位 *-local-* ID。
       if (runGroup === undefined && this.isRealCliSessionId(handle.sessionId, adapter.type)) {
@@ -2604,21 +2814,27 @@ export class WorkflowEngine {
       // 实测出现过 master 连续挂 12 分钟、worker 挂 30 分钟的情况。
       let result = timeoutMs === undefined
         ? await handle.completed
-        : await this.withTimeout(adapter, handle, timeoutMs)
+        : await this.withTimeout(adapter, handle, timeoutMs, signal,groupId)
+      signal?.throwIfAborted()
       if (resumeSessionId !== null && result.exitCode !== 0 && this.isResumeSessionMissingError(null, result.summary)) {
         // CLI 本地会话已失效：清掉旧 session 并以完整上下文（fullPrompt）降级重跑一次。
         if (runGroup === undefined) {
           this.repository.updateCardExecution(card.id, null, context.frozenContext, this.now(), adapter.type)
         }
         const fallbackContext: AgentContext = { frozenContext: context.frozenContext, prompt: fullPrompt }
+        signal?.throwIfAborted()
         handle = await adapter.run(task, cwd, fallbackContext, onEvent)
+        if (signal?.aborted) {
+          await this.stopAndWait(adapter, handle.sessionId)
+          signal.throwIfAborted()
+        }
         this.repository.updateExecutionSession(execution.id, handle.sessionId, 'running')
         if (runGroup === undefined && this.isRealCliSessionId(handle.sessionId, adapter.type)) {
           this.repository.updateCardExecution(card.id, handle.sessionId, context.frozenContext, this.now(), adapter.type)
         }
         result = timeoutMs === undefined
           ? await handle.completed
-          : await this.withTimeout(adapter, handle, timeoutMs)
+          : await this.withTimeout(adapter, handle, timeoutMs, signal,groupId)
       }
       const timedOut = result.exitCode === TIMEOUT_EXIT_CODE
       if (timedOut) {
@@ -2650,7 +2866,7 @@ export class WorkflowEngine {
       // 非零退出语义明确（就是失败），不能套用这条容错 —— 那会把真实的
       // 审查失败误判成成功（实测打断过既有测试）。
       const failedByContent = /(失败|报错|未通过|编译错误|构建中断|\bfailed\b|\berror\b)/i.test(result.summary)
-      const substantive = runGroup !== undefined
+      const substantive = runGroup !== undefined && !runGroup.cwd
         && result.exitCode !== 0
         && !failedByContent
         && hasSubstantiveOutput(result.summary)
@@ -2677,7 +2893,8 @@ export class WorkflowEngine {
         endedAt: this.now(),
       })
       this.emit({ type: 'execution', projectId: card.projectId, cardId: card.id, payload: completed })
-      return completed.status === 'cancelled' ? { ...result, exitCode: null } : result
+      if (completed.status === 'cancelled') return { ...result, exitCode: null }
+      return substantive && !runGroup?.cwd ? { ...result, exitCode: 0 } : result
     } catch (error) {
       const failed = this.repository.finishExecutionIfOpen(execution.id, {
         status: 'failed',
@@ -2850,7 +3067,8 @@ export class WorkflowEngine {
       const siblings = this.repository.listSubtasks(parent.id).filter(task => task.type === 'task')
       const allDone = siblings.every(task => {
         if (task.id === cardId) return true
-        return this.repository.listExecutions(task.id)[0]?.status === 'succeeded'
+        const flow=this.collaboration.store.state(task.id)
+        return flow ? flow.phase==='in_acceptance' : this.repository.listExecutions(task.id)[0]?.status === 'succeeded'
       })
       if (!allDone) return
       await this.move(parent.id, {
@@ -2904,42 +3122,52 @@ export class WorkflowEngine {
     for (const listener of [...this.listeners]) listener(event)
   }
 
-  /**
-   * 给一次执行加超时：到点调用 `adapter.stop()`，等进程实际退出后返回带超时标记的结果。
-   *
-   * 不抛异常 —— 抛异常会让调用方走 catch 分支覆盖掉「超时」这个更精确的原因。
-   * 返回的 `exitCode` 用哨兵值，调用方据此区分「超时」与「普通失败」。
-   */
+  private async stopAndWait(adapter: AgentAdapter, sessionId: string) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        adapter.stop(sessionId),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 11_000)
+        }),
+      ])
+    } catch {
+      /* 停止失败也不能把超时记录改成正常完成 */
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   private async withTimeout(
     adapter: AgentAdapter,
     handle: AgentSessionHandle,
     timeoutMs: number,
-  ): Promise<AgentResult & { readonly exitCode: number }> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeout = new Promise<AgentResult>((resolve) => {
-      timer = setTimeout(() => {
-        // 先停进程并等它真正退出，再返回超时结果：调用方随后会释放写入许可、
-        // 派发下一次执行，提前返回会让残留进程与下一次写入同时改同一目录。
-        void adapter.stop(handle.sessionId)
-          .catch(() => {})
-          .then(() => {
-            resolve({
-              summary: 'timed out',
-              exitCode: TIMEOUT_EXIT_CODE,
-              inputTokens: 0,
-              outputTokens: 0,
-              tokenEstimated: true,
-            })
-          })
-      }, timeoutMs)
-    })
+    signal?: AbortSignal,
+    groupId?: string,
+  ): Promise<AgentResult> {
+    // 先锁定截止时间的结果，再停止并等待。停止过程中到达的正常退出不能赢得竞争。
+    const deadline = Promise.withResolvers<'timeout' | 'cancel'>()
+    const timer = setTimeout(() => deadline.resolve('timeout'), Math.min(2147483647, timeoutMs))
+    const cancel = () => deadline.resolve('cancel')
+    signal?.addEventListener('abort', cancel, { once: true })
     try {
-      // 超时胜出后若底层进程随后 reject，吞掉迟到的 rejection 避免 UnhandledPromiseRejection。
-      void handle.completed.catch(() => {})
-      const settled = await Promise.race([handle.completed, timeout])
-      return settled as AgentResult & { readonly exitCode: number }
+      const outcome = await Promise.race([handle.completed, deadline.promise])
+      if (outcome === 'timeout') {
+        await this.stopAndWait(adapter, handle.sessionId)
+        return {
+          summary: 'timed out',
+          exitCode: TIMEOUT_EXIT_CODE,
+          inputTokens: 0,
+          outputTokens: 0,
+          tokenEstimated: true,
+        }
+      }
+      if (outcome === 'cancel') throw signal?.reason
+      return outcome
     } finally {
-      if (timer !== undefined) clearTimeout(timer)
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      if (groupId && signal?.aborted) await this.stopping.get(groupId)
     }
   }
 }

@@ -23,7 +23,7 @@ function fakeAdapter(type: string, calls: Call[], output: (instruction: string) 
   })
   return {
     type,
-    permissionModes: ['default'],
+    permissionModes: ['default', 'read-only'],
     defaultPermissionMode: 'default',
     silentModes: { review: 'default', write: 'default' },
     async run(task) { calls.push({ adapter: type, instruction: task.instruction, ...(task.model === undefined ? {} : { model: task.model }) }); return make(task.instruction) },

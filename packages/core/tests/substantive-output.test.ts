@@ -44,7 +44,7 @@ function adapterWith(workerSummary: string, workerExit: number): AgentAdapter {
     : handle(workerSummary, workerExit)
   return {
     type: 'exit1-cli',
-    permissionModes: ['default'],
+    permissionModes: ['default', 'read-only'],
     defaultPermissionMode: 'default',
     silentModes: { review: 'default', write: 'default' },
     async run(task) { return pick(task.instruction) },

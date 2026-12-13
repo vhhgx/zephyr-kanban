@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 export * from './application/collaboration-config.js'
 export * from './application/collaboration-store.js'
+export * from './application/collaboration-engine.js'
 export * from './application/verification.js'
 export * from './application/card-service.js'
 export * from './application/auth-service.js'
@@ -106,7 +107,7 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
   for (const entry of report.skipped) console.warn(`[zephyr-kanban] 目录迁移跳过 ${entry}`)
   // 路由服务必须先于 workflow 的首次执行注入，否则 pending_route 不会被消费。
   const routing = new RoutingService(repository, now, newId)
-  const workflow = new WorkflowEngine(repository, cards, comments, knowledge, documents, { ...dependencies, executionOutput })
+  const workflow = new WorkflowEngine(repository, cards, comments, knowledge, documents, database, filename === ':memory:' ? null : dirname(resolve(filename)), { ...dependencies, executionOutput })
   workflow.attachRoutingService(routing)
   // 编排服务需要引擎作为执行器（launchWorker）——双向引用用 setter 断开构造环。
   // 权限档清单用 getter 惰性读取：适配器是后续 registerAdapter 注册的，构造期还拿不到。
@@ -139,7 +140,8 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
     requirementSessions,
     routing,
     orchestration,
-    close: () => database.close(),
+    close: () => { workflow.collaboration.close(); database.close() },
   }
+  workflow.systemHooks = system
   return core
 }

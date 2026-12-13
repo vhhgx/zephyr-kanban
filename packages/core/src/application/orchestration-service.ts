@@ -1,3 +1,4 @@
+import { parseBlock } from './collaboration-config.js'
 import type { Card } from '../domain/card.js'
 import type { AgentRunOptions } from '../domain/agent.js'
 import type { RunPlan, RunWorker } from '../domain/execution.js'
@@ -5,8 +6,7 @@ import type { WriteClass } from '../domain/routing.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { RoutingService } from './routing-service.js'
 import type { OrchestrationRuntimeConfig } from './workflow-engine.js'
-import { hasSubstantiveOutput } from './workflow-engine.js'
-import { outOfScope, scopesOverlap } from './path-scope.js'
+import { outOfScope } from './path-scope.js'
 import { DANGEROUS_PERMISSION_MODES } from './settings-service.js'
 import { extractReferencedFilePaths } from './code-context-extractor.js'
 
@@ -25,10 +25,10 @@ export interface OrchestrationExecutor {
     cardId: string,
     instruction: string,
     options: AgentRunOptions,
-    runGroup: { readonly id: string; readonly role: 'master' | 'worker' | 'synth' },
+    runGroup: { readonly id: string; readonly role: 'master' | 'worker' | 'synth'; readonly readOnly?: boolean },
     /** 超时（毫秒）。到点由执行器停止 CLI 并令本次返回非 0，不再无限等待。 */
     timeoutMs?: number,
-  ): Promise<{ readonly summary: string; readonly exitCode: number | null }>
+  ): Promise<{ readonly summary: string; readonly exitCode: number | null; readonly executionId: string }>
   /**
    * 执行目录里实际被改动的文件（含未跟踪）。非 git 仓库返回 null。
    * 用于文档写入的事后越界核对 —— prompt 的约束不可信，必须看实际改动。
@@ -335,21 +335,9 @@ export class OrchestrationService {
       else readOnly.push(worker)
     }
 
-    // 并行部分：只读全家 + 独立工作树隔离的互不重叠文档写入者；
-    // 共享同一工作目录的非隔离 doc-write 每次仅放 1 个，避免事后 git status 核对互相污染。
-    const parallel: RunWorker[] = [...readOnly]
-    const acceptedScopes: string[][] = []
-    let nonIsolatedDocWriterQueued = false
-    for (const writer of docWriters) {
-      const isolated = writer.gitIsolation === 'worktree'
-      if (!isolated && nonIsolatedDocWriterQueued) continue
-      const scope = this.scopeOf(writer)
-      const overlaps = acceptedScopes.some(existing => scopesOverlap(existing, scope))
-      if (overlaps) continue // 与已接受的写入者冲突，留到下一轮
-      acceptedScopes.push([...scope])
-      if (!isolated) nonIsolatedDocWriterQueued = true
-      parallel.push(writer)
-    }
+    // 调试入口没有步骤级独立检出，任何写入都必须串行。协同执行流才会分配隔离工作树。
+    const parallel = readOnly
+    if (docWriters[0]) parallel.push(docWriters[0])
 
     // code-write 只放一个，且必须排在并行部分之后单独跑 —— 保证写入期间无并发读者干扰。
     if (parallel.length > 0) {
@@ -441,13 +429,8 @@ export class OrchestrationService {
         adapterType: adapter,
         ...(model === undefined || model === null ? {} : { model }),
         ...(permissionMode === undefined ? {} : { permissionMode }),
-      }, { id: groupId, role: 'worker' }, workerTimeoutMs)
-      // 「产出完整但非零退出」按成功处理：codex 等 CLI 会因宿主 MCP 授权失败
-      // 而非零退出，而错误只在 stderr、不进 summary，因此不能靠关键词判断。
-      // 判据与执行器保持一致：无失败自述 + 有实质产出。
-      const failedByContent = /(失败|报错|未通过|编译错误|构建中断|\bfailed\b|\berror\b)/i.test(result.summary)
+      }, { id: groupId, role: 'worker', readOnly: effectiveWriteClass === 'read-only' }, workerTimeoutMs)
       const ok = result.exitCode === 0
-        || (result.exitCode !== null && !failedByContent && hasSubstantiveOutput(result.summary))
       // 超时以 exitCode !== 0 返回，执行器已把记录标成 failed 并给出原因。
       if (!ok && result.summary.includes('超时')) {
         this.addComment(card.id, `[编排] worker ${worker.key} 超时，已停止：${result.summary}`, 'system')
@@ -467,7 +450,7 @@ export class OrchestrationService {
             key: worker.key,
             status: 'failed',
             summary: `越界写入：${violations2.join('、')}`,
-            executionId: null,
+            executionId: result.executionId,
           }
         }
       }
@@ -475,7 +458,7 @@ export class OrchestrationService {
         key: worker.key,
         status: ok ? 'succeeded' : 'failed',
         summary: result.summary,
-        executionId: null,
+        executionId: result.executionId,
       }
     } catch (error) {
       return {
@@ -576,7 +559,7 @@ export class OrchestrationService {
     if (match === null || match[1] === undefined) return null
     let raw: unknown
     try {
-      raw = JSON.parse(match[1])
+      raw = parseBlock(output,'VERDICT')
     } catch {
       return null
     }
@@ -603,7 +586,7 @@ export class OrchestrationService {
     if (match === null || match[1] === undefined) return null
     let raw: unknown
     try {
-      raw = JSON.parse(match[1])
+      raw = parseBlock(output,'RUN_PLAN')
     } catch {
       return null
     }
@@ -628,6 +611,8 @@ export class OrchestrationService {
       if (typeof entry.instruction !== 'string' || entry.instruction.trim() === '') return null
       if (typeof entry.adapter !== 'string' || entry.adapter.trim() === '') return null
       if (typeof entry.acceptanceCriteria !== 'string') return null
+      if (entry.gitIsolation !== undefined && !['worktree', 'none'].includes(String(entry.gitIsolation))) return null
+      if (entry.writeClass !== undefined && !WRITE_CLASS_VALUES.has(String(entry.writeClass))) return null
       keys.add(entry.key)
       workers.push({
         key: entry.key,
