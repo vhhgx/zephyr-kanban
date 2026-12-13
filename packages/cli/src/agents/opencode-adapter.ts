@@ -62,7 +62,7 @@ export class OpencodeAdapter extends ProcessAgentAdapter {
     const mode = task.permissionMode ?? this.permissionMode
     return {
       OPENCODE_DISABLE_AUTOUPDATE: 'true',
-      ...(mode === 'read-only' ? { OPENCODE_PERMISSION: READ_ONLY_PERMISSION } : {}),
+      ...(mode === 'read-only' ? { OPENCODE_PERMISSION: READ_ONLY_PERMISSION } : task.selfCheck==='none'?{OPENCODE_PERMISSION:JSON.stringify({bash:'deny'})}:{}),
     }
   }
 }

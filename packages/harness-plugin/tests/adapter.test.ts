@@ -113,6 +113,14 @@ describe('HarnessAgentAdapter', () => {
     expect(response.status).toBe(200)
     const messages = (await response.text()).trim().split('\n').map(line => JSON.parse(line) as { kind: string })
     expect(messages.map(message => message.kind)).toEqual(['event', 'event', 'event', 'event', 'result'])
+    for (const body of [{}, { sessionId: '' }, { all: false }, { all: true, sessionId: 'dsh-session' }]) {
+      const invalid = await fetch(`${base}/stop`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer bridge-secret', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      expect(invalid.status).toBe(400)
+    }
     const stop = await fetch(`${base}/stop`, {
       method: 'POST',
       headers: { authorization: 'Bearer bridge-secret', 'content-type': 'application/json' },

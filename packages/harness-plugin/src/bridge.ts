@@ -210,12 +210,18 @@ export function makeHarnessBridgeRoutes(
         if (value === null || (value.sessionId !== undefined && typeof value.sessionId !== 'string')) {
           return writeJson(response, 400, { error: 'invalid-request' })
         }
-        sessionId = typeof value.sessionId === 'string' && value.sessionId !== '' ? value.sessionId : undefined
+        if (value.all === true && value.sessionId === undefined) {
+          await adapter.stopAll()
+          return writeJson(response, 200, { stopped: true })
+        }
+        if (typeof value.sessionId !== 'string' || !value.sessionId.trim() || value.all !== undefined) {
+          return writeJson(response, 400, { error: 'stop-target-required' })
+        }
+        sessionId = value.sessionId
       } catch {
         return writeJson(response, 400, { error: 'invalid-request' })
       }
-      if (sessionId === undefined) await adapter.stopAll()
-      else await adapter.stop(sessionId)
+      await adapter.stop(sessionId)
       writeJson(response, 200, { stopped: true })
     },
   }

@@ -81,7 +81,7 @@ export class CodexAdapter extends ProcessAgentAdapter {
     const imageArgs = extractAttachmentImagePaths(context.prompt).flatMap(file => ['-i', file])
     return {
       command: this.executable,
-      args: ['exec', '--json', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...this.modelArgs(task), ...imageArgs, ...this.extraArgs, ...(stdinPrompt ? ['-'] : [context.prompt])],
+      args: ['exec', '--json', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...(task.selfCheck === 'none' ? ['--disable', 'shell_tool'] : []), ...this.modelArgs(task), ...imageArgs, ...this.extraArgs, ...(stdinPrompt ? ['-'] : [context.prompt])],
       ...(stdinPrompt ? { stdin: context.prompt } : {}),
     }
   }
@@ -91,7 +91,7 @@ export class CodexAdapter extends ProcessAgentAdapter {
     const imageArgs = extractAttachmentImagePaths(context.prompt).flatMap(file => ['-i', file])
     return {
       command: this.executable,
-      args: ['exec', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...this.modelArgs(task), ...this.extraArgs, 'resume', '--json', ...imageArgs, sessionId, ...(stdinPrompt ? ['-'] : [context.prompt])],
+      args: ['exec', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...(task.selfCheck === 'none' ? ['--disable', 'shell_tool'] : []), ...this.modelArgs(task), ...this.extraArgs, 'resume', '--json', ...imageArgs, sessionId, ...(stdinPrompt ? ['-'] : [context.prompt])],
       ...(stdinPrompt ? { stdin: context.prompt } : {}),
     }
   }

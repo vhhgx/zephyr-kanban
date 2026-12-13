@@ -13,7 +13,7 @@ import { CommandCodeAdapter } from '../src/agents/command-code-adapter.js'
 import { HarnessBridgeAdapter } from '../src/agents/harness-bridge-adapter.js'
 import { KimiAdapter } from '../src/agents/kimi-adapter.js'
 import { parseAgyModels } from '../src/agents/model-catalog.js'
-import { parseNodeShim, pickWindowsExecutable, toWindowsShellInvocation } from '../src/agents/process-adapter.js'
+import { ProcessAgentAdapter, parseNodeShim, pickWindowsExecutable, toWindowsShellInvocation } from '../src/agents/process-adapter.js'
 import { OpencodeAdapter } from '../src/agents/opencode-adapter.js'
 import { PiAdapter } from '../src/agents/pi-adapter.js'
 import { QoderAdapter } from '../src/agents/qoder-adapter.js'
@@ -264,7 +264,7 @@ describe('CLI Agent adapters', () => {
 
     const readOnly = new PiAdapter({ executable: filename, permissionMode: 'read-only' })
     const readOnlyRun = await readOnly.run(task, directory, context, () => {})
-    expect((await readOnlyRun.completed).summary).toContain(JSON.stringify(['--mode', 'json', '--tools', 'read,grep,find,ls', 'stable prompt']))
+    expect((await readOnlyRun.completed).summary).toContain(JSON.stringify(['--mode', 'json', '--no-mcp', '--tools', 'read,grep,find,ls', 'stable prompt']))
 
     const resumed = await adapter.resume('pi-session-1', task, directory, context, () => {})
     expect((await resumed.completed).summary).toContain(JSON.stringify(['--mode', 'json', '--session', 'pi-session-1', 'stable prompt']))
@@ -663,3 +663,49 @@ describe('CLI Agent adapters', () => {
     expect(resumedResult.summary).toContain('--resume qd-sess-9')
   })
 })
+
+it.skipIf(process.platform === 'win32')(
+  'waits for the targeted child to exit and leaves other sessions alive',
+  async () => {
+    class Sample extends ProcessAgentAdapter {
+      readonly type = 'delayed'
+      protected runInvocation() {
+        return {
+          command: process.execPath,
+          args: [
+            '-e',
+            'process.on("SIGTERM",()=>setTimeout(()=>{require("fs").writeFileSync("exited","ok");process.exit(0)},100));console.log("started");setInterval(()=>{},1000)',
+          ],
+        }
+      }
+      protected resumeInvocation() {
+        return this.runInvocation()
+      }
+      protected parseSessionId() {
+        return null
+      }
+    }
+    const adapter = new Sample()
+    const run = async () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'zk-stop-'))
+      directories.push(cwd)
+      const ready = Promise.withResolvers<void>()
+      const child = await adapter.run(task, cwd, context, (e) => {
+        if (e.type === 'stdout') ready.resolve()
+      })
+      await ready.promise
+      return { child, file: join(cwd, 'exited') }
+    }
+    try {
+      const [a, b] = await Promise.all([run(), run()])
+      await adapter.stop(a.child.sessionId)
+      expect(existsSync(a.file)).toBe(true)
+      expect(existsSync(b.file)).toBe(false)
+      await adapter.stop(b.child.sessionId)
+      expect(existsSync(b.file)).toBe(true)
+      await Promise.all([a.child.completed, b.child.completed])
+    } finally {
+      await adapter.stopAll()
+    }
+  },
+)

@@ -71,7 +71,7 @@ export class PiAdapter extends ProcessAgentAdapter {
 
   private permissionArgs(task: AgentTask): readonly string[] {
     const mode = task.permissionMode ?? this.permissionMode
-    return mode === 'read-only' ? ['--tools', 'read,grep,find,ls'] : []
+    return mode === 'read-only' ? ['--no-mcp', '--tools', 'read,grep,find,ls'] : task.selfCheck === 'none' ? ['--no-mcp','--tools','read,grep,find,ls,edit,write'] : []
   }
 
   private modelArgs(task: AgentTask): readonly string[] {

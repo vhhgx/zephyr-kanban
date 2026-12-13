@@ -7,6 +7,7 @@ export const PROJECT_REVIEW_SCOPES = ['architecture', 'bugs', 'dependencies', 't
 export type ProjectReviewScope = (typeof PROJECT_REVIEW_SCOPES)[number]
 
 export interface AgentTask {
+  readonly selfCheck?: 'none' | 'light' | 'full'
   readonly cardId: string
   readonly type: CardType
   readonly title: string
@@ -65,6 +66,7 @@ export type AgentEvent =
 export type AgentStreamKind = 'answer' | 'reasoning'
 
 export interface AgentResult {
+  readonly readFiles?: number
   readonly summary: string
   readonly exitCode: number | null
   readonly inputTokens: number
@@ -83,8 +85,31 @@ export interface AgentSessionHandle {
 
 export type AgentEventHandler = (event: AgentEvent) => void
 
+export interface AdapterCapabilities {
+  readonly level: 'A' | 'B' | 'C'
+  readonly readOnly: string | null
+  readonly tools: boolean
+  readonly forbidCommands: boolean
+  readonly resume: boolean
+  readonly crossDirectoryResume: boolean | null
+  readonly nonInteractive: boolean
+  readonly structuredOutput: boolean
+}
+
+export function capabilitiesOf(adapter: AgentAdapter): AdapterCapabilities {
+  if (adapter.capabilities) return adapter.capabilities
+  const readOnly = adapter.permissionModes?.includes('read-only') ? 'read-only' : null
+  const tools = ['claude', 'pi', 'opencode'].includes(adapter.type) && !!readOnly
+  return {
+    level: tools ? 'A' : readOnly ? 'B' : 'C', readOnly, tools,
+    forbidCommands: tools || adapter.type === 'codex', resume: typeof adapter.resume === 'function',
+    crossDirectoryResume: null, nonInteractive: true, structuredOutput: false,
+  }
+}
+
 export interface AgentAdapter {
   readonly type: AgentAdapterType
+  readonly capabilities?: AdapterCapabilities
   readonly permissionModes?: readonly string[]
   readonly defaultPermissionMode?: string
   /**

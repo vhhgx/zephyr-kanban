@@ -302,6 +302,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     let stalled = false
     let completedNaturally = false
     let silenceTimer: ReturnType<typeof setTimeout> | undefined
+    const readFiles = new Set<string>()
     const parseStdoutLine = this.createStdoutLineParser()
     const armSilenceWatchdog = (): void => {
       if (silenceTimer !== undefined) clearTimeout(silenceTimer)
@@ -395,7 +396,15 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
         // after the final response has been published instead of waiting for
         // a never-ending stdin/worker lifecycle.
         try {
-          const event = JSON.parse(line) as { type?: unknown }
+          const event = JSON.parse(line) as { type?: unknown; message?: { content?: unknown }; toolName?: unknown; args?: {path?: unknown} }
+          if (event.toolName === 'read' && typeof event.args?.path === 'string') readFiles.add(event.args.path)
+          if (Array.isArray(event.message?.content)) {
+            for (const item of event.message.content) {
+              if (item?.type === 'tool_use' && item.name === 'Read' && typeof item.input?.file_path === 'string') {
+                readFiles.add(item.input.file_path)
+              }
+            }
+          }
           if (event.type === 'turn.completed') {
             completedNaturally = true
             setTimeout(() => { if (child.exitCode === null) terminateChild(child) }, 50).unref()
@@ -455,6 +464,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
           firstTokenAt,
           durationApiMs: observedUsage.durationApiMs,
           tokenEstimated: !hasRealTokens,
+          ...(readFiles.size ? { readFiles: readFiles.size } : {}),
         })
       })
     })

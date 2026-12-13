@@ -9,8 +9,8 @@ export interface ClaudeAdapterOptions {
 
 export class ClaudeCodeAdapter extends ProcessAgentAdapter {
   readonly type = 'claude'
-  readonly permissionModes = ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as const
-  readonly silentModes = { review: 'default', write: 'acceptEdits' } as const
+  readonly permissionModes = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'read-only'] as const
+  readonly silentModes = { review: 'read-only', write: 'acceptEdits' } as const
   readonly defaultPermissionMode: string
   private readonly executable: string
   private readonly permissionMode: string | undefined
@@ -108,7 +108,10 @@ export class ClaudeCodeAdapter extends ProcessAgentAdapter {
       '--verbose',
       // 不打开这个开关时 Claude 只按整条 assistant 消息输出，前端只能一块块跳。
       '--include-partial-messages',
-      ...(permissionMode === undefined ? [] : ['--permission-mode', permissionMode]),
+      ...(permissionMode === 'read-only'
+        ? ['--tools', 'Read,Glob,Grep', '--allowedTools', 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', 'dontAsk']
+        : permissionMode === undefined ? [] : ['--permission-mode', permissionMode]),
+      ...(task.selfCheck === 'none' && permissionMode !== 'read-only' ? ['--tools','Read,Glob,Grep,Write,Edit','--strict-mcp-config'] : []),
       ...(task.model ? ['--model', task.model] : []),
       ...(task.thinkingEffort ? ['--effort', task.thinkingEffort] : []),
       ...this.extraArgs,

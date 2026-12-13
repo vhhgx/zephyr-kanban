@@ -109,7 +109,7 @@ export class HarnessBridgeAdapter implements AgentAdapter {
   }
 
   async stopAll(): Promise<void> {
-    await this.requestStop([...this.active.keys()], {})
+    await this.requestStop([...this.active.keys()], { all: true })
   }
 
   private async requestStop(sessionIds: readonly string[], body: Record<string, unknown>): Promise<void> {
