@@ -8,6 +8,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { installAuth } from './auth.js'
 import { installErrorHandler } from './http-errors.js'
 import { registerRealtime } from './realtime.js'
+import { registerSystemRoutes } from './routes/system.js'
 import { registerCardRoutes } from './routes/cards.js'
 import { registerKnowledgeRoutes } from './routes/knowledge.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
@@ -21,6 +22,7 @@ import { registerSettingsRoutes } from './routes/settings.js'
 import { registerWorktreeRoutes } from './routes/worktrees.js'
 import { registerRequirementSessionRoutes } from './routes/requirement-sessions.js'
 import { registerRoutingRoutes } from './routes/routing.js'
+import { registerCollaborationRoutes } from './routes/collaboration.js'
 import { registerOrchestrationRoutes } from './routes/orchestration.js'
 
 export interface CreateServerOptions {
@@ -81,6 +83,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   server.get('/api/v1/health', async () => ({ status: 'ok', service: 'zephyr-kanban' }))
   registerProjectRoutes(server, core)
   registerCardRoutes(server, core)
+  registerSystemRoutes(server,core)
   registerKnowledgeRoutes(server, core)
   registerNotificationRoutes(server, core)
   registerTokenRoutes(server, core)
@@ -92,6 +95,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   registerRequirementSessionRoutes(server, core)
   registerRoutingRoutes(server, core)
   registerOrchestrationRoutes(server, core)
+  registerCollaborationRoutes(server, core)
   registerAdapterRoutes(server, core, {
     ...(options.adapterLeaseMs === undefined ? {} : { leaseMs: options.adapterLeaseMs }),
   })

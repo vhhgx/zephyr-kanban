@@ -42,6 +42,7 @@ function requiredScope(path: string, method: string): TokenScope {
   if (path.startsWith('/api/v1/internal/adapters/')) return 'admin'
   if (method === 'POST' && path === '/api/v1/projects') return 'admin'
   if (!readOnly && /^\/api\/v1\/projects\/[^/]+\/document-roots(?:\/|$)/.test(path)) return 'admin'
+  if (path.startsWith('/api/v1/collaboration/') && !readOnly) return 'write'
   if (/\/(approve|reject)(?:\/|$)/.test(path)) return 'approve'
   if (path.startsWith('/ws/terminal')) return 'terminal'
   return readOnly ? 'read' : 'write'

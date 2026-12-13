@@ -8,14 +8,15 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
   // 所有项目的工作树汇总（按项目 + 分支去重），带可用性与脏状态。
   server.get('/api/v1/worktrees', async () => {
     const worktrees = []
-    for (const project of core.projects.list()) {
-      if (!git.isRepo(project.path)) continue
-      const target = project.devBranch ?? git.defaultBase(project.path)
+    for (const item of core.projects.list()) {
       const seen = new Set<string>()
-      for (const card of core.repository.listProjectGitCards(project.id)) {
+      for (const card of core.repository.listProjectGitCards(item.id)) {
+        const project = core.repository.projectForCard(card)
         const branch = card.gitBranch!
-        if (seen.has(branch)) continue
-        seen.add(branch)
+        const key = JSON.stringify([project.path,branch])
+        if (seen.has(key) || !git.isRepo(project.path)) continue
+        seen.add(key)
+        const target = project.devBranch ?? git.defaultBase(project.path)
         const status = card.worktreePath === null ? { exists: false, dirty: false } : git.worktreeStatus(card.worktreePath)
         worktrees.push({
           projectId: project.id,
@@ -43,8 +44,9 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
     const card = core.repository.getCard(request.params.cardId)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.cardId })
     if (card.gitBranch === null) throw new DomainError('validation', '卡片没有关联分支')
-    const project = core.repository.getProject(card.projectId)
+    const project = core.repository.projectForCard(card)
     if (project === null) throw new DomainError('not_found', 'Project not found')
+    if(core.workflow.collaboration.store.state(card.id))throw new DomainError('conflict','协同卡片必须通过验收后由引擎合并')
     const target = project.devBranch ?? git.defaultBase(project.path)
     if (target === null) throw new DomainError('conflict', '无法确定开发主分支')
     if (target === card.gitBranch) throw new DomainError('conflict', '分支即开发主分支，无需合并')
@@ -60,7 +62,7 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
     const card = core.repository.getCard(request.params.cardId)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.cardId })
     if (card.gitBranch === null) throw new DomainError('validation', '卡片没有关联分支')
-    const project = core.repository.getProject(card.projectId)
+    const project = core.repository.projectForCard(card)
     if (project === null) throw new DomainError('not_found', 'Project not found')
     // 路径未物化（仅加入分支）时无需删目录；已物化时 removeWorktree 内部处理
     // "目录已消失 → prune 注册信息"，脏工作树会抛错，不做清理。
@@ -77,7 +79,7 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
   }>('/api/v1/cards/:cardId/git-diff', async request => {
     const card = core.repository.getCard(request.params.cardId)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.cardId })
-    const project = core.repository.getProject(card.projectId)
+    const project = core.repository.projectForCard(card)
     if (project === null) throw new DomainError('not_found', 'Project not found')
     const hasWorktree = card.worktreePath !== null && git.worktreeExists(card.worktreePath)
     const cwd = hasWorktree ? card.worktreePath! : project.path

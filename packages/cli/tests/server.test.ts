@@ -414,7 +414,7 @@ describe('HTTP server', () => {
       gitAutoCommitNonWorktree: false,
       gitCommitTemplate: '{type}({scope}): {title}',
       gitGuideDismissed: false,
-      gitSplitGranularity: 'task',
+      gitSplitGranularity: 'feature',
       masterAdapter: null,
       masterModel: null,
       orchestrationEnabled: true,
@@ -1198,5 +1198,127 @@ describe('HTTP server', () => {
     })
     expect(blocked.statusCode).toBe(429)
     expect(blocked.headers['retry-after']).toBeDefined()
+  })
+})
+
+describe('multi-agent workflow HTTP contract', () => {
+  it('returns a group immediately, replays request IDs, rejects mismatched inputs and waits for a targeted stop', async () => {
+    const { databaseFile, projectPath } = fixture()
+    const core = createKanbanCore(databaseFile)
+    const project = core.projects.create({ name: 'Demo', path: projectPath })
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'work' })
+    core.close()
+    const pending = Promise.withResolvers<import('@zephyr-kanban/core').AgentResult>()
+    const ready = Promise.withResolvers<void>()
+    const stops: string[] = []
+    const server = await openServer({
+      databaseFile,
+      defaultAdapter: 'local-cli',
+      adapters: [
+        {
+          type: 'local-cli',
+          permissionModes: ['read-only', 'workspace-write'],
+          async run() {
+            ready.resolve()
+            return { sessionId: 'test-session', completed: pending.promise }
+          },
+          async resume() {
+            throw new Error('unexpected resume')
+          },
+          async stop(id) {
+            stops.push(id)
+            pending.resolve({ exitCode: 1, inputTokens: 0, outputTokens: 0, summary: 'stopped', tokenEstimated: true })
+          },
+        },
+      ],
+    })
+    const url = '/api/v1/cards/' + card.id + '/orchestrate'
+    const start = () => server.inject({ method: 'POST', url, payload: { requestId: 'a' } })
+    const result = await start()
+    expect(result.statusCode).toBe(202)
+    await ready.promise
+    expect((await start()).json()).toEqual(result.json())
+    expect((await server.inject({ method: 'POST', url, payload: { requestId: 'a', planOnly: true } })).statusCode).toBe(
+      409,
+    )
+    expect((await server.inject({ method: 'POST', url, payload: { planOnly: 'false' } })).statusCode).toBe(400)
+    const group = '/api/v1/run-groups/' + result.json().groupId
+    expect((await server.inject({ method: 'GET', url: group })).json().runGroup.status).toBe('running')
+    expect((await server.inject({ method: 'POST', url: group + '/stop' })).statusCode).toBe(200)
+    expect(stops).toEqual(['test-session'])
+    expect((await server.inject({ method: 'GET', url: group })).json().runGroup.status).toBe('cancelled')
+  })
+  it('exposes the collaboration dashboard and validates template, dependency and preference writes', async () => {
+    const { databaseFile, projectPath } = fixture()
+    const core = createKanbanCore(databaseFile)
+    const project = core.projects.create({ name: 'Demo', path: projectPath })
+    const card = core.cards.create({ projectId: project.id, type: 'task', title: 'work' })
+    core.close()
+    const server = await openServer({ databaseFile })
+    const base = '/api/v1/collaboration'
+    const scope = '?project=' + project.id
+    const config = await server.inject({ method: 'PUT', url: base + '/config' + scope, payload: { mode: 'Lead' } })
+    expect(config.json().mode).toBe('Lead')
+    const data = (await server.inject({ method: 'GET', url: base + scope })).json()
+    expect(data.cards[0].id).toBe(card.id)
+    const template = base + '/templates/lead.analyze'
+    const { current } = (await server.inject({ method: 'GET', url: template + scope })).json()
+    expect(
+      (await server.inject({ method: 'PUT', url: template + scope, payload: { body: current.body + '!' } })).json()
+        .version,
+    ).toBe(1)
+    expect(
+      (await server.inject({ method: 'POST', url: template + '/preview', payload: { cardId: card.id } })).json().prompt,
+    ).toContain('<<<RUN_PLAN>>>')
+    expect(
+      (await server.inject({ method: 'PUT', url: base + '/preferences', payload: { preferences: [{}] } })).statusCode,
+    ).toBe(400)
+    const deps = await server.inject({
+      method: 'PUT',
+      url: '/api/v1/cards/' + card.id + '/dependencies',
+      payload: { requestId: 'cycle', expectedUpdatedAt: card.updatedAt, dependencies: [card.id] },
+    })
+    expect(deps.statusCode).toBe(409)
+    expect(deps.json().error.code).toBe('cycle_detected')
+  })
+})
+
+describe('system administration and collaboration permissions',()=>{
+  it('S1 requires write for plan control and acceptance merges, admin for system configuration',async()=>{
+    const {projectPath,databaseFile}=fixture()
+    const core=createKanbanCore(databaseFile)
+    const project=core.projects.create({name:'Permissions',path:projectPath})
+    const approve=core.auth.issue(['read','approve'],'reviewer')
+    const writer=core.auth.issue(['read','write','approve'],'writer')
+    const source=core.cards.create({projectId:project.id,type:'task',columnKey:'test',title:'Code'})
+    const review=core.cards.create({projectId:project.id,type:'acceptance',title:'Acceptance',sourceCardId:source.id})
+    const team=core.cards.create({projectId:project.id,type:'task',columnKey:'review',reviewKind:'knowledge_change',title:'Policy',tags:['team-conventions']})
+    core.close()
+    const server=await openServer({databaseFile})
+    const call=(token:string,url:string,payload:object)=>server.inject({method:'POST',url,headers:{authorization:'Bearer '+token},remoteAddress:'10.0.0.8',payload})
+    for(const action of ['solo','reject','approve']){
+      const res=await call(approve.token,'/api/v1/collaboration/'+action,{ids:[source.id],steps:[]})
+      expect(res.statusCode).toBe(403)
+    }
+    expect((await call(approve.token,'/api/v1/cards/'+review.id+'/approve',{requestId:'low'})).statusCode).toBe(403)
+    expect((await call(writer.token,'/api/v1/cards/'+team.id+'/approve',{requestId:'policy'})).statusCode).toBe(403)
+    const url='/api/v1/admin/systems/'+project.id+'/'
+    expect((await call(writer.token,url+'state',{})).statusCode).toBe(403)
+    const response=await server.inject({method:'POST',url:url+'state',payload:{}})
+    expect(response.statusCode).toBe(200)
+    expect(response.json().modules).toMatchObject([{id:project.id,subPath:'.'}])
+    const card=await server.inject({method:'POST',url:'/api/v1/cards',payload:{projectId:project.id,type:'feature',title:'跨仓库测试',repoScope:[project.id]}})
+    expect(card.statusCode).toBe(201)
+    const id=card.json().card.id
+    const split=await server.inject({method:'POST',url:url+'split',payload:{featureId:id,modules:[project.id],contract:false}})
+    expect(split.statusCode).toBe(200)
+    expect(split.json().cardIds).toHaveLength(2)
+    await server.close()
+    const inspected=createKanbanCore(databaseFile)
+    try{
+      expect(inspected.repository.getCard(source.id)?.columnKey).toBe('test')
+      expect(inspected.repository.getCard(review.id)?.archivedAt).toBeNull()
+      expect(inspected.workflow.executions(source.id)).toHaveLength(0)
+    }finally{inspected.close()}
   })
 })

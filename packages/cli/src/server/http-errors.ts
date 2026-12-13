@@ -16,7 +16,8 @@ export function installErrorHandler(server: FastifyInstance): void {
     if (error instanceof DomainError) {
       return reply.status(STATUS_BY_CODE[error.code]).send({
         error: {
-          code: error.code,
+          code: ['card_running', 'cross_feature', 'has_branch', 'cycle_detected', 'acceptance_unassigned'].includes(error.message)
+            ? error.message : error.code,
           message: error.message,
           ...(error.details === undefined ? {} : { details: error.details }),
         },

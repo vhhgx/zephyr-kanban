@@ -110,7 +110,7 @@ export function registerAdapterRoutes(server: FastifyInstance, core: KanbanCore,
       }
       registration.lease.unref()
       registrations.set('harness', registration)
-      core.workflow.recover()
+      core.workflow.resumeRegisteredAdapter('harness')
       return { registered: true, adapterType: 'harness', registrationId }
     })
   })

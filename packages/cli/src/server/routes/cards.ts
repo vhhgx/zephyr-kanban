@@ -30,6 +30,7 @@ interface CreateCardBody {
   parentCardId?: unknown
   reviewBatchId?: unknown
   versionCardId?: unknown
+  repoScope?:string[]
   priority?: unknown
   tags?: unknown
   dueAt?: unknown
@@ -45,6 +46,7 @@ interface UpdateCardBody {
   tags?: unknown
   dueAt?: unknown
   versionCardId?: unknown
+  repoScope?:string[]
 }
 
 interface MoveCardBody {
@@ -123,6 +125,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     const review = card.reviewKind === 'document' ? core.repository.getDocumentReviewByCard(card.id) : null
     return {
       card,
+      ...(card.repoScope?.length ? {moduleProgress:core.system.summary(card)} : {}),
       comments: core.comments.list(card.id),
       executions: core.workflow.executions(card.id),
       checklist: core.cards.checklist(card.id),
@@ -175,6 +178,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
         : {}),
       ...(typeof request.body.sourceCardId === 'string' ? { sourceCardId: request.body.sourceCardId } : {}),
       ...(typeof request.body.parentCardId === 'string' ? { parentCardId: request.body.parentCardId } : {}),
+      ...(request.body.repoScope === undefined ? {} : {repoScope:request.body.repoScope}),
       ...(typeof request.body.versionCardId === 'string' ? { versionCardId: request.body.versionCardId } : {}),
       ...(typeof request.body.priority === 'string' && CARD_PRIORITIES.includes(request.body.priority as CardPriority)
         ? { priority: request.body.priority as CardPriority }
@@ -213,6 +217,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
       ...(typeof priority === 'string' ? { priority: priority as CardPriority } : {}),
       ...(Array.isArray(tags) ? { tags: tags as string[] } : {}),
       ...(dueAt === null || typeof dueAt === 'number' ? { dueAt } : {}),
+      ...(request.body.repoScope === undefined ? {} : {repoScope:request.body.repoScope}),
       ...(versionCardId === null || typeof versionCardId === 'string' ? { versionCardId } : {}),
     }) }
   })
@@ -313,9 +318,15 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     return reply.status(201).send({ comment: core.comments.add(request.params.id, body) })
   })
 
-  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/approve', async request => (
-    core.workflow.approve(request.params.id, requiredString(request.body?.requestId, 'requestId'))
-  ))
+  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/approve', async request => {
+    const card = core.repository.getCard(request.params.id)
+    const scopes = request.zephyrPrincipal?.scopes ?? []
+    if (request.zephyrAuthKind !== 'loopback' && !scopes.includes('admin')) {
+      if (card && (card.tags.includes('team-conventions') || JSON.parse(core.repository.getSetting('convention-proposal:'+card.id) ?? 'null'))) throw new DomainError('forbidden','团队规范审批需要管理权限')
+      if (card?.type === 'acceptance' && !scopes.includes('write')) throw new DomainError('forbidden','验收合并需要写权限')
+    }
+    return core.workflow.approve(request.params.id, requiredString(request.body?.requestId, 'requestId'))
+  })
 
   server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/convert-document', async request => ({
     result: core.workflow.convertRequirementToDocument(request.params.id, requiredString(request.body?.requestId, 'requestId')),
