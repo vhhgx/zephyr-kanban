@@ -181,7 +181,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
     credentials: 'include',
@@ -759,7 +759,7 @@ export const api = {
   },
 
   /** 启动一次编排；planOnly 只生成计划不执行。 */
-  async orchestrate(cardId: string, input: { planOnly?: boolean; goal?: string } = {}): Promise<OrchestrateResponse> {
+  async orchestrate(cardId: string, input: { planOnly?: boolean; goal?: string; requestId?: string } = {}): Promise<OrchestrateResponse> {
     return await request<OrchestrateResponse>(`/api/v1/cards/${encodeURIComponent(cardId)}/orchestrate`, {
       method: 'POST',
       body: JSON.stringify(input),
@@ -785,12 +785,6 @@ export interface RunWorkerOutcome {
 
 export interface OrchestrateResponse {
   readonly groupId: string
-  readonly plan: RunPlanPayload
-  readonly planOnly: boolean
-  readonly workers: readonly RunWorkerOutcome[]
-  readonly synthesis: string | null
-  /** 主 Agent 对本轮编排的评判结论（synth 阶段解析结果）。只是建议，引擎不会自动返工。 */
-  readonly verdict?: RunVerdict | null
 }
 
 export interface RunPlanPayload {

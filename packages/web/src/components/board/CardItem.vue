@@ -18,6 +18,7 @@ import {
   TerminalSquare,
 } from '@lucide/vue'
 import type { Card, CardActivity, ColumnKey, ProjectStatus } from '@zephyr-kanban/core'
+import { openCollaboration, phaseNames } from '../../collaboration.ts'
 import { cardCode } from '../../card-code.ts'
 import { canAcceptCardDrop } from './drop-rules.ts'
 
@@ -353,13 +354,16 @@ onBeforeUnmount(() => {
         <span v-if="card.type === 'project' && projectStatus === 'archived'" class="project-status-badge is-archived">已归档</span>
         <span v-else-if="card.type === 'project' && projectStatus === 'paused'" class="project-status-badge is-paused">已暂停</span>
         <span v-else-if="card.type === 'project' && card.projectId === activeProjectId" class="active-project-badge"><CircleDot :size="11" /> 操作中</span>
-        <span v-if="activity?.running" class="activity-chip activity-running" title="Agent 正在执行"><RefreshCw :size="11" class="spin" aria-hidden="true" /> 执行中</span>
+        <span v-for="m in card.modules?.slice(0,2)" :key="m.id" class="activity-chip" :title="[m.repo,m.role,...m.owners].join(' · ')">{{ m.name }} · {{ m.role }}</span>
+        <span v-if="card.phase"  class="activity-chip" :class="card.phase==='blocked'?'activity-failed':'activity-running'" @click.stop="openCollaboration(card)">{{ phaseNames[card.phase] }}</span>
+        <span v-else-if="activity?.running" class="activity-chip activity-running" title="Agent 正在执行"><RefreshCw :size="11" class="spin" aria-hidden="true" /> 执行中</span>
         <span v-else-if="activity?.queued" class="activity-chip activity-queued" title="队列等待中">排队</span>
         <span v-if="activity !== undefined && activity.failed && !activity.running && !activity.queued" class="activity-chip activity-failed" title="最近一次执行失败，可在卡片详情中查看原因并重试">失败</span>
         <span v-else-if="activity !== undefined && activity.interrupted && !activity.running && !activity.queued" class="activity-chip activity-interrupted" title="服务重启导致执行中断，请打开卡片重新执行或重试">已中断</span>
         <span v-if="card.type !== 'project'" class="card-id">{{ cardCode(card) }}</span>
       </header>
       <h3>{{ displayTitle }}</h3>
+      <span v-if="card.dependencyNumbers?.length" class="activity-chip" @click.stop="openCollaboration(card)">依赖 #{{card.dependencyNumbers.join('、#')}}</span>
       <p v-if="card.type === 'project' && projectPath" class="project-path-line" :title="projectPath">{{ projectPath }}</p>
       <div v-if="hasLabels" class="card-labels">
         <span v-if="showProjectChip" class="project-chip" :title="projectName">{{ projectName }}</span>
@@ -412,6 +416,7 @@ onBeforeUnmount(() => {
           <button class="context-menu-danger" type="button" @click="launchProjectAction('archive')"><Archive :size="15" /> 归档项目</button>
         </template>
         <template v-else>
+          <button v-if="['task','feature','bug'].includes(card.type)" type="button" @click="closeContextMenu(); openCollaboration(card)"><GitBranch :size="15" /> 协同、拆分与依赖</button>
           <span class="context-menu-label">移动到</span>
           <button v-for="target in moveTargets" :key="target.key" type="button" @click="moveFromMenu(target.key)">{{ target.name }}</button>
           <template v-if="props.versionTitle !== null && props.versionTitle !== undefined">

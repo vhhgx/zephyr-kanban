@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { Flag, MoreHorizontal } from '@lucide/vue'
 import type { CardTreeNode } from '@zephyr-kanban/core'
+import { openCollaboration } from '../../collaboration.ts'
 import { cardCode } from '../../card-code.ts'
 import { PRIORITY_COLORS } from './activity.ts'
 
@@ -49,7 +50,7 @@ defineExpose({ newSubtaskInput })
                     <span class="type-dot" />
                     {{ cardCode(subtask) }}
                   </span>
-                  <button type="button" class="subtask-open" :title="`打开子任务「${subtask.title}」`" @click="openSubtask(subtask, $event)">
+                  <button type="button" class="subtask-open" :title="`打开子任务「${subtask.title}」`" @contextmenu.prevent="openCollaboration(subtask)" @click="openSubtask(subtask, $event)">
                     <span class="subtask-name">{{ subtask.title }}</span>
                     <Flag v-if="subtask.priority !== 'none'" class="subtask-priority-flag" :size="13" :style="{ color: PRIORITY_COLORS[subtask.priority] }" />
                   </button>

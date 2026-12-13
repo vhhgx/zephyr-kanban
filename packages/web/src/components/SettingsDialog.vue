@@ -8,11 +8,14 @@ import { cachedSettings, loadRuntime, loadSettings, invalidateRuntime, invalidat
 import { adapterName, adapterSelectOptions, permissionModeLabel, permissionSelectOptions, THINKING_EFFORT_OPTIONS } from '../agent-options.ts'
 import { applyPreferredFont } from '../fonts.ts'
 import { useTerminalPrefsStore } from '../stores/terminal-prefs.ts'
+import { collaboration } from '../collaboration.ts'
+import { useBoardStore } from '../stores/board.ts'
 import { useUiStore } from '../stores/ui.ts'
 import AppSelect from './AppSelect.vue'
 
 const terminalPrefs = useTerminalPrefsStore()
 const ui = useUiStore()
+const boardStore = useBoardStore()
 type TerminalCursorStyle = 'block' | 'underline' | 'bar'
 type SettingsTab = 'general' | 'prompts' | 'orchestration' | 'routing-log' | 'git' | 'terminal' | 'tokens'
 
@@ -45,7 +48,7 @@ const adapterModelsSource = ref<'cli' | 'config' | 'preset' | null>(null)
 const adapterSupportedEfforts = ref<readonly string[]>([])
 const modelsLoading = ref(false)
 const modelsError = ref<string | null>(null)
-const gitSplitGranularity = ref<GitSplitGranularity>('task')
+const gitSplitGranularity = ref<GitSplitGranularity>('feature')
 const gitGuideDismissed = ref(false)
 const worktreeRetention = ref<'keep' | 'merge-and-delete'>('keep')
 const preferredFont = ref('')
@@ -937,8 +940,9 @@ watch(activeTab, tab => {
               <section class="settings-group" aria-label="编排与主 Agent">
                 <header class="settings-group-header">
                   <h3 class="settings-group-title">编排与主 Agent</h3>
+                  <button v-if="boardStore.defaultProjectId" class="button" type="button" @click="collaboration = {project:boardStore.defaultProjectId,settings:true}; emit('close')">多 Agent 协同设置</button>
                   <p class="settings-group-hint">
-                    开启后，复杂任务可由主 Agent 拆解为多个 worker 并行执行，再由 synth 汇总。关闭时所有操作只走单 agent，行为与旧版一致。
+                    启用后，开发卡按 Solo 或 Lead 模式执行，由引擎验证并等待人工验收。关闭后沿用单 Agent 工作流。
                   </p>
                 </header>
 
@@ -1275,7 +1279,7 @@ watch(activeTab, tab => {
                   <button type="button" role="radio" :aria-checked="worktreeRetention === 'keep'" :class="{ active: worktreeRetention === 'keep' }" @click="setWorktreeRetention('keep')">保留</button>
                   <button type="button" role="radio" :aria-checked="worktreeRetention === 'merge-and-delete'" :class="{ active: worktreeRetention === 'merge-and-delete' }" @click="setWorktreeRetention('merge-and-delete')">验收后自动合并并删除</button>
                 </div>
-                <small class="settings-field-hint">{{ worktreeRetention === 'keep' ? '验收通过后分支与工作树保留，由你自行决定何时合并清理。' : '验收通过后先干跑检查：合并无冲突才合入开发主分支并删除工作树；有冲突会保留现场并在卡片留言。' }}</small>
+                <small class="settings-field-hint">{{ worktreeRetention === 'keep' ? '协同模式下验收和合并验证通过后自动合并，保留分支。关闭编排时沿用手动合并。' : '协同模式下验证通过后合并并清理，合并失败时保留分支并创建修复卡。' }}</small>
               </div>
 
               <div class="settings-toggle-row">

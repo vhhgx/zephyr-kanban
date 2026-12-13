@@ -50,6 +50,8 @@ import ProjectGitDialog from '../components/ProjectGitDialog.vue'
 import WorktreeManagerDialog from '../components/WorktreeManagerDialog.vue'
 import ProjectReviewDialog from '../components/ProjectReviewDialog.vue'
 import ArchivedCardsPanel from '../components/ArchivedCardsPanel.vue'
+import { collaboration } from '../collaboration.ts'
+import CollaborationDialog from '../components/CollaborationDialog.vue'
 import SettingsDialog from '../components/SettingsDialog.vue'
 import GlobalAgentDrawer from '../components/GlobalAgentDrawer.vue'
 import ToolLaunchDialog, { type ToolLaunchInput } from '../components/ToolLaunchDialog.vue'
@@ -922,6 +924,9 @@ async function onWorktreeAttached(): Promise<void> {
                 <TerminalSquare :size="15" />
                 <span>新建终端</span>
               </button>
+              <button v-if="store.defaultProjectId" type="button" role="menuitem" @click="moreMenuOpen = false; collaboration = {project:store.defaultProjectId}">
+                <GitBranch :size="15" /><span>多 Agent 协同</span>
+              </button>
               <button type="button" role="menuitem" @click="moreMenuOpen = false; ui.archivedCardsOpen = true">
                 <ArchiveRestore :size="15" />
                 <span>卡片归档</span>
@@ -1290,6 +1295,7 @@ async function onWorktreeAttached(): Promise<void> {
       @close="ui.archivedCardsOpen = false"
       @changed="refreshBoard"
     />
+    <CollaborationDialog v-if="collaboration" :initial="collaboration" @close="collaboration = null" />
     <SettingsDialog
       v-if="ui.settingsOpen"
       @close="ui.settingsOpen = false"

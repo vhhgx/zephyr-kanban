@@ -21,7 +21,7 @@ const runtime = ref<RuntimeInfo | null>(null)
 const gitInfo = ref<GitInfo | null>(null)
 // git 仓库项目默认隔离开发
 const gitIsolation = ref<'none' | 'worktree'>('none')
-const gitGranularity = ref<GitSplitGranularity>('task')
+const gitGranularity = ref<GitSplitGranularity>('feature')
 const gitBranch = ref(suggestBranchName(props.card))
 const showGuide = ref(false)
 const error = ref<string | null>(null)
@@ -49,7 +49,7 @@ onMounted(async () => {
     gitGranularity.value = settings.gitSplitGranularity
     // 首次使用时在隔离区块顶部展示说明，可永久关闭（设置里可再开启）
     showGuide.value = !settings.gitGuideDismissed
-  } catch { /* 读取失败时用默认 task */ }
+  } catch { /* 读取失败时用默认 feature */ }
 })
 
 async function dismissGuide(): Promise<void> {
