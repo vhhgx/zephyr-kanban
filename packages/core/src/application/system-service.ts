@@ -1,3 +1,4 @@
+import { regressionAction, regressionGate } from './regression-evidence.js'
 import {
   contractPath,
   affectedModules,
@@ -571,7 +572,7 @@ export class SystemService {
       if (reason) return reason
     }
     const result = await verifyModules(this.core, card, cwd, level, signal)
-    return result
+    return result ?? (level === 'L2' ? regressionGate(this.core, card, cwd) : null)
   }
   async beforeMerge(card: Card, cwd: string, signal: AbortSignal) {
     const issue = await verifyModules(this.core, card, cwd, 'L3', signal)
@@ -862,6 +863,7 @@ export class SystemService {
         return this.core.workflow.move(card.id, { toColumnKey: 'dev', requestId: randomUUID() }, mode)
       return this.integrate(card, mode)
     }
+    if (action.startsWith('regression.')) return regressionAction(this.core, id, action.slice(11), input)
     if (action.startsWith('integration.') || action.startsWith('refactor.')) {
       const fn = action.startsWith('refactor.') ? refactorAction : integrationAction
       const result = await fn(this.core, id, action.slice(action.indexOf('.') + 1), input)
