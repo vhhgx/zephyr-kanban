@@ -9,6 +9,8 @@
 | 未定稿章节 | 第 15 章「主 Agent 上下文」 |
 | 关联文档 | [多仓库系统、重构与团队规范设计](multi-repo-refactor-conventions.md) |
 
+> [实现与验收说明](multi-agent-implementation.md)记录了当前分支的执行入口、默认值和验证边界。接口见 [API 契约](../api.md#多-agent-协同)。
+
 ## 0. 修订记录
 
 | 版本 | 变更 |

@@ -94,3 +94,91 @@ Git 相关路由：
 `POST /api/v1/projects/:id/review` 支持多模型交叉审查：`adapterTypes`（2~3 个去重后的 adapter）与 `arbiterAdapter`（必须是其一）；批次内的审计与仲裁执行共享 `reviewBatchId`，只有仲裁结果裂变缺陷卡。
 
 危险权限档（`bypassPermissions` / `danger-full-access` / `yolo`）仅回环请求或 admin scope 令牌可用，其余返回 403。
+
+## 多 Agent 协同
+
+看板开发使用原有的 `POST /api/v1/cards/:id/transitions`。任务卡、缺陷卡或已拆分的功能卡从 `ready` 进入 `dev` 后，由引擎分诊并继续调度。功能卡下的任务随父卡移动。关闭全局编排开关后沿用原单 Agent 流程。
+
+### 运行与控制
+
+| 方法和路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| POST `/api/v1/cards/:id/orchestrate` | 手动调试入口，可传 `requestId`、布尔值 `planOnly` 和字符串 `goal` | HTTP 202，`{groupId}`。同卡相同请求重放，复用 ID 修改参数返回 409 |
+| GET `/api/v1/run-groups/:id` | 路径中传组 ID | `{runGroup}`，包含 plan、executions、progress、status 和 verdict |
+| POST `/api/v1/run-groups/:id/stop` | 空请求体 | `{stopped}`，取消未启动的步骤并停止指定组 |
+| GET `/api/v1/collaboration?project=P&card=C` | 两个参数均可选，传卡片时须带项目 | config、overrides、cards、states、slots、adapters、templates、preferences、environment、profile、measurements |
+| POST `/api/v1/collaboration/:action` | `{ids, text?, steps?}` | `{ids}`，后续进度从 states 读取 |
+| GET `/api/v1/cards/:id/artifacts` | 卡片 ID | `{artifacts}`，最近 200 条记录按 ID 倒序，包括 kind、schema_version、group_id、execution_id、payload、created_at |
+| POST `/api/v1/collaboration/cards/:id/preview` | 验收中的卡片 | `{path}`，临时 detached HEAD 检出 |
+
+`action` 可取 `approve`、`reject`、`solo`、`answer`、`retry`、`cancel`。驳回和回答须传非空 text。控制动作需要 write 权限，批准、驳回和改为 Solo 还需要 approve 权限。验收卡的批准合并同样要求 write 和 approve，团队规范提案的批准要求 admin。仅 approve 支持多张卡，批量时不可改步骤。单卡批准时可传完整步骤数组，保持原键和 CLI，修改 instruction、scope、dependsOn 或 parallel。依赖步骤必须排在本步骤之前。C 级 CLI 写入必须经计划审批。
+
+### 任务编辑
+
+编辑成功后发送 board 事件。merge、split 和 dependencies 要求非空 `requestId`，相同正文重发会取回已保存的结果。客户端从 cards 读取 `updatedAt`，作为 `expectedUpdatedAt` 传回。更新并发冲突时重新读取卡片和依赖后再提交。
+
+| 方法和路径 | 请求体 | 成功响应 |
+| --- | --- | --- |
+| PUT `/api/v1/cards/:id/dependencies` | `{requestId,expectedUpdatedAt,dependencies:[上游卡片ID]}`，传空数组解除依赖 | `{card,dependencies}` |
+| POST `/api/v1/cards/merge` | `{requestId,primaryId,cardIds,expectedUpdatedAt:{卡片ID:时间戳}}` | `{card,criteria,dependencies}`，其余卡片归档 |
+| POST `/api/v1/cards/:id/split` | `{requestId,expectedUpdatedAt,parts}` | `{cards}`，原卡归档，下游依赖改指新卡 |
+| POST `/api/v1/cards/:id/suggest-split` | 空请求体 | `{parts}`，只读生成建议，等待用户确认 |
+| POST `/api/v1/cards/:id/tasks` | 待开发功能卡传 `{expectedUpdatedAt,parts}` | `{cards}`，新卡挂在原功能卡下 |
+
+parts 是数组。每项包含 title、body、criteria，可选 key、dependsOn、files。dependsOn 使用同一请求中其他项的 key。功能卡拆分还要求 reason 和 files，且每项至少有一条 command 或显式声明 `noAutomation: true`。拆分已有任务卡时，每条旧验收项至少有一条新项通过 inheritedFrom 引用。
+
+```json
+{
+  "key": "backend",
+  "title": "导出周报",
+  "body": "增加导出逻辑并覆盖空记录",
+  "reason": "可独立验证输出",
+  "files": ["src/report.ts", "tests/report.test.ts"],
+  "dependsOn": [],
+  "criteria": [
+    {"id":"AC-1","type":"command","check":"test","expect":"退出码为零","executable":true,"inheritedFrom":"AC-1"}
+  ]
+}
+```
+
+验收项 type 可取 command、api、ui、manual、equivalence、metric、permission。自动验证使用 package.json 已登记的脚本标识，例如 `test` 或 `packages/core/test`。不接受模型返回的任意 shell 命令。
+
+错误响应为 `{error:{code,message,details?}}`。HTTP 409 常见原因有 card_running、cross_feature、has_branch、cycle_detected、conflict。未分配原验收项返回 HTTP 400 和 acceptance_unassigned。
+
+### 配置与模板
+
+以下路径均以 `/api/v1/collaboration` 为前缀。配置写入、模板写入、偏好确认、环境规则确认、评估及工作树维护仅限本机或管理员。
+
+| 方法和路径 | 约定 |
+| --- | --- |
+| PUT `/config` | 替换当前层覆盖项，空对象恢复继承。查询参数 project 和 card 指定作用域，卡片层只支持 mode、approval、worktree 和 roles |
+| PUT `/preferences` | 请求 `{preferences:[{title,level,tags,stack,content}]}`，level 为 hard 或 soft |
+| POST `/projects/:id/probe` | 重新扫描项目及 CLI，返回 `{profile,environment}`，导出项目结构画像 |
+| POST `/cards/:id/confirm-rule` | 确认本卡提出的环境规则，返回更新后的 CLI 环境信息 |
+| POST `/projects/:id/clean` | `{path?,rebuild?}` 安全清理或重建槽位，返回最新列表 |
+| GET / PUT `/templates/:name` | 可选 project。GET 返回 `{current,versions}`，PUT 传 `{body}` 追加版本，空正文恢复继承，历史正文可重新保存 |
+| POST `/templates/:name/preview` | 传 `{cardId}`，返回 name、version、hash、prompt，包含引擎追加的协议 |
+
+模板必须保留 `{{card.title}}`、`{{acceptance}}` 和 `{{context}}`。结构化输出、字段校验和引擎权限由服务端控制。运行时的模板哈希、CLI 能力、耗时和 token 统计见 execution 产物。未上报的读取文件数记为 null。
+
+## 多仓库、联调与重构
+
+卡片增加 `contract`、`integration`、`refactor`、`decision` 四种类型。创建或更新卡片时，`repoScope` 为当前项目的模块 ID 数组。单个写任务只能指定一个模块。卡片详情的 `moduleProgress` 逐项返回模块、仓库、负责人、分支、提交、阶段、验证结果和发布顺序。
+
+管理操作统一使用 `POST /api/v1/admin/systems/:id/:action`。`:id` 是项目 ID，请求体为 JSON 对象，无参数时传 `{}`。所有操作限本机或管理员。以下动作名中的点号是路径的一部分。
+
+| 动作 | 用法 |
+| --- | --- |
+| `state` | 返回 repos、modules、roles、plans、directory 和 location |
+| `saveRepo`、`saveModule` | 登记或修改。仓库传 `{id?,name,path,devBranch?,isPrimary?,pool?}`，模块传 `{id?,repoId,name,subPath,role,owners?,adapter?,model?}` |
+| `owners`、`location` | 前者传 `{repoId}` 读取 CODEOWNERS，后者传 `{location}`，值为 primary、local 或仓库 ID |
+| `removeRepo`、`removeModule` | 传 `{id}` 解除登记，保留磁盘文件 |
+| `impact`、`split` | 前者传 `{modules}` 返回受影响模块 ID。后者传 `{featureId,modules,providerId?,contract?,migration?}` 生成计划，返回 featureId、modules、cardIds 和 releaseOrder |
+| `start`、`integrate` | 前者传功能卡 `{cardId}` 启动计划。后者传联调卡 `{cardId,mode?}`，可临时指定 local、remote 或 hybrid |
+| `attribute`、`rework` | 前者传 `{featureId,evidence?}` 返回责任模块和返工建议。后者传 `{featureId,moduleId,feedback}` 创建待开发任务，更新联调依赖 |
+| `integration.*` | state、detect、propose、trial、adopt、discover、enrich、topology、impact、baseline、history、compare、exception、client、bindMobile、consumers、library、config、run、cancel |
+| `refactor.conventions.*` | scan、template、compare、trial、propose、sync、plan、install。提案通过卡片审批接口处理 |
+| `refactor.*` | state、settings、diagnose、draft、start、approve、freeze、sample、suggestCodemod、codemod、triage、launch、finalize |
+| `regression.*` | state、baseline、compare、freeze、retire。按 moduleId 读取测试产物，冻结与停用需携带 baselineId |
+
+技术栈试运行传 `{moduleId,profile}`。试运行成功后使用返回的 fingerprint 调用 `integration.adopt`，传 `{moduleId,fingerprint}`。远程联调需先通过 `integration.config` 提交 `{config,testOnly:true}`。版本未匹配时返回 waiting，详情见[使用说明](design/multi-repo-implementation.md)。

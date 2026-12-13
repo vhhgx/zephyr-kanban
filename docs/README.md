@@ -3,7 +3,10 @@
 - [架构说明](architecture.md)
 - [HTTP 与 WebSocket API](api.md)
 - [多 Agent 协同设计（草案）](design/multi-agent-collaboration.md)
+- [多 Agent 协同实现与验收](design/multi-agent-implementation.md)
+- [多 Agent 协同代码审计](design/multi-agent-audit.md)
 - [多仓库系统、重构与团队规范设计（草案）](design/multi-repo-refactor-conventions.md)
+- [多仓库开发、团队规范与重构使用说明](design/multi-repo-implementation.md)
 
 ## 约定
 

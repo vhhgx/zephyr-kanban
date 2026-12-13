@@ -17,7 +17,11 @@ web **只允许以 `import type` 从 `@zephyr-kanban/core` 根入口取类型**�
 
 ## 权威数据与隔离
 
-SQLite schema 当前版本为 30（含 027 运行组与模型列、028 `routing_decisions` 路由决策日志表、029 `triggers.write_class` 写入类别列、030 `requirement_sessions` CLI 绑定列）。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`settings`、`knowledge_entries`、`document_roots`、`document_reviews`、`document_annotations`、`requirement_sessions`、`requirement_session_messages` 与 `routing_decisions`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
+SQLite schema 当前版本为 34（含 027 运行组与模型列、028 `routing_decisions` 路由决策日志表、029 `triggers.write_class` 写入类别列、030 `requirement_sessions` CLI 绑定列、031 token 统计、032 文件变更、033 协同执行与 034 多仓库模型）。表包括 `projects`、`cards`、`checklist_items`、`card_changes`、`columns`、`transitions`、`executions`、`comments`、`triggers`、`tokens`、`auth_credentials`、`settings`、`knowledge_entries`、`document_roots`、`document_reviews`、`document_annotations`、`requirement_sessions`、`requirement_session_messages` 与 `routing_decisions`。项目路径唯一；卡片、列、执行、评论、文档和知识索引均通过 `project_id` 或卡片归属隔离。卡片软归档只写 `archived_at`，不会删除 Checklist、子任务、评论、执行或变更记录。
+
+一个项目可登记多个 Git 仓库（`system_repos`），每个仓库包含一个或多个模块（`system_modules`）。迁移 034 为存量项目补齐原仓库与根模块，旧卡保留原有项目归属。卡片 `repo_scope` 保存模块 ID 数组。单模块写任务按模块找到 Git 根目录、目标分支和工作树池，验证命令在相应模块内执行。系统级资料和任务计划的使用方法见[多仓库使用说明](design/multi-repo-implementation.md)。
+
+跨仓库功能通过 `sourceCardId` 关联契约、迁移、模块任务及联调卡。协同引擎记录每个仓库的合并提交。系统服务等待任务全部合并后启动联调，保留联调报告，验收和发布时再次检查计划状态。规范提案、重构批次、冻结测试及回归证据由 core 统一管理。
 
 每个项目的 `.zephyr/knowledge/` 固定包含：
 
@@ -55,7 +59,7 @@ Web 看板始终展示所有项目；顶部项目选择只决定新增卡片、�
 
 终端和 Agent GUI 都是**悬浮窗**，且可同时显示多个：桌面端自右向左平铺（右边距 24px、窗间距 16px、底边对齐、避开底部工具坞），屏上数量按可用宽度算出 —— `N = max(1, floor((视口宽 − 48 + 16) / (窗宽 + 16)))`（1440px 下可并排 2 个终端或 2 个 Agent，1920px 下 2 个终端或 3 个 Agent）；放不下时把最早唤出的窗口收进工具坞腾位。终端默认 680×400、Agent 默认 500×560（最小 420×560），桌面端均可拖边改尺寸，高度上限 85vh，尺寸随窗口记忆。**最小化只是收进工具坞的小标签，不结束会话**：进程与 session 一直保留到用户显式关闭，被最小化的窗口可随时再点开。Agent GUI 使用左右对齐的气泡消息流（人工=主色右对齐、Agent=灰底左对齐）与底部药丸输入框，Agent stdout 按块流式渲染 Markdown。每个实例先选择一个已登记项目，其绝对路径就是受控 cwd。终端会话由服务端持有 PTY，WebSocket 断开不会杀死进程，客户端保存 `sessionId` 并在重新打开时恢复最近输出；显式关闭才结束会话。移动端（≤620px）一次只显示一个占满宽度的浮层，其余留在工具坞，且不开边缘拖拽。响应式 Web 与 Capacitor 端都保留 Agent 和终端入口。
 
-Harness Host 内的 `HarnessAgentAdapter` 按真实 `turn/end` 结算执行。插件通过回环 bridge 向 standalone 动态注册 `harness` adapter：注册请求包含随机内存密钥，服务端只接受回环 bridge URL，默认 20 秒租约并由心跳续租；失联自动注销，注册成功后调用 `workflow.recover()` 对账恢复。插件卸载会停止会话、注销适配器并回收路由，密钥不落盘。
+Harness Host 内的 `HarnessAgentAdapter` 按真实 `turn/end` 结算执行。插件通过回环 bridge 向 standalone 动态注册 `harness` adapter：注册请求包含随机内存密钥，服务端只接受回环 bridge URL，默认 20 秒租约并由心跳续租；失联自动注销，注册成功后调用 `workflow.resumeRegisteredAdapter('harness')` 唤醒相关任务。完整的 `workflow.recover()` 用于启动恢复。插件卸载会停止会话、注销适配器并回收路由，密钥不落盘。
 
 文档根是项目级配置：新建项目自动挂载仓库根的 `docs/` 作为第一个文档位置，之后可在文档审阅面板追加或移除任意多个绝对路径目录（没有“全局文档库 / 项目文档”二选一的模式开关）。Markdown 通过 VitePress markdown-it 管线运行时渲染且禁用原始 HTML；渲染节点携带 Markdown 源偏移，浏览器 Range 会映射为原文起止位置、原文切片、quote 和评论。文件 hash 变化后旧审阅不能直接批准，必须刷新。通知 Agent 修改时显式选择 adapter 与权限，审批状态与文档审阅卡同步。
 
