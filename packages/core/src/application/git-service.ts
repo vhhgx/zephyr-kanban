@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { Card } from '../domain/card.js'
 import { DomainError } from '../domain/errors.js'
@@ -302,7 +303,7 @@ export class GitService {
    */
   changedPaths(path: string): readonly string[] | null {
     if (!this.isRepo(path)) return null
-    const result = this.git(['-c', 'core.quotepath=false', 'status', '--porcelain'], path)
+    const result = this.git(['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'], path)
     if (result.status !== 0) return null
     return parseGitStatusPaths(result.stdout)
   }
@@ -331,7 +332,7 @@ export class GitService {
     return this.git(['worktree', 'repair', worktreePath], repoPath).status === 0
   }
 
-  /** 执行前快照当前工作区脏文件指纹（size:mtimeMs），用于事后精确识别「本次执行」改动的文件。 */
+  /** 对脏文件做内容指纹，避免同一毫秒内的等长修改漏过范围核对。 */
   snapshotDirtyFingerprints(cwd: string): ReadonlyMap<string, string> {
     const map = new Map<string, string>()
     const paths = this.changedPaths(cwd)
@@ -339,8 +340,11 @@ export class GitService {
     for (const filePath of paths) {
       const abs = resolve(cwd, filePath)
       try {
-        const info = statSync(abs)
-        map.set(filePath, `${info.size}:${Math.trunc(info.mtimeMs)}`)
+        const info = lstatSync(abs, { bigint: true })
+        const signature = info.isFile() && info.size <= 8_388_608n
+          ? createHash('sha256').update(readFileSync(abs)).digest('hex')
+          : String(info.size) + ':' + String(info.mtimeNs)
+        map.set(filePath, signature)
       } catch {
         map.set(filePath, 'deleted')
       }

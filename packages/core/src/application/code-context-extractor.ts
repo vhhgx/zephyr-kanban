@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 
 const MAX_FILES = 4
@@ -9,7 +9,7 @@ const LARGE_FILE_BYTES = 40_000
 const LARGE_FILE_LINES = 1_000
 const MAX_SYMBOLS_PER_FILE = 60
 
-const FILE_PATH_PATTERN = /(?:^|[\s`"'(\[（【：:])([a-zA-Z0-9._@/-]+(?:\/[a-zA-Z0-9._@\[\]-]+)+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|py|go|rs|java|kt|cs|rb|php|sql|prisma|json|ya?ml|toml|css|scss|html))(?=$|[\s`"'.,;:)\]}）】])/g
+const FILE_PATH_PATTERN = /(?:^|[\s`"'(\[（【：:])([a-zA-Z0-9._@-]+(?:\/[a-zA-Z0-9._@\[\]-]+)*\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|py|go|rs|java|kt|cs|rb|php|sql|prisma|json|ya?ml|toml|css|scss|html))(?=$|[\s`"'.,;:)\]}）】])/g
 
 const SYMBOL_DEF_PATTERNS: readonly RegExp[] = [
   /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/,
@@ -31,7 +31,7 @@ function isInsideRoot(root: string, candidate: string): boolean {
 }
 
 /** 从卡片标题/正文/指令中提取仓库内真实存在的相对文件路径（去重、限流、防越界）。 */
-export function extractReferencedFilePaths(repoRoot: string, text: string): readonly string[] {
+export function extractReferencedFilePaths(repoRoot: string, text: string, limit = MAX_FILES): readonly string[] {
   if (!repoRoot || !text) return []
   const root = resolve(repoRoot)
   const found: string[] = []
@@ -44,10 +44,10 @@ export function extractReferencedFilePaths(repoRoot: string, text: string): read
     const normalized = relative(root, abs).replace(/\\/g, '/')
     if (seen.has(normalized)) continue
     try {
-      if (existsSync(abs) && statSync(abs).isFile()) {
+      if (existsSync(abs) && isInsideRoot(realpathSync(root), realpathSync(abs)) && statSync(abs).isFile()) {
         seen.add(normalized)
         found.push(normalized)
-        if (found.length >= MAX_FILES) break
+        if (found.length >= limit) break
       }
     } catch {
       // ignore unreadable paths

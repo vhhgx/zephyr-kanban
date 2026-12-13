@@ -47,6 +47,7 @@ describe('code-context-extractor and orchestration speedups', () => {
     const core = createKanbanCore(':memory:')
     const calls: string[] = []
     class FakeAdapter implements AgentAdapter {
+      readonly permissionModes = ['default', 'read-only']
       readonly type = 'codex'
       async run(_task: AgentTask, _cwd: string, context: AgentContext, onEvent: AgentEventHandler): Promise<AgentSessionHandle> {
         calls.push(context.prompt)
@@ -90,6 +91,7 @@ describe('code-context-extractor and orchestration speedups', () => {
     const resumedSessions: string[] = []
     const workerRuns: string[] = []
     class ResumeTrackingAdapter implements AgentAdapter {
+      readonly permissionModes = ['default', 'read-only']
       readonly type = 'codex'
       async run(task: AgentTask, _cwd: string, _context: AgentContext, onEvent: AgentEventHandler): Promise<AgentSessionHandle> {
         if (task.instruction.includes('编排调遣任务')) {
