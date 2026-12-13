@@ -14,6 +14,8 @@ import type { Project, ProjectStatus } from '../domain/project.js'
 import type { RequirementSession, RequirementSessionMessage, RequirementSessionStatus, RequirementMessageRole } from '../domain/requirement-session.js'
 import type { RoutingDecision } from '../domain/routing.js'
 import { transitionMatrix } from '../domain/state-machine.js'
+import { invariant } from '../domain/errors.js'
+import { join } from 'node:path'
 import type { KanbanDatabase } from './database.js'
 import {
   toCard,
@@ -61,6 +63,7 @@ export interface NewProjectRecord {
 }
 
 export interface NewCardRecord {
+  readonly repoScope?:readonly string[]
   readonly reviewBatchId?: string | null
   readonly versionCardId?: string | null
   readonly id: string
@@ -284,6 +287,7 @@ export interface KanbanRepository {
   insertCard(card: NewCardRecord): Card
   listProjects(): readonly Project[]
   getProject(projectId: string): Project | null
+  projectForCard(card:Card):Project
   updateProjectStatus(projectId: string, status: ProjectStatus, updatedAt: number): Project
   updateProjectDevBranch(projectId: string, devBranch: string | null, updatedAt: number): Project
   updateProjectKnowledgeDirectory(projectId: string, knowledgeDirectory: string, updatedAt: number): Project
@@ -305,7 +309,7 @@ export interface KanbanRepository {
   clearCardGit(cardId: string, updatedAt: number): Card
   clearCardGitByBranch(projectId: string, gitBranch: string, updatedAt: number): number
   updateCardGit(cardId: string, gitBranch: string, worktreePath: string, updatedAt: number): Card
-  updateCardDetails(cardId: string, patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null; versionCardId?: string | null }, updatedAt: number): Card
+  updateCardDetails(cardId: string, patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null; versionCardId?: string | null; repoScope?:readonly string[] }, updatedAt: number): Card
   updateMemoDigest(cardId: string, analysis: string, format: 'text' | 'checklist', updatedAt: number): Card
   insertTransition(transition: NewTransitionRecord): Transition
   getTransitionByRequestId(requestId: string): Transition | null
@@ -524,11 +528,11 @@ export class SqliteKanbanRepository implements KanbanRepository {
       INSERT INTO cards (
         id, project_id, type, title, body, acceptance_criteria, column_key, position,
         session_id, session_adapter_type, context_snapshot, review_kind, review_type, source_card_id, parent_card_id,
-        priority, tags_json, card_number, due_at, created_at, updated_at, review_batch_id, version_card_id
+        priority, tags_json, card_number, due_at, created_at, updated_at, review_batch_id, version_card_id, repo_scope
       ) VALUES (
         @id, @projectId, @type, @title, @body, @acceptanceCriteria, @columnKey, @position,
         @sessionId, @sessionAdapterType, @contextSnapshot, @reviewKindLegacy, @reviewKind, @sourceCardId, @parentCardId,
-        @priority, @tagsJson, @cardNumber, @dueAt, @createdAt, @updatedAt, @reviewBatchId, @versionCardId
+        @priority, @tagsJson, @cardNumber, @dueAt, @createdAt, @updatedAt, @reviewBatchId, @versionCardId, @repoScopeJson
       )
     `).run({
       ...card,
@@ -537,6 +541,7 @@ export class SqliteKanbanRepository implements KanbanRepository {
       reviewBatchId: card.reviewBatchId ?? null,
       versionCardId: card.versionCardId ?? null,
       tagsJson: JSON.stringify(card.tags),
+      repoScopeJson: this.checkedScope(card.projectId,card.type,card.repoScope ?? []),
     })
     return this.requireCard(card.id)
   }
@@ -546,6 +551,27 @@ export class SqliteKanbanRepository implements KanbanRepository {
       SELECT * FROM projects ORDER BY updated_at DESC, name COLLATE NOCASE ASC
     `).all() as ProjectRow[]
     return rows.map(toProject)
+  }
+
+  projectForCard(card: Card): Project {
+    const project = this.getProject(card.projectId)
+    invariant(project, 'not_found','项目不存在')
+    const moduleId = card.repoScope?.[0]
+    if (!moduleId) return project
+    const row = this.database.prepare('SELECT r.* FROM system_repos r JOIN system_modules m ON m.repo_id=r.id WHERE m.id=? AND r.project_id=?').get(moduleId,card.projectId) as {path:string;dev_branch:string|null;id:string}|undefined
+    invariant(row,'not_found','模块所属仓库不可用')
+    return {...project,repoId:row.id, path:row.path, devBranch:row.dev_branch, knowledgeDirectory:row.id===project.id ? project.knowledgeDirectory : join(row.path,'.zephyr','knowledge')}
+  }
+
+  private checkedScope(projectId:string,type:CardType,ids:readonly string[]) {
+    invariant(Array.isArray(ids) && ids.length<=100 && ids.every(id=>typeof id==='string' && id.length>0) && new Set(ids).size===ids.length,'validation','模块列表无效')
+    const repos = new Set(ids.map(id=>{
+      const repo = this.database.prepare('SELECT m.repo_id FROM system_modules m JOIN system_repos r ON m.repo_id=r.id WHERE m.id=? AND r.project_id=?').pluck().get(id,projectId)
+      invariant(repo,'validation','模块不属于当前项目')
+      return repo
+    }))
+    invariant(repos.size<=1 || ['feature','requirement','refactor','integration','acceptance','decision'].includes(type),'validation','跨仓库写入必须拆分成单仓库任务')
+    return JSON.stringify(ids)
   }
 
   getProject(projectId: string): Project | null {
@@ -605,6 +631,16 @@ export class SqliteKanbanRepository implements KanbanRepository {
    * `testing` 保留列口径：尚在待测试列的子任务张数。
    */
   private withTaskProgress(card: Card): Card {
+    if (card.repoScope?.length) {
+      const modules=this.database.prepare(`SELECT m.id,m.name,m.role,m.owners,r.name AS repo FROM system_modules m
+        JOIN system_repos r ON m.repo_id=r.id WHERE m.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(card.repoScope)) as {id:string;name:string;role:string;repo:string;owners:string}[]
+      card={...card,modules:modules.map(m=>({...m,owners:JSON.parse(m.owners) as string[]}))}
+    }
+    if (['feature','task','bug','contract','integration'].includes(card.type)) {
+      const phase=this.database.prepare('SELECT state FROM collaboration_cards WHERE card_id=?').pluck().get(card.id) as Card['phase']
+      const deps=this.database.prepare('SELECT card_number FROM card_dependencies JOIN cards ON cards.id=dependency_id WHERE card_id=?').pluck().all(card.id) as number[]
+      if(phase || deps.length) card={...card,...(phase?{phase}:{}),dependencyNumbers:deps}
+    }
     if (card.type === 'task') {
       const items = this.listChecklistItems(card.id)
       if (items.length === 0) return card
@@ -778,7 +814,7 @@ export class SqliteKanbanRepository implements KanbanRepository {
 
   updateCardDetails(
     cardId: string,
-    patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null; versionCardId?: string | null },
+    patch: { title: string; body: string; acceptanceCriteria: string; priority: CardPriority; tags: readonly string[]; dueAt: number | null; versionCardId?: string | null; repoScope?:readonly string[] },
     updatedAt: number,
   ): Card {
     // versionCardId 缺省表示本次更新不触碰归属列，避免无关的 PATCH 把它清空。
@@ -789,6 +825,7 @@ export class SqliteKanbanRepository implements KanbanRepository {
       'priority = @priority',
       'tags_json = @tagsJson',
       'due_at = @dueAt',
+      ...(patch.repoScope === undefined ? [] : ['repo_scope = @repoScopeJson']),
       ...(patch.versionCardId === undefined ? [] : ['version_card_id = @versionCardId']),
       'updated_at = @updatedAt',
     ].join(', ')
@@ -801,6 +838,10 @@ export class SqliteKanbanRepository implements KanbanRepository {
       tagsJson: JSON.stringify(patch.tags),
       dueAt: patch.dueAt,
       updatedAt,
+    }
+    if (patch.repoScope !== undefined) {
+      const current = this.requireCard(cardId)
+      params.repoScopeJson = this.checkedScope(current.projectId,current.type,patch.repoScope)
     }
     if (patch.versionCardId !== undefined) params.versionCardId = patch.versionCardId
     this.database.prepare(`
@@ -845,20 +886,23 @@ export class SqliteKanbanRepository implements KanbanRepository {
   }
 
   insertExecution(execution: NewExecutionRecord): Execution {
+    const card = this.requireCard(execution.cardId)
+    const moduleId = card.repoScope?.[0] ?? card.projectId
+    const repoId = this.database.prepare('SELECT repo_id FROM system_modules WHERE id=?').pluck().get(moduleId) ?? null
     this.database.prepare(`
       INSERT INTO executions (
         id, card_id, trigger_id, session_id, adapter_type, status, prompt_snapshot, result_summary,
         exit_code, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, first_token_at, duration_api_ms,
         token_estimated, started_at, ended_at,
-        review_batch_id, review_role, run_group_id, run_role, model
+        review_batch_id, review_role, run_group_id, run_role, model, module_id, repo_id
       ) VALUES (
         @id, @cardId, @triggerId, @sessionId, @adapterType, @status, @promptSnapshot, @resultSummary,
         @exitCode, @inputTokens, @outputTokens, @cacheReadTokens, @cacheWriteTokens, @firstTokenAt, @durationApiMs,
         @tokenEstimated, @startedAt, @endedAt,
-        @reviewBatchId, @reviewRole, @runGroupId, @runRole, @model
+        @reviewBatchId, @reviewRole, @runGroupId, @runRole, @model, @moduleId, @repoId
       )
     `).run({
-      ...execution,
+      ...execution, moduleId, repoId,
       triggerId: execution.triggerId ?? null,
       cacheReadTokens: execution.cacheReadTokens ?? null,
       cacheWriteTokens: execution.cacheWriteTokens ?? null,

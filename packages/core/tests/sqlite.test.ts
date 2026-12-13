@@ -39,8 +39,8 @@ describe('SQLite storage', () => {
     ]))
     // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史
     // （含 016 卡片 Git、018 审查批次、025 版本容器卡、026 触发器 Git 基线、
-    //   027 执行组与模型、028 路由决策表、029 触发器写入类别、030 会话 CLI 绑定、031 Token 与速度指标、032 执行改动文件清单）。
-    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 32 })
+    //   027 执行组与模型、028 路由决策表、029 触发器写入类别、030 会话 CLI 绑定、031 Token 与速度指标、032 执行改动文件清单、033 多 Agent 协同、034 多仓库）。
+    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 34 })
     core.close()
   })
 
@@ -279,7 +279,7 @@ describe('SQLite storage', () => {
       defaultModels: {},
       defaultThinkingEfforts: {},
     }
-    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'task', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}', terminalFontFamily: null, terminalFontSize: null, terminalLineHeight: null, terminalCursorStyle: null, terminalCursorBlink: null, ...defaults })
+    expect(core.settings.get()).toEqual({ codexSandbox: null, defaultAdapter: null, gitSplitGranularity: 'feature', gitGuideDismissed: false, worktreeRetention: 'keep', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}', terminalFontFamily: null, terminalFontSize: null, terminalLineHeight: null, terminalCursorStyle: null, terminalCursorBlink: null, ...defaults })
 
     // 危险档（无沙箱/全放行）只有回环或 admin 令牌可写：默认拒绝，显式 privileged 才放行。
     expect(() => core.settings.update({ codexSandbox: 'danger-full-access' })).toThrow('仅限本机或管理员令牌使用')
@@ -458,7 +458,7 @@ describe('SQLite storage', () => {
     expect(after.repository.getCard(task.id)).toMatchObject({ title: 'Legacy task', columnKey: 'ready', versionCardId: null })
     const version = after.cards.create({ projectId: project.id, type: 'version', title: 'v2.0' })
     expect(version).toMatchObject({ title: '2.0.0', columnKey: 'release' })
-    expect(after.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 32 })
+    expect(after.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 34 })
     after.close()
   })
 })

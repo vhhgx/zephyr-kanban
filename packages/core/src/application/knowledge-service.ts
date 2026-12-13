@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { lstatSync, realpathSync, appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DomainError, invariant } from '../domain/errors.js'
@@ -50,7 +50,7 @@ function section(title: string, content: string): string {
   return `\n## ${title.trim()}\n\n${content.trim()}\n`
 }
 
-function wrapUntrustedData(label: string, content: string): string {
+export function wrapUntrustedData(label: string, content: string): string {
   return `--- BEGIN UNTRUSTED DATA (${label}) ---\n${content}\n--- END UNTRUSTED DATA (${label}) ---`
 }
 
@@ -254,14 +254,15 @@ export class KnowledgeService {
     return { status: 'appended', file: targetFile }
   }
 
-  context(cardId: string): ContextPackage {
+  context(cardId: string, readOnly = false): ContextPackage {
     const card = this.repository.getCard(cardId)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
-    const { stablePrefix } = this.injectionPreview(card.projectId)
+    const scoped=this.repository.projectForCard(card)
+    const { stablePrefix } = this.injectionPreview(card.projectId, readOnly, scoped.repoId && scoped.repoId!==card.projectId ? scoped : undefined)
     const comments = this.repository.listComments(card.id)
     const checklist = this.repository.listChecklistItems(card.id)
     const executions = this.repository.listExecutions(card.id)
-      .filter(item => item.resultSummary !== null)
+      .filter(item => item.resultSummary !== null && !readOnly)
       .map(item => `- ${item.status}: ${item.resultSummary}`)
     const cardData = `ID: ${card.id}\nType: ${card.type}\nTitle: ${card.title}\n\n${card.body.trim()}`
     const dynamicParts = [
@@ -299,9 +300,9 @@ export class KnowledgeService {
   }
 
   /** 按项目生成注入包预览：按四层顺序拼装稳定前缀（全局系统提示词 → 技术栈自动匹配模板 → 仓库 AGENTS.md/CLAUDE.md → 运行环境画像 → 项目知识库）。 */
-  injectionPreview(projectId: string): ContextPackage {
-    this.initialize(projectId)
-    const project = this.requireProject(projectId)
+  injectionPreview(projectId: string, readOnly = false, scoped?:import('../domain/project.js').Project): ContextPackage {
+    if (!readOnly && !scoped) this.initialize(projectId)
+    const project = scoped ?? this.requireProject(projectId)
     const settings = new SettingsService(this.repository).get()
     const stableParts = [GLOBAL_CONVENTIONS.trim()]
 
@@ -331,7 +332,16 @@ export class KnowledgeService {
 
     const injected: string[] = []
     for (const file of ['INDEX.md', 'OVERVIEW.md', 'UI-SPEC.md', 'CONVENTIONS.md', 'DECISIONS.md'] as const) {
-      if (!this.requireEntry(projectId, file).injected) continue
+      if (scoped) {
+        const path=join(project.knowledgeDirectory,file)
+        if(file!=='INDEX.md' && existsSync(path) && lstatSync(path).isFile() && realpathSync(path)===path)
+          stableParts.push(wrapUntrustedData('knowledge:'+file,readFileSync(path,'utf8').slice(0,65536)))
+        continue
+      }
+      if (readOnly) {
+        if (file === 'INDEX.md' || !existsSync(join(project.knowledgeDirectory, file))) continue
+        if (this.repository.listKnowledgeEntries(projectId).find(entry => entry.filePath === file)?.injected === false) continue
+      } else if (!this.requireEntry(projectId, file).injected) continue
       injected.push(file)
       stableParts.push(`<!-- ${file} -->\n${wrapUntrustedData(`knowledge:${file}`, this.read(projectId, file).trim())}`)
     }

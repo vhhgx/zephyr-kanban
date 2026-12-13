@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
+import { SYSTEM_CARDS_MIGRATION, SYSTEM_MIGRATION } from './migrations/034-system.js'
 import { INITIAL_MIGRATION } from './migrations/001-initial.js'
 import { PROJECT_REVISION_MIGRATION } from './migrations/002-project-revision.js'
 import { TRIGGER_AGENT_OPTIONS_MIGRATION } from './migrations/003-trigger-agent-options.js'
@@ -32,6 +33,8 @@ import { TRIGGER_WRITE_CLASS_MIGRATION } from './migrations/029-trigger-write-cl
 import { SESSION_AGENT_MIGRATION } from './migrations/030-session-agent.js'
 import { EXECUTION_TOKEN_METRICS_MIGRATION } from './migrations/031-execution-token-metrics.js'
 import { EXECUTION_CHANGED_FILES_MIGRATION } from './migrations/032-execution-changed-files.js'
+
+import { COLLABORATION_MIGRATION } from './migrations/033-collaboration.js'
 
 interface Migration {
   readonly version: number
@@ -170,6 +173,15 @@ export function migrateDatabase(database: KanbanDatabase): void {
       database.pragma('foreign_keys = ON')
     }
   }
+  database.transaction(() => database.exec(COLLABORATION_MIGRATION))()
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('cards') WHERE name='repo_scope'").get()) {
+    database.pragma('foreign_keys = OFF')
+    try {
+      database.transaction(() => database.exec(SYSTEM_CARDS_MIGRATION))()
+    } finally { database.pragma('foreign_keys = ON') }
+  }
+  ensureColumns('executions', ['repo_id','module_id'], 'ALTER TABLE executions ADD COLUMN repo_id TEXT; ALTER TABLE executions ADD COLUMN module_id TEXT;')
+  database.transaction(() => database.exec(SYSTEM_MIGRATION))()
   // 增量迁移按列存在性执行，版本号未进 MIGRATIONS 数组；这里补记 schema_migrations，
   // 让表里能还原完整迁移历史（审计 AUD-08）。
   const record = database.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
@@ -198,6 +210,8 @@ const ADDITIVE_MIGRATIONS: readonly (readonly [number, string])[] = [
   [30, 'session-agent'],
   [31, 'execution-token-metrics'],
   [32, 'execution-changed-files'],
+  [33, 'collaboration'],
+  [34, 'system'],
 ]
 
 export function openDatabase(filename: string): KanbanDatabase {

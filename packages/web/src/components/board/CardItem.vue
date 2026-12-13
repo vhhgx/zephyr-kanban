@@ -224,6 +224,7 @@ function launch(kind: 'terminal' | 'agent'): void {
 }
 
 const typeLabel = computed(() => ({
+  refactor:'重构',contract:'契约',integration:'联调',decision:'决策',
   project: '项目',
   requirement: '需求',
   feature: '功能',

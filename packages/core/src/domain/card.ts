@@ -1,13 +1,15 @@
 import type { ColumnKey } from './column.js'
 import { invariant } from './errors.js'
 
-export const CARD_TYPES = ['project', 'requirement', 'feature', 'bug', 'task', 'acceptance', 'memo', 'version'] as const
+export const CARD_TYPES = ['project', 'requirement', 'feature', 'bug', 'task', 'acceptance', 'memo', 'version', 'refactor', 'contract', 'integration', 'decision'] as const
 export type CardType = (typeof CARD_TYPES)[number]
 export type ReviewKind = 'knowledge_change' | 'document'
 export const CARD_PRIORITIES = ['none', 'low', 'medium', 'high'] as const
 export type CardPriority = (typeof CARD_PRIORITIES)[number]
 
 export interface Card {
+  readonly modules?: readonly {id:string;name:string;role:string;repo:string;owners:string[]}[]
+  readonly repoScope?: readonly string[]
   readonly id: string
   readonly projectId: string
   readonly type: CardType
@@ -38,10 +40,13 @@ export interface Card {
   readonly versionCardId: string | null
   readonly createdAt: number
   readonly updatedAt: number
+  readonly phase?: import('../application/collaboration-store.js').Phase
+  readonly dependencyNumbers?: readonly number[]
   readonly taskProgress?: { readonly total: number; readonly completed: number; readonly testing: number; readonly percent: number }
 }
 
 export interface CreateCardInput {
+  readonly repoScope?: readonly string[]
   readonly projectId: string
   readonly type: Exclude<CardType, 'project'>
   readonly title: string
@@ -61,6 +66,7 @@ export interface CreateCardInput {
 }
 
 export interface UpdateCardInput {
+  readonly repoScope?: readonly string[]
   readonly title?: string
   readonly body?: string
   readonly acceptanceCriteria?: string

@@ -125,6 +125,7 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
   }
 
   async function createCard(input: {
+    repoScope?: string[]
     projectId?: string
     type: Exclude<CardType, 'project'>
     title: string

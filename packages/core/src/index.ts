@@ -1,6 +1,10 @@
+import { SystemService } from './application/system-service.js'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+export * from './application/collaboration-config.js'
+export * from './application/collaboration-store.js'
+export * from './application/verification.js'
 export * from './application/card-service.js'
 export * from './application/auth-service.js'
 export * from './application/auth-middleware.js'
@@ -30,6 +34,7 @@ export * from './domain/execution.js'
 export * from './domain/git.js'
 export * from './domain/knowledge.js'
 export * from './domain/project.js'
+export * from './domain/system.js'
 export * from './domain/state-machine.js'
 export * from './domain/requirement-session.js'
 export * from './domain/routing.js'
@@ -57,6 +62,7 @@ import { openDatabase, type KanbanDatabase } from './storage/database.js'
 import { SqliteKanbanRepository } from './storage/repositories.js'
 
 export interface KanbanCore {
+  readonly system:SystemService
   readonly database: KanbanDatabase
   readonly repository: SqliteKanbanRepository
   readonly projects: ProjectService
@@ -115,7 +121,9 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
     ),
   )
   workflow.attachOrchestrationService(orchestration)
-  return {
+  const system = new SystemService(()=>core,dirname(outputDirectory))
+  const core:KanbanCore = {
+    system,
     database,
     repository,
     projects: new ProjectService(repository, dependencies),
@@ -133,4 +141,5 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
     orchestration,
     close: () => database.close(),
   }
+  return core
 }

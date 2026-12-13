@@ -59,7 +59,7 @@ export class CardService {
         if (source === null) throw new DomainError('not_found', 'Source card not found', { sourceCardId: input.sourceCardId })
         invariant(source.projectId === input.projectId, 'validation', 'Source card must belong to the same project')
       }
-      const columnKey = input.columnKey ?? (input.type === 'requirement' ? 'backlog' : input.type === 'acceptance' ? 'test' : input.type === 'version' ? 'release' : 'ready')
+      const columnKey = input.columnKey ?? (input.type === 'requirement' || input.type === 'refactor' ? 'backlog' : input.type === 'acceptance' ? 'test' : input.type === 'version' ? 'release' : 'ready')
       if (columnKey === 'project' || this.repository.getColumn(input.projectId, columnKey) === null) {
         throw new DomainError('validation', 'Card target column is invalid', { columnKey })
       }
@@ -67,7 +67,12 @@ export class CardService {
       const title = input.type === 'version' ? normalizeVersion(input.title) : input.title.trim()
       if (input.type === 'version') assertVersionCardColumn(columnKey, 'pending')
       const versionCardId = this.resolveVersionLink(input.projectId, input.type, columnKey, input.versionCardId)
+      const parent = input.parentCardId ? this.repository.getCard(input.parentCardId) : null
+      const source = input.sourceCardId ? this.repository.getCard(input.sourceCardId) : null
+      const repoScope = input.repoScope ?? parent?.repoScope ?? (source && ['acceptance','bug'].includes(input.type) ? source.repoScope : []) ?? []
+      if (parent) invariant(JSON.stringify(repoScope)===JSON.stringify(parent.repoScope ?? []),'validation','子任务必须与父卡使用相同模块，跨仓库请使用系统拆卡')
       const card = this.repository.insertCard({
+        repoScope,
         id: this.id(),
         projectId: input.projectId,
         type: input.type,
@@ -125,7 +130,14 @@ export class CardService {
         ? undefined
         : this.resolveVersionLink(card.projectId, card.type, card.columnKey, input.versionCardId)
       const now = this.now()
+      if (input.repoScope !== undefined) {
+        const planned = JSON.parse(this.repository.getSetting('system.plans:'+card.projectId)??'[]') as import('../domain/system.js').SystemPlan[]
+        invariant(!planned.some(plan=>plan.featureId===card.id || plan.cardIds.includes(card.id)),'conflict','已拆分功能的模块范围已锁定')
+        invariant(!card.parentCardId && !card.gitBranch && !card.sessionId && (['ready','backlog'].includes(card.columnKey) || (card.type==='refactor' && card.columnKey==='review')) &&
+          !this.repository.listSubtasks(card.id).length,'conflict','仅未执行且无子任务的卡片可修改模块')
+      }
       const updated = this.repository.updateCardDetails(card.id, {
+        ...(input.repoScope === undefined ? {} : {repoScope:input.repoScope}),
         title,
         body,
         acceptanceCriteria,

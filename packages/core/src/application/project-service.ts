@@ -1,5 +1,5 @@
 import { isAbsolute, join, resolve, sep } from 'node:path'
-import { mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type { BoardSnapshot, CardActivity, GlobalBoardSnapshot } from '../contracts/board.js'
 import { DEFAULT_COLUMNS } from '../domain/column.js'
@@ -8,6 +8,7 @@ import { DomainError, invariant } from '../domain/errors.js'
 import { isValidRefName } from '../domain/git.js'
 import { PROJECT_STATUSES, validateProjectInput, type CreateProjectInput, type Project, type ProjectStatus } from '../domain/project.js'
 import { transitionMatrix } from '../domain/state-machine.js'
+import { inspectProject } from './verification.js'
 import { knowledgeDirectoryFor } from './project-layout.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 
@@ -65,7 +66,7 @@ export class ProjectService {
       // 路径不存在、不是目录或建不出来：这次不挂文档根，绝不能因此让建项目失败。
     }
     try {
-      return this.repository.transaction(() => {
+      const created = this.repository.transaction(() => {
         const project = this.repository.insertProject({
           id: projectId,
           name: input.name.trim(),
@@ -110,6 +111,13 @@ export class ProjectService {
         })
         return project
       })
+      // 注册时只读扫描，显式重新评估时再导出团队共享文件。未初始化的目录延迟至第一次执行。
+      if (docsRootReady && ['.git', 'package.json', 'pyproject.toml', 'go.mod', 'Cargo.toml'].some(name => existsSync(join(created.path, name)))) {
+        try {
+          this.repository.setSetting('profile:' + created.id, JSON.stringify(inspectProject(created.path)))
+        } catch { /* 画像不可用不影响登记 */ }
+      }
+      return created
     } catch (error) {
       if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
         throw new DomainError('conflict', 'A project with this path already exists', { path: input.path })

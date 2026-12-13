@@ -3,6 +3,8 @@ import type { AgentAdapterType, ProjectReviewScope } from './agent.js'
 export type ExecutionStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
 export interface Execution {
+  readonly repoId?:string | null
+  readonly moduleId?:string | null
   readonly id: string
   readonly cardId: string
   readonly triggerId: string | null

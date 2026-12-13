@@ -279,7 +279,7 @@ export class SettingsService {
     return {
       codexSandbox: CODEX_SANDBOX_MODES.find(item => item === sandbox) ?? null,
       defaultAdapter: adapter === null || adapter === '' ? null : adapter,
-      gitSplitGranularity: GIT_SPLIT_GRANULARITIES.find(item => item === granularity) ?? 'task',
+      gitSplitGranularity: GIT_SPLIT_GRANULARITIES.find(item => item === granularity) ?? 'feature',
       gitGuideDismissed: guideDismissed === 'true',
       worktreeRetention: WORKTREE_RETENTIONS.find(item => item === retention) ?? 'keep',
       defaultPermissionModes: this.readPermissionModes(),

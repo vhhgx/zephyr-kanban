@@ -42,6 +42,8 @@ export const priorityOptions = (['high', 'medium', 'low', 'none'] as const)
 
 // 顶栏左侧只是类型标识，不可交互；图标与看板卡片（CardItem）保持同一映射。
 export const CARD_TYPE_META: Record<Card['type'], { label: string; icon: typeof FolderKanban }> = {
+  refactor:{label:'重构',icon:Sparkles},contract:{label:'契约',icon:FileText},
+  integration:{label:'联调',icon:CheckCheck},decision:{label:'决策',icon:CircleDot},
   project: { label: '项目', icon: FolderKanban },
   requirement: { label: '需求', icon: FileText },
   feature: { label: '功能', icon: Sparkles },

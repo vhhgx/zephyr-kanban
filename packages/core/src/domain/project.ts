@@ -4,6 +4,7 @@ export const PROJECT_STATUSES = ['active', 'paused', 'archived'] as const
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number]
 
 export interface Project {
+  readonly repoId?:string
   readonly id: string
   readonly name: string
   readonly path: string

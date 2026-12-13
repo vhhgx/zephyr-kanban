@@ -32,6 +32,7 @@ export interface ColumnRow {
 }
 
 export interface CardRow {
+  repo_scope?:string
   id: string
   project_id: string
   type: Card['type']
@@ -129,6 +130,8 @@ export interface TransitionRow {
 }
 
 export interface ExecutionRow {
+  module_id?:string | null
+  repo_id?:string | null
   review_batch_id: string | null
   review_role: string | null
   run_group_id: string | null
@@ -272,6 +275,7 @@ export function toColumn(row: ColumnRow): Column {
 
 export function toCard(row: CardRow): Card {
   return {
+    repoScope: JSON.parse(row.repo_scope ?? "[]") as string[],
     id: row.id,
     projectId: row.project_id,
     type: row.type,
@@ -376,6 +380,7 @@ export function toTransition(row: TransitionRow): Transition {
 
 export function toExecution(row: ExecutionRow): Execution {
   return {
+    repoId: row.repo_id ?? null, moduleId: row.module_id ?? null,
     id: row.id,
     cardId: row.card_id,
     triggerId: row.trigger_id,
