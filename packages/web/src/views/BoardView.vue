@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Activity,
@@ -51,6 +51,7 @@ import WorktreeManagerDialog from '../components/WorktreeManagerDialog.vue'
 import ProjectReviewDialog from '../components/ProjectReviewDialog.vue'
 import ArchivedCardsPanel from '../components/ArchivedCardsPanel.vue'
 import { collaboration } from '../collaboration.ts'
+const SystemDialog = defineAsyncComponent(() => import('../components/SystemDialog.vue'))
 import CollaborationDialog from '../components/CollaborationDialog.vue'
 import SettingsDialog from '../components/SettingsDialog.vue'
 import GlobalAgentDrawer from '../components/GlobalAgentDrawer.vue'
@@ -205,6 +206,19 @@ function resizeToolWindow(kind: ToolWindowKind, id: string, size: { width: numbe
 }
 
 const filterProjectId = ref('')
+const systemOpen = ref(false)
+const moduleFilter = ref('')
+const moduleOptions = computed(()=>{
+  const values = new Set<string>()
+  for(const c of store.board?.cards ?? []) for(const m of c.modules??[]){
+    values.add('仓库 · '+m.repo)
+    values.add('模块 · '+m.name)
+    values.add('角色 · '+m.role)
+    for(const owner of m.owners)values.add('负责人 · '+owner)
+  }
+  return [{value:'',label:'全部模块'},...[...values].sort().map(value=>({label:value,value}))]
+})
+watch(moduleOptions,options=>{ if(!options.some(o=>o.value===moduleFilter.value)) moduleFilter.value='' })
 const projectFilterOptions = computed<readonly AppSelectOption[]>(() => [
   { value: '', label: '全部项目' },
   ...store.projects.map(project => ({ value: project.id, label: project.name })),
@@ -224,6 +238,8 @@ const cardsByColumn = computed(() => {
     if ((card.columnKey === 'release' || card.columnKey === 'done') && card.versionCardId !== null) continue
     // 按项目筛选时保留项目列全量卡片，其余工作列仅展示所选项目卡片。
     if (selectedProject !== '' && card.columnKey !== 'project' && card.projectId !== selectedProject) continue
+    if (card.columnKey!=='project' && moduleFilter.value && !card.modules?.some(m=>
+      ['仓库 · '+m.repo,'模块 · '+m.name,'角色 · '+m.role,...m.owners.map(o=>'负责人 · '+o)].includes(moduleFilter.value))) continue
     const cards = groups.get(card.columnKey) ?? []
     cards.push(card)
     groups.set(card.columnKey, cards)
@@ -856,6 +872,9 @@ async function onWorktreeAttached(): Promise<void> {
 
       <div class="topbar-flex" />
 
+      <div v-if="moduleOptions.length>1" class="topbar-project-filter">
+        <AppSelect v-model="moduleFilter" :options="moduleOptions" aria-label="按仓库、模块、角色或负责人筛选" />
+      </div>
       <div v-if="store.projects.length > 1" class="topbar-project-filter">
         <AppSelect
           v-model="filterProjectId"
@@ -923,6 +942,9 @@ async function onWorktreeAttached(): Promise<void> {
               <button v-if="store.projects.length" type="button" role="menuitem" class="mobile-only-menu-item" @click="moreMenuOpen = false; openTerminalWithPicker()">
                 <TerminalSquare :size="15" />
                 <span>新建终端</span>
+              </button>
+              <button v-if="store.defaultProjectId" type="button" role="menuitem" @click="moreMenuOpen = false; systemOpen = true">
+                <GitBranch :size="15" /><span>多仓库与重构</span>
               </button>
               <button v-if="store.defaultProjectId" type="button" role="menuitem" @click="moreMenuOpen = false; collaboration = {project:store.defaultProjectId}">
                 <GitBranch :size="15" /><span>多 Agent 协同</span>
@@ -1295,6 +1317,7 @@ async function onWorktreeAttached(): Promise<void> {
       @close="ui.archivedCardsOpen = false"
       @changed="refreshBoard"
     />
+    <SystemDialog v-if="systemOpen && store.defaultProjectId" :initial="store.defaultProjectId" @close="systemOpen=false" />
     <CollaborationDialog v-if="collaboration" :initial="collaboration" @close="collaboration = null" />
     <SettingsDialog
       v-if="ui.settingsOpen"

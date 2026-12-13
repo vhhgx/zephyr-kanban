@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { phaseNames } from '../collaboration.ts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import type { DatePickerValueChangeDetails } from '@ark-ui/vue/date-picker'
@@ -1173,6 +1174,16 @@ onBeforeUnmount(() => {
                 @open-document="emit('openDocument', $event)"
               />
 
+              <details v-if="detail.moduleProgress?.length" class="module-progress" open>
+                <summary>模块进度与发布顺序</summary>
+                <div v-for="m in detail.moduleProgress" :key="m.id + m.module">
+                  <strong>{{m.order ? m.order+' · ' : ''}}{{m.repo}} / {{m.module}}</strong>
+                  <span> #{{m.number}} · {{m.role}} {{m.owners.join('、')}}</span>
+                  <p v-if="m.branch"><code>{{m.branch}} {{m.head?.slice(0,8)}}</code></p>
+                  <p>{{[m.phase ? phaseNames[m.phase] : '',m.execution,m.verification,m.note].filter(Boolean).join(' · ')}}</p>
+                </div>
+              </details>
+
               <DetailSubtasks
                 ref="subtasksView"
                 v-model:draft="newSubtaskTitle"
@@ -1413,3 +1424,9 @@ onBeforeUnmount(() => {
     />
   </Dialog.Root>
 </template>
+<style scoped>
+.module-progress { margin: 12px 0; font-size: 13px; overflow-wrap:anywhere }
+.module-progress summary { cursor:pointer; color:var(--accent) }
+.module-progress div { padding: 8px 0; border-bottom: 1px solid var(--line-strong) }
+.module-progress p { margin:3px 0; color:var(--ink-muted) }
+</style>

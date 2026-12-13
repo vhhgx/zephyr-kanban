@@ -37,6 +37,7 @@ import type {
 export type { RequirementSession, RequirementSessionMessage }
 
 export interface CardDetail {
+  readonly moduleProgress?: ReturnType<import('@zephyr-kanban/core').KanbanCore['system']['summary']>
   readonly card: Card
   readonly comments: readonly Comment[]
   readonly executions: readonly Execution[]
