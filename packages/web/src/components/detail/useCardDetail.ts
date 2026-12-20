@@ -2,6 +2,7 @@ import { ref, type Ref } from 'vue'
 import type { ColumnKey } from '@zephyr-kanban/core'
 import { COLUMN_KEYS } from '@zephyr-kanban/core/domain/column'
 import { canMoveCard } from '@zephyr-kanban/core/domain/state-machine'
+import { columnsForMode } from '../board/presentation.ts'
 import { api, type CardDetail } from '../../api/client.ts'
 
 export interface UseCardDetailOptions {
@@ -40,7 +41,7 @@ export function useCardDetail(options: UseCardDetailOptions): CardDetailStore {
       const [next, board] = await Promise.all([api.card(options.cardId()), api.globalBoard()])
       detail.value = next
       tagPool.value = [...new Set(board.cards.flatMap(item => item.tags))]
-      columnNames.value = Object.fromEntries(board.columns.map(column => [column.key, column.name]))
+      columnNames.value = Object.fromEntries(columnsForMode(board.columns, next.card.mode ?? 'development').map(column => [column.key, column.name]))
       // 与后端同一个状态机判据（含版本卡等按卡型才有的限制），不再只查静态列矩阵。
       allowedTargets.value = COLUMN_KEYS.filter(key => canMoveCard(next.card, key))
       // 后端 `convertRequirementToDocument` 用「看板上没有指向本卡的卡」判定已转换。

@@ -5,6 +5,18 @@ const IMAGE = '![截图.png](data:image/png;base64,iVBORw0KGgo=)'
 
 // 评论图片是内联 data URL，不走 markdown；拆段逻辑必须原样保留文本与图片顺序。
 describe('commentParts', () => {
+  it('separates older partial diff selections and modern multi-line quotes from the comment', () => {
+    const patch = 'a/.kanflow/CONVENTIONS.md\n+++ b/.kanflow/CONVENTIONS.md\n@@ -4,0 +5,3 @@\n+## 认'
+    for (const quote of ['> ' + patch, ('--- ' + patch).replace(/^/gm, '> ')]) {
+      expect(commentParts(quote + '\n\n评论测试')).toEqual([
+        { kind: 'diff', path: '.kanflow/CONVENTIONS.md', line: '5', text: '+## 认' },
+        { kind: 'text', text: '评论测试', alt: '' },
+      ])
+    }
+    const normal = '> 普通引用\n> 第二行\n\n正文'
+    expect(commentParts(normal)).toEqual([{ kind: 'text', text: normal, alt: '' }])
+  })
+
   it('returns a single text segment for plain text', () => {
     expect(commentParts('只有文字')).toEqual([{ kind: 'text', text: '只有文字', alt: '' }])
   })

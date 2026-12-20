@@ -3,7 +3,7 @@ import type { AgentEvent, Execution } from '@zephyr-kanban/core'
 import { api } from '../../api/client.ts'
 
 export interface UseCardLiveEventsOptions {
-  readonly projectId: () => string
+  readonly projectId: () => string | null
   readonly cardId: () => string
   /** 执行状态落盘（开始/成功/失败/取消）时静默刷新详情。 */
   readonly reload: () => void | Promise<void>
@@ -60,7 +60,16 @@ export function useCardLiveEvents(options: UseCardLiveEventsOptions): CardLiveEv
     if (disposed) return
     const generation = ++socketGeneration
     replayOnce()
-    const socket = api.eventSocket(options.projectId())
+    const project = options.projectId()
+    if (!project) {
+      // Unassigned work has no project event socket. A reopened panel still needs
+      // to observe completion or cancellation of an existing analysis.
+      replayTimer = setInterval(() => {
+        if (!disposed && options.activeExecutionId?.()) void options.reload()
+      }, 2_000)
+      return
+    }
+    const socket = api.eventSocket(project)
     eventSocket = socket
     socket.addEventListener('message', event => {
       if (disposed || generation !== socketGeneration) return
@@ -86,7 +95,7 @@ export function useCardLiveEvents(options: UseCardLiveEventsOptions): CardLiveEv
         }
         return
       }
-      if (message.type === 'execution') void options.reload()
+      if (message.type === 'execution' && (!message.cardId || message.cardId === options.cardId())) void options.reload()
     })
     socket.addEventListener('close', () => {
       if (disposed || generation !== socketGeneration) return
@@ -112,6 +121,7 @@ export function useCardLiveEvents(options: UseCardLiveEventsOptions): CardLiveEv
     eventSocket = null
   }
 
+  watch(options.projectId, connect)
   onMounted(connect)
   onBeforeUnmount(() => {
     disposed = true

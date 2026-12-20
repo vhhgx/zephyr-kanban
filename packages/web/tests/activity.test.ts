@@ -4,6 +4,7 @@ import {
   ACTIVITY_PREVIEW_LIMIT,
   ACTOR_LABELS,
   activityPreview,
+  activityGroups,
   buildActivityItems,
   CHANGE_ACTION_LABELS,
   EXECUTION_STATUS_LABELS,
@@ -78,6 +79,14 @@ function build(sources: {
 }
 
 describe('buildActivityItems', () => {
+  it('explains board analyses without rendering internal protocol markers as card content', () => {
+    const [review] = build({ executions: [execution({ id: 'board-1', resultSummary: '<<<BUG_RECHECK>>>{}' })] })
+    expect(review?.action).toBe('只读分析')
+    expect(review?.detailText).toContain('单项复查')
+    expect(review?.detailText).not.toContain('<<<')
+    expect(build({ changes: [change({ action: 'card.assigned' })] })[0]?.action).toContain('所属项目')
+  })
+
   it('returns nothing without events', () => {
     expect(build({})).toEqual([])
   })
@@ -175,4 +184,13 @@ describe('activityPreview', () => {
   it('accepts an explicit limit', () => {
     expect(activityPreview(items, 1).map(item => item.key)).toEqual(['execution:e1'])
   })
+})
+
+it('groups only adjacent changes by the same actor and second and keeps the original entries', () => {
+  const items = buildActivityItems({
+    executions: [], transitions: [],
+    changes: [3002, 3001, 2999].map(t => change({ id: String(t), action: 'checklist.deleted', createdAt: t })),
+  }, { liveOutput: '', columnName: value => value })
+  expect(activityGroups(items).map(group => group.entries.length)).toEqual([2, 1])
+  expect(activityGroups(items).flatMap(group => group.entries)).toEqual(items)
 })

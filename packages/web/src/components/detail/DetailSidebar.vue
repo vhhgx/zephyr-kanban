@@ -116,10 +116,10 @@ function handleDueDateChange(details: DatePickerValueChangeDetails): void {
         </div>
       </div>
 
-      <div class="prop-row">
-        <div class="prop-label">分支关联</div>
+      <div v-if="card.projectId && card.mode !== 'work' && card.type !== 'acceptance'" class="prop-row">
+        <div class="prop-label">{{ card.directBranch ? '直接开发' : '分支关联' }}</div>
         <div class="prop-value">
-          <code v-if="card.gitBranch" class="prop-branch" :title="card.gitBranch">{{ card.gitBranch }}</code>
+          <code v-if="card.directBranch || card.gitBranch" class="prop-branch" :title="card.directBranch || card.gitBranch || ''">{{ card.directBranch || card.gitBranch }}</code>
           <span v-else class="prop-empty">未设置</span>
         </div>
       </div>

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { phaseNames } from '../collaboration.ts'
+import { agentOutput } from '../run-output.ts'
+import { knowledgeProposalText } from '@zephyr-kanban/core/domain/knowledge'
+import { needsCardAction, phaseNames } from '../collaboration.ts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
 import type { DatePickerValueChangeDetails } from '@ark-ui/vue/date-picker'
@@ -11,38 +13,48 @@ import {
   ArrowRightLeft,
   Check,
   CheckCircle2,
-  CircleStop,
   Flag,
   GitBranch,
   FileDiff,
+  Pin,
   Link2,
   ListTodo,
   Maximize2,
   MessageSquarePlus,
   MoreHorizontal,
+  Play,
   Plus,
   RotateCcw,
   Save,
+  Settings,
   Search,
   Sparkles,
+  StickyNote,
   Tag,
   Tags,
   TriangleAlert,
-  Workflow,
   X,
 } from '@lucide/vue'
-import type { Card, CardPriority, ChecklistItem, ColumnKey, Project } from '@zephyr-kanban/core'
+import type { BoardAction, Card, CardPriority, ChecklistItem, ColumnKey, Project } from '@zephyr-kanban/core'
 import RetryWithAdapterDialog from './RetryWithAdapterDialog.vue'
 import AppSelect from './AppSelect.vue'
 import DetailActivity from './detail/DetailActivity.vue'
-import DetailActivityFeed from './detail/DetailActivityFeed.vue'
+import ActivityTimeline from './detail/ActivityTimeline.vue'
 import DetailApproval from './detail/DetailApproval.vue'
+import { submitDeliveryAction } from './detail/submitDelivery.ts'
+import DeliveryApproval from './detail/DeliveryApproval.vue'
+import type { MergeChoice } from '@zephyr-kanban/core'
+import DetailAnswer from './detail/DetailAnswer.vue'
+import DetailPlanApproval from './detail/DetailPlanApproval.vue'
+import { useBoardStore } from '../stores/board.ts'
+import BoardCardActions from './detail/BoardCardActions.vue'
 import DetailBody from './detail/DetailBody.vue'
 import DetailComments from './detail/DetailComments.vue'
 import DetailHeader from './detail/DetailHeader.vue'
+import DetailExecutionBar from './detail/DetailExecutionBar.vue'
 import DetailSidebar from './detail/DetailSidebar.vue'
 import DetailSubtasks from './detail/DetailSubtasks.vue'
-import { api } from '../api/client.ts'
+import { api, ApiError, type PlanDecision } from '../api/client.ts'
 import { showToast } from '../toast.ts'
 import { uuid } from '../uuid.ts'
 import { detailDismissZ, detailPanelZ, detailPopoverZ } from '../overlay-layers.ts'
@@ -54,6 +66,7 @@ import {
   priorityOptions,
   type ActivityItem,
 } from './detail/activity.ts'
+import { cardRepository } from './board/presentation.ts'
 import { useCardDetail } from './detail/useCardDetail.ts'
 import { useCardLiveEvents } from './detail/useCardLiveEvents.ts'
 import RunGroupDialog from './RunGroupDialog.vue'
@@ -63,24 +76,33 @@ const props = defineProps<{
   card: Card
   projectName?: string
   projects?: readonly Project[]
-  defaultProjectId?: string | null
   anchor?: HTMLElement | null
   layerIndex?: number
+  preview?: boolean
   preferredSide?: 'left' | 'right'
 }>()
 const emit = defineEmits<{
   close: []
   changed: []
+  stayPreview: []
+  leavePreview: []
+  pinPreview: []
   openSubtask: [card: Card, anchor: HTMLElement, side: 'left' | 'right']
   openDocument: [reviewId: string]
   move: [cardId: string, target: ColumnKey]
-  setActive: [projectId: string]
+  projectSettings: [projectId: string]
+  openCard: [cardId: string]
   /** 打开该卡绑定的 Agent GUI 窗口（再次执行 / 查看会话输出的统一入口）。 */
   openAgent: [card: Card]
 }>()
 
-const projectPath = computed(() => props.projects?.find(project => project.id === props.card.projectId)?.path ?? null)
-const isDefaultProject = computed(() => props.defaultProjectId === props.card.projectId)
+const boardStore = useBoardStore()
+const currentCard = computed(() => detail.value?.card ?? props.card)
+const development = computed(() => !!currentCard.value.projectId && currentCard.value.mode !== 'work')
+const projectPath = computed(() => development.value
+  ? cardRepository(props.projects ?? [], currentCard.value)?.path ?? null : null)
+const assignedName = computed(() => !currentCard.value.projectId ? '未分配'
+  : props.projects?.find(p => p.id === currentCard.value.projectId)?.name ?? props.projectName ?? '项目')
 
 const title = ref('')
 const body = ref('')
@@ -89,6 +111,19 @@ const tags = ref('')
 const dueDate = ref('')
 const comment = ref('')
 const rejection = ref('')
+const rejectionTarget = ref('')
+const linkedAcceptance = computed(() => {
+  const source = currentCard.value
+  if (!development.value || source.columnKey !== 'test' || source.type === 'acceptance') return
+  return boardStore.board?.cards.find(c => c.projectId === source.projectId && c.type === 'acceptance' &&
+    c.sourceCardId === (source.parentCardId || source.id) && c.columnKey === 'test' && !c.archivedAt && !c.inactiveAcceptance)
+})
+const rejectionTargets = computed(() => boardStore.board?.cards.find(c =>
+  c.id === props.card.sourceCardId && c.projectId === props.card.projectId)?.reviewFix?.members ?? [])
+watch(() => props.card.id, () => {
+  rejectionTarget.value = ''
+  rejection.value = ''
+})
 const newChecklistTitle = ref('')
 const newSubtaskTitle = ref('')
 const subtaskCreateOpen = ref(false)
@@ -138,18 +173,16 @@ watch(error, value => {
   }
 })
 
+const currentRun = computed(() => detail.value?.executions.find(item => item.status === 'running')
+  ?? detail.value?.executions.find(item => item.status === 'pending') ?? null)
+
 // 本卡片的执行事件订阅：实时输出进 liveOutput，执行落盘事件触发静默重载。
 const { liveOutput } = useCardLiveEvents({
-  projectId: () => props.card.projectId,
+  projectId: () => currentCard.value.projectId,
   cardId: () => props.card.id,
   reload: load,
   // 打开详情时若已有活跃执行，先把已落盘的输出拉回来再接着收增量。
-  activeExecutionId: () => {
-    const running = (detail.value?.executions ?? []).find(
-      item => item.status === 'running' || item.status === 'pending',
-    )
-    return running?.id ?? null
-  },
+  activeExecutionId: () => currentRun.value?.id ?? null,
   onStdout: () => {
     // 详情浮窗正在展示这条执行时同步刷新渲染。
     if (activityDetail.value?.status === 'running' || activityDetail.value?.status === 'pending') {
@@ -163,11 +196,27 @@ const { liveOutput } = useCardLiveEvents({
 // 抛「Only requirement review cards can be approved」，按钮不该先给出去。
 const canReview = computed(() => {
   const card = detail.value?.card ?? props.card
-  if (card.type === 'acceptance') return card.columnKey === 'test'
+  if (card.type === 'acceptance') return card.columnKey === 'test' && !card.archivedAt && !card.inactiveAcceptance
   if (card.columnKey !== 'review') return false
   return card.reviewKind !== null || card.type === 'requirement'
 })
-const activeExecution = computed(() => detail.value?.executions.some(item => item.status === 'pending' || item.status === 'running') ?? false)
+const analyzing = computed(() => boardStore.analyzing.get(props.card.id))
+const activeExecution = computed(() => !!analyzing.value || currentRun.value !== null)
+const stopping = ref(false)
+
+async function stopExecution() {
+  if (stopping.value) return
+  stopping.value = true
+  try {
+    await api.stopCard(props.card.id)
+    await load()
+    emit('changed')
+  } catch (cause) {
+    showToast(cause instanceof Error ? cause.message : '停止失败', 'error')
+  } finally {
+    stopping.value = false
+  }
+}
 
 function columnName(key: string): string {
   return columnNames.value[key] ?? key
@@ -185,75 +234,18 @@ const retryableExecution = computed(() => failedExecution.value ?? interruptedEx
 // 编排由拖卡/评论自动触发，前端不提供启动入口，只做展示。
 const runGroupId = ref<string | null>(null)
 const runGroupOpen = ref(false)
-/** 当前卡片所属执行组里最新一条记录的组 id（刷新后仍能打开历史组）。 */
+// 独立执行不沿用上次的运行组。条数只统计组内的执行记录，不推断计划阶段。
 const latestRunGroupId = computed(() => {
-  const executions = detail.value?.executions ?? []
-  const withGroup = executions.filter(item => item.runGroupId !== null)
-  if (withGroup.length === 0) return null
-  return [...withGroup].sort((a, b) => b.startedAt - a.startedAt)[0]?.runGroupId ?? null
+  if (activeExecution.value) return currentRun.value?.runGroupId ?? null
+  return detail.value?.executions.filter(item => item.runGroupId)
+    .sort((a, b) => b.startedAt - a.startedAt)[0]?.runGroupId ?? null
 })
-/** 组内进度：已完成 / 总数（文档要求卡片显示 2/4 这类进度）。 */
 const runGroupProgress = computed(() => {
   const groupId = latestRunGroupId.value
   if (groupId === null) return null
   const members = (detail.value?.executions ?? []).filter(item => item.runGroupId === groupId)
   const completed = members.filter(item => item.status !== 'pending' && item.status !== 'running').length
   return { completed, total: members.length }
-})
-
-/** 当前正在跑的角色（master / worker / synth），用于告诉用户「谁在干活」。 */
-const activeRoleLabel = computed(() => {
-  const running = (detail.value?.executions ?? []).find(item => item.status === 'running')
-  if (running === undefined) return null
-  const role = running.runRole
-  if (role === 'master') return '主 Agent（拆解任务）'
-  if (role === 'synth') return '汇总 Agent'
-  if (role === 'worker') return '子 Agent'
-  return 'Agent'
-})
-
-/**
- * 正在执行的角色已耗时（秒）。
- *
- * 必要性：部分 CLI（实测 command-code）在思考阶段长时间不吐字，
- * 界面上若什么都不变，用户会以为卡死了。这里用秒数证明它还在跑。
- */
-const activeElapsed = ref(0)
-let elapsedTimer: ReturnType<typeof setInterval> | null = null
-const runningStartedAt = computed(() => {
-  const running = (detail.value?.executions ?? []).find(item => item.status === 'running')
-  return running?.startedAt ?? null
-})
-
-watch(runningStartedAt, startedAt => {
-  if (elapsedTimer !== null) { clearInterval(elapsedTimer); elapsedTimer = null }
-  if (startedAt === null) { activeElapsed.value = 0; return }
-  const tick = (): void => {
-    activeElapsed.value = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
-  }
-  tick()
-  elapsedTimer = setInterval(tick, 1_000)
-}, { immediate: true })
-
-onBeforeUnmount(() => {
-  if (elapsedTimer !== null) clearInterval(elapsedTimer)
-})
-
-/** 已耗时的可读形式。 */
-const activeElapsedLabel = computed(() => {
-  const seconds = activeElapsed.value
-  if (seconds < 60) return `${seconds}s`
-  return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
-})
-
-/**
- * 实时输出的尾部摘录：只保留最后 ~600 字。
- * 用户不需要在卡片上读完整日志（那属于运行组面板），但需要看出「在干什么」。
- */
-const liveOutputTail = computed(() => {
-  const text = liveOutput.value.trim()
-  if (text === '') return ''
-  return text.length <= 600 ? text : `…${text.slice(-600)}`
 })
 
 function openRunGroup(): void {
@@ -265,9 +257,72 @@ function openRunGroup(): void {
 // 进程退出码为 0 但内容报告失败（如沙箱拒绝写入）时，状态是 succeeded 而非 failed，
 // 所以“重试”不能只绑 failed：dev 列且当前无执行时始终允许重新执行；有失败执行时
 // 不限列（项目审查等动作的卡不在 dev 列，失败后同样要能重试）。
-const canRetry = computed(() => (detail.value?.executions.length ?? 0) > 0
+const canRetry = computed(() => development.value && !detail.value?.collaborationState && !latestExecution.value?.id.startsWith('board-') && (detail.value?.executions.length ?? 0) > 0
   && !activeExecution.value
   && (failedExecution.value !== null || interruptedExecution.value !== null || (detail.value?.card.columnKey ?? props.card.columnKey) === 'dev'))
+const pendingQuestion = computed(() => {
+  const state = detail.value?.collaborationState
+  return development.value && currentCard.value.type !== 'integration' && state?.phase === 'awaiting_answer'
+    ? state : null
+})
+
+const awaitingPlan = computed(() => development.value && currentCard.value.type !== 'integration' &&
+  detail.value?.collaborationState?.phase === 'awaiting_approval')
+
+async function decidePlan(decision: PlanDecision) {
+  const plan = detail.value?.pendingPlan
+  if (!awaitingPlan.value || !plan) return
+  await action(async () => {
+    try {
+      await api.decidePlans({ [props.card.id]: plan.since }, decision)
+      showToast(decision.action === 'reject' ? '已驳回计划，等待重新规划' : '计划已批准，任务将继续执行')
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        await load()
+        emit('changed')
+      }
+      throw cause
+    }
+  })
+}
+
+// 详情打开期间，卡片可能提出问题、请求审批，或已在另一窗口处理。
+watch(() => {
+  const board = boardStore.board
+  if (!board || !development.value || props.card.type === 'integration') return
+  if ((board.pendingAnswers ?? board.cards).some(c => c.id === props.card.id && c.phase === 'awaiting_answer')) return 'awaiting_answer'
+  if ((board.pendingPlans ?? board.cards.flatMap(c => [c, ...c.reviewFix?.members ?? []])).some(c => c.id === props.card.id && c.phase === 'awaiting_approval')) return 'awaiting_approval'
+  return null
+}, pending => {
+  const phase = detail.value?.collaborationState?.phase
+  const shown = needsCardAction(phase) ? phase : null
+  if (detail.value && !busy.value && pending !== undefined && pending !== shown) void load()
+})
+
+async function answerQuestion(text: string): Promise<void> {
+  const question = pendingQuestion.value
+  if (!question || !text.trim()) return
+  await action(async () => {
+    try {
+      await api.answerCard(props.card.id, text, question.since)
+      showToast('回答已提交，任务将继续执行')
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) await load()
+      throw cause
+    }
+  })
+}
+
+/** 协同/编排阻塞态：展示原因并提供重试入口（复用协作重试接口）。 */
+const blockedState = computed(() => {
+  const state = detail.value?.collaborationState
+  if (state?.phase !== 'blocked' && currentCard.value.phase !== 'blocked') return null
+  return { note: state?.phase === 'blocked' ? state.note : null,
+    writeSince: state?.reason === 'write_permission' ? state.since : undefined }
+})
+async function retryBlocked(): Promise<void> {
+  await action(() => api.retryBlockedCard(props.card.id))
+}
 // bwrap 沙箱故障的特征文本（内容级，可能出现在 succeeded 的执行里）。
 const sandboxIssue = computed(() => (latestExecution.value?.resultSummary ?? '').includes('bwrap'))
 
@@ -290,7 +345,8 @@ watch(body, async value => {
     return
   }
   try {
-    renderedBody.value = await api.renderMarkdown(value)
+    const reviewKind = detail.value?.card.reviewKind ?? props.card.reviewKind
+    renderedBody.value = await api.renderMarkdown(reviewKind === 'knowledge_change' ? knowledgeProposalText(value) : value)
   } catch {
     renderedBody.value = ''
   }
@@ -317,7 +373,7 @@ async function submitSelectionComment(): Promise<void> {
   selectionQuote.value = null
   window.getSelection()?.removeAllRanges()
   if (quote === '' || note === '') return
-  await action(() => api.addComment(props.card.id, `> ${quote}\n\n${note}`).then(() => undefined))
+  await action(() => api.addComment(props.card.id, `${quote.replace(/^/gm, '> ')}\n\n${note}`).then(() => undefined))
 }
 
 // 「换 CLI 重试」：失败执行可用其它 CLI 重新执行（配额打满等场景）
@@ -353,12 +409,11 @@ let detailRenderSeq = 0
 
 /** 剥离给后端程序解析用的内部协议块（含可选的围栏代码块包装），避免执行输出浮窗裸露原始 JSON 或把提示关进代码块里。 */
 function sanitizeActivityDetail(text: string): string {
-  const cleaned = text
+  const { body, targets } = agentOutput(text)
+  const cleaned = [body, targets.length ? '项目记忆 · ' + targets.join('、') : ''].filter(Boolean).join('\n\n')
     .replace(/<<<THOUGHT>>>[\s\S]*?(?:<<<END_THOUGHT>>>|$)/g, '')
-    .replace(/(?:```[a-zA-Z0-9_-]*[ \t]*\r?\n)?[ \t]*<<<PROJECT_REVIEW>>>[\s\S]*?<<<END_PROJECT_REVIEW>>>(?:[ \t]*\r?\n```)?/gi, '\n\n**已生成结构化项目审查报告**，详情已写入项目卡与缺陷卡。\n\n')
     .replace(/(?:```[a-zA-Z0-9_-]*[ \t]*\r?\n)?[ \t]*<<<RUN_PLAN>>>[\s\S]*?<<<END_RUN_PLAN>>>(?:[ \t]*\r?\n```)?/gi, '\n\n**已生成结构化编排计划**，可在「查看运行组」弹窗中查看详情。\n\n')
     .replace(/(?:```[a-zA-Z0-9_-]*[ \t]*\r?\n)?[ \t]*<<<VERDICT>>>[\s\S]*?<<<END_VERDICT>>>(?:[ \t]*\r?\n```)?/gi, '')
-    .replace(/(?:```[a-zA-Z0-9_-]*[ \t]*\r?\n)?[ \t]*<<<MEMORY_WRITE>>>[\s\S]*?(?:<<<END_MEMORY_WRITE>>>|(?=\r?\n\r?\n|$))(?:[ \t]*\r?\n```)?/gi, '\n\n*已同步写入项目长期记忆。*\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
   return cleaned === '' ? '正在思考与排查中，暂无正文结论（可在「查看运行组」中展开思考过程）。' : cleaned
@@ -414,7 +469,7 @@ function computeSidePopoverStyle(width: number, zOffset = 0, expandedZ?: number)
   }
 }
 
-const activityPopoverStyle = computed(() => computeSidePopoverStyle(360))
+const activityPopoverStyle = computed(() => computeSidePopoverStyle(384, 0, 1004))
 const activityDetailStyle = computed(() => computeSidePopoverStyle(460, 1, 1005))
 
 function toggleActivityPopover(): void {
@@ -665,10 +720,38 @@ async function archiveCard(): Promise<void> {
   } finally { busy.value = false }
 }
 
+async function analyzeBoardCard(kind: BoardAction, adapter?: string) {
+  await action(async () => {
+    const result = await boardStore.analyzeCard(currentCard.value, kind, adapter)
+    showToast(result.message)
+  })
+}
+
+async function updateScope(repoScope: string[]) {
+  await action(async () => {
+    const card = currentCard.value
+    await api.updateCard(card.id, { repoScope, expectedUpdatedAt: card.updatedAt })
+    showToast(repoScope.length ? '已更新仓库与模块' : '已清除模块范围')
+  })
+}
+
+async function assignProject(id: string | null) {
+  await action(async () => {
+    const updated = await api.assignProject(currentCard.value, id)
+    const name = props.projects?.find(p => p.id === updated.projectId)?.name
+    showToast(name ? '已分配到 ' + name : '已移至未分配')
+  })
+}
+
+function startRetro() {
+  if (!comment.value.trim()) comment.value = '工作复盘\n成果与数据：\n问题与改进：'
+  void openComments()
+}
+
 async function moveTo(value: string): Promise<void> {
   const target = value as ColumnKey
   if (!target) return
-  if (target === 'dev') {
+  if (target === 'dev' && development.value) {
     emit('move', props.card.id, target)
     return
   }
@@ -695,13 +778,28 @@ async function openComments(): Promise<void> {
   commentsView.value?.commentInput?.focus()
 }
 
+async function submitDelivery(choice?: MergeChoice, previousOid?: string): Promise<void> {
+  if (busy.value) return
+  error.value = ''
+  busy.value = true
+  try {
+    await submitDeliveryAction(props.card.id, currentCard.value.type !== 'acceptance', choice, previousOid)
+    emit('changed')
+    emit('close')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '操作失败，请重新检查合并'
+  } finally { busy.value = false }
+}
+
 async function reject(): Promise<void> {
   if (rejection.value.trim() === '') {
     error.value = '请填写返工意见'
     return
   }
   await action(async () => {
-    await api.reject(props.card.id, rejection.value)
+    if (rejectionTarget.value) await api.reject(props.card.id, rejection.value, rejectionTarget.value)
+    else await api.reject(props.card.id, rejection.value)
+    rejectionTarget.value = ''
     rejection.value = ''
   })
 }
@@ -912,6 +1010,8 @@ async function duplicateCard(): Promise<void> {
   closeMoreMenu()
   await action(() => api.createCard({
     projectId: source.projectId,
+    mode: source.mode ?? 'development',
+    ...(source.type === 'memo' ? { columnKey: 'backlog' as const } : {}),
     type,
     title: `${source.title} 副本`,
     body: source.body,
@@ -1004,7 +1104,12 @@ function handleEscapeKey(event: KeyboardEvent): void {
   emit('close')
 }
 
+function previewFocus() {
+  return document.activeElement instanceof HTMLElement ? document.activeElement : document.body
+}
+
 function handleOutsidePointerDown(event: PointerEvent): void {
+  if (props.preview && props.anchor?.contains(event.target as Node)) return
   if (expanded.value) return
   const target = event.target
   if (target === null) return
@@ -1032,7 +1137,13 @@ function handleOutsidePointerDown(event: PointerEvent): void {
   emit('close')
 }
 
-function scrollToSection(section: 'tasks' | 'comments' | 'activity'): void {
+function returnToAction(section: 'answer' | 'plan') {
+  runGroupOpen.value = false
+  runGroupId.value = null
+  void nextTick(() => scrollToSection(section))
+}
+
+function scrollToSection(section: 'tasks' | 'comments' | 'activity' | 'answer' | 'plan'): void {
   // 动态区在右侧栏（自身也是滚动容器），所以从面板根节点找，不能只查主滚动区。
   detailPanelElement()?.querySelector<HTMLElement>(`[data-detail-section="${section}"]`)
     ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -1055,21 +1166,26 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Dialog.Root open :modal="expanded" :close-on-escape="false" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
+  <Dialog.Root open :modal="expanded" v-bind="preview ? { initialFocusEl: previewFocus } : {}" :restore-focus="!preview" :close-on-escape="false" @escape-key-down="handleEscapeKey" @open-change="event => { if (!event.open) emit('close') }" :close-on-interact-outside="false">
     <Teleport to="body">
       <Dialog.Backdrop v-if="expanded" class="dialog-backdrop detail-backdrop" />
       <Dialog.Positioner class="detail-positioner" :class="{ expanded }" @click.self="!expanded && emit('close')">
         <div
-          v-if="!expanded && (layerIndex ?? 0) === 0"
+          v-if="!preview && !expanded && (layerIndex ?? 0) === 0"
           class="detail-dismiss-layer"
           :style="{ zIndex: String(detailDismissZ(layerIndex ?? 0)) }"
           aria-hidden="true"
           @pointerdown.stop.prevent
           @click.stop.prevent="emit('close')"
         />
-        <Dialog.Content class="detail-panel task-detail-panel" :class="{ expanded }" :style="panelStyle" :data-layer="layerIndex ?? 0" :data-card-detail-id="card.id">
+        <Dialog.Content class="detail-panel task-detail-panel" :class="{ expanded }" :style="panelStyle" :data-layer="layerIndex ?? 0" :data-card-detail-id="card.id"
+          :data-preview="preview || undefined"
+          @pointerenter="preview && emit('stayPreview')"
+          @pointerleave="preview && emit('leavePreview')"
+          @pointerdown.capture="preview && emit('pinPreview')"
+          @keydown.capture="preview && $event.key !== 'Escape' && emit('pinPreview')">
           <DetailHeader
-            :card="card"
+            :card="currentCard"
             :project-path="projectPath"
             :due-date="dueDate"
             :priority="priority"
@@ -1083,60 +1199,67 @@ onBeforeUnmount(() => {
             @archive="archiveCard"
           >
             <template #actions>
-              <button v-if="card.type !== 'project'" class="icon-button" type="button" title="查看代码 Diff" aria-label="查看代码 Diff" @click="diffOpen = true"><FileDiff :size="17" /></button>
-              <button class="icon-button" type="button" title="打开任务会话" aria-label="打开任务会话" @click="emit('openAgent', card)"><Bot :size="18" /></button>
+              <button v-if="card.type === 'project'" class="icon-button" type="button" :aria-pressed="!preview"
+                :disabled="!preview" :title="preview ? '固定项目详情' : '项目详情已固定'" aria-label="固定项目详情" @click="emit('pinPreview')"><Pin :size="16" /></button>
+              <button v-if="card.type === 'project' && currentCard.projectId" class="icon-button" type="button" title="项目设置" aria-label="项目设置" @click="emit('projectSettings', currentCard.projectId)"><Settings :size="17" /></button>
+              <button v-if="development && card.type !== 'project'" class="icon-button" type="button" title="查看代码 Diff" aria-label="查看代码 Diff" @click="diffOpen = true"><FileDiff :size="17" /></button>
+              <button v-if="development" class="icon-button" type="button" title="打开任务会话" aria-label="打开任务会话" @click="emit('openAgent', currentCard)"><Bot :size="18" /></button>
               <button ref="moreButton" class="icon-button" type="button" title="更多操作" aria-label="更多操作" @click="toggleMoreMenu"><MoreHorizontal :size="18" /></button>
             </template>
           </DetailHeader>
 
-          <!-- 失败/中断/执行横幅：原型把它放在头部正下方、横跨整个面板（原先在动态区里）。 -->
+          <DetailExecutionBar
+            v-if="activeExecution"
+            :key="currentRun?.id ?? analyzing ?? card.id"
+            :execution="currentRun"
+            :analysis="analyzing"
+            :output="liveOutput"
+            :progress="runGroupProgress"
+            :stopping="stopping"
+            @open-group="openRunGroup"
+            @stop="stopExecution"
+          />
           <section
-            v-if="retryableExecution !== null || activeExecution"
+            v-else-if="retryableExecution && !blockedState && !pendingQuestion && !awaitingPlan"
             class="detail-banner"
-            :class="{ 'is-interrupted': interruptedExecution !== null && failedExecution === null && !activeExecution }"
+            :class="{ 'is-interrupted': interruptedExecution !== null }"
             role="alert"
           >
             <div class="detail-banner-text">
               <TriangleAlert :size="16" />
-              <span v-if="failedExecution !== null"><strong>最近一次执行失败</strong>：{{ failedExecution.resultSummary || 'Agent 进程异常退出，未产出结果。' }}</span>
-              <span v-else-if="interruptedExecution !== null"><strong>最近一次执行因服务重启中断</strong>：{{ interruptedExecution.resultSummary || '可点击右侧按钮一键重试（已成功阶段不会重复计费）。' }}</span>
-              <span v-else><strong>Agent 正在执行</strong>：结果会在执行结束后写入动态。</span>
+              <span v-if="failedExecution" :title="failedExecution.resultSummary || undefined"><strong>最近一次执行失败</strong> {{
+                failedExecution.resultSummary?.includes('Not inside a trusted directory')
+                  ? '上次启动时 Codex 未通过目录检查。普通文件夹可以直接重试。若仍失败，请检查项目目录是否可访问。'
+                  : failedExecution.resultSummary || 'Agent 进程异常退出，未产出结果。'
+              }}</span>
+              <span v-else><strong>执行已中断</strong> {{ interruptedExecution?.resultSummary || '请检查执行记录后重试。' }}</span>
             </div>
-            <div class="detail-banner-actions">
-              <button v-if="retryableExecution !== null" class="button button-secondary" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 原样重试</button>
-              <button v-if="retryableExecution !== null" class="button button-secondary" type="button" :disabled="busy" @click="retryAdapterOpen = true"><ArrowRightLeft :size="14" /> 换 CLI 重试</button>
-              <button v-if="activeExecution" class="detail-banner-stop" type="button" :disabled="busy" @click="action(() => api.stopCard(card.id))"><CircleStop :size="15" /> 停止</button>
+            <div v-if="canRetry" class="detail-banner-actions">
+              <button class="button button-secondary" type="button" :disabled="busy" @click="retryExecution"><RotateCcw :size="14" /> 原样重试</button>
+              <button class="button button-secondary" type="button" :disabled="busy" @click="retryAdapterOpen = true"><ArrowRightLeft :size="14" /> 换 CLI 重试</button>
             </div>
           </section>
 
-          <!--
-            编排进度：编排由拖卡/评论自动触发，这里只做展示，不提供「启动编排」按钮。
-            有运行组时显示进度与入口；同时把**当前正在跑的角色与输出**露出来，
-            否则用户只看到一个标题，不知道 agent 到底在干什么。
-          -->
-          <section v-if="latestRunGroupId !== null" class="detail-orchestrate">
-            <div class="detail-orchestrate-main">
-              <Workflow :size="14" class="detail-orchestrate-icon" />
-              <span class="detail-orchestrate-label">
-                {{ activeExecution ? '主 Agent 编排中' : '查看编排记录' }}
-                <small>
-                  <template v-if="activeRoleLabel !== null">
-                    {{ activeRoleLabel }} 正在执行
-                    <span class="detail-orchestrate-elapsed">已 {{ activeElapsedLabel }}</span>
-                  </template>
-                  <template v-else-if="activeExecution">由主 Agent 调遣子 agent 执行，它自己不读写</template>
-                  <template v-else>最近一次编排运行组已结束，可查看各阶段执行记录</template>
-                </small>
-              </span>
-              <button class="detail-run-group-link" type="button" @click="openRunGroup">
-                <span v-if="runGroupProgress !== null" class="detail-run-progress">
-                  {{ runGroupProgress.completed === 0 && runGroupProgress.total <= 1 && activeExecution ? '拆解中' : `${runGroupProgress.completed}/${runGroupProgress.total}` }}
-                </span>
-                查看运行组
-              </button>
+          <!-- 已阻塞横幅：协同/编排执行被阻塞时给出原因与重试入口。 -->
+          <section v-else-if="blockedState !== null" class="detail-banner is-interrupted" role="alert">
+            <div class="detail-banner-text">
+              <TriangleAlert :size="16" />
+              <span><strong>{{ blockedState.writeSince !== undefined ? '写入受阻' : '任务已阻塞' }}</strong> {{ blockedState.note || '可在修正配置后重试。' }}</span>
             </div>
-            <!-- 实时输出摘录：让用户至少能看出 agent 在做什么，而不是干等 -->
-            <pre v-if="liveOutputTail !== ''" class="detail-orchestrate-live">{{ liveOutputTail }}</pre>
+            <div class="detail-banner-actions">
+              <button
+                v-if="blockedState.writeSince !== undefined"
+                class="button button-secondary" type="button" :disabled="busy || activeExecution"
+                @click="retryAdapterOpen = true"
+              >调整权限并重试</button>
+              <button
+                v-else-if="currentCard.type !== 'integration'"
+                class="button button-secondary"
+                type="button"
+                :disabled="busy || activeExecution"
+                @click="retryBlocked"
+              ><RotateCcw :size="14" /> 重试</button>
+            </div>
           </section>
 
           <div v-if="expanded" class="task-meta-toolbar">
@@ -1152,10 +1275,28 @@ onBeforeUnmount(() => {
           <!-- 原型的两栏：左侧主内容（唯一滚动区），右侧 140px 属性栏（自带滚动）。 -->
           <div class="detail-layout">
             <div v-if="detail" ref="detailScroll" class="detail-scroll task-detail-scroll">
+              <a v-if="detail.sourceMemo" class="detail-memo-source" :href="'/memos?memo=' + encodeURIComponent(detail.sourceMemo.id)" target="_blank" rel="noopener">
+                <StickyNote :size="13" />来自备忘<span>{{ detail.sourceMemo.title }}</span>
+              </a>
+              <BoardCardActions
+                :card="detail.card"
+                :projects="projects ?? []"
+                :can-assign="detail.canAssign === true"
+                :can-set-scope="detail.canSetScope === true"
+                @scope="updateScope"
+                :busy="busy || activeExecution"
+                @assign="assignProject"
+                @analyze="analyzeBoardCard"
+                @open="emit('openCard', $event)"
+                @move="moveTo"
+                @retro="startRetro"
+                @archive="archiveCard"
+              />
               <DetailBody
                 ref="bodyView"
                 v-model:checklist-draft="newChecklistTitle"
                 :card-type="card.type"
+                :work="card.mode === 'work'"
                 :is-review-card="isReviewCard"
                 :todo-mode="todoMode"
                 :body-text="body"
@@ -1172,12 +1313,53 @@ onBeforeUnmount(() => {
                 @delete-checklist="item => action(() => api.deleteChecklistItem(card.id, item.id))"
                 @submit-checklist="addChecklist()"
                 @open-document="emit('openDocument', $event)"
-              />
+              >
+                <p v-if="detail.card.inactiveAcceptance" class="manual-check-notice">
+                  来源卡已离开待测试，本次验收已失效。可保留记录或归档此卡。
+                </p>
+                <button v-if="!preview && linkedAcceptance" type="button" class="button button-primary to-acceptance"
+                  @click="emit('openCard', linkedAcceptance.id)"><Play :size="14" />进入试运行与验收</button>
+                <DeliveryApproval
+                  v-if="!preview && development && ((canReview && detail.card.type === 'acceptance') ||
+                    (detail.card.columnKey === 'release' && detail.collaborationState?.phase === 'awaiting_merge'))"
+                  :id="detail.card.id"
+                  v-model:rejection="rejection"
+                  v-model:target="rejectionTarget"
+                  :targets="rejectionTargets"
+                  :busy="busy"
+                  :confirmed="detail.card.type !== 'acceptance'"
+                  :note="detail.collaborationState?.note"
+                  @reject="reject"
+                  @submit="submitDelivery"
+                  @reopen="submitDelivery"
+                />
+                <slot v-if="card.type === 'project'" />
+                <p v-if="detail.collaborationState?.manualChecks && ['verified','in_acceptance'].includes(detail.collaborationState.phase)" class="manual-check-notice">
+                  缺少自动验收命令，请按验收标准人工补验后再通过。
+                </p>
+                <DetailAnswer
+                  v-if="pendingQuestion"
+                  :key="pendingQuestion.since ?? pendingQuestion.note ?? card.id"
+                  :question="pendingQuestion.question || pendingQuestion.note || '请提供回答'"
+                  :options="pendingQuestion.options ?? []"
+                  :busy="busy"
+                  @answer="answerQuestion"
+                />
+                <DetailPlanApproval
+                  v-else-if="awaitingPlan"
+                  :key="detail.pendingPlan?.since ?? card.id"
+                  :plan="detail.pendingPlan ?? null"
+                  :reason="detail.collaborationState?.note ?? ''"
+                  :busy="busy"
+                  @decide="decidePlan"
+                  @reload="load"
+                />
+              </DetailBody>
 
               <details v-if="detail.moduleProgress?.length" class="module-progress" open>
                 <summary>模块进度与发布顺序</summary>
                 <div v-for="m in detail.moduleProgress" :key="m.id + m.module">
-                  <strong>{{m.order ? m.order+' · ' : ''}}{{m.repo}} / {{m.module}}</strong>
+                  <strong>{{m.order ? m.order+' · ' : ''}}{{ m.repo === m.module ? m.repo : m.repo + ' / ' + m.module }}</strong>
                   <span> #{{m.number}} · {{m.role}} {{m.owners.join('、')}}</span>
                   <p v-if="m.branch"><code>{{m.branch}} {{m.head?.slice(0,8)}}</code></p>
                   <p>{{[m.phase ? phaseNames[m.phase] : '',m.execution,m.verification,m.note].filter(Boolean).join(' · ')}}</p>
@@ -1185,6 +1367,7 @@ onBeforeUnmount(() => {
               </details>
 
               <DetailSubtasks
+                v-if="development"
                 ref="subtasksView"
                 v-model:draft="newSubtaskTitle"
                 :subtasks="detail.subtasks"
@@ -1207,7 +1390,7 @@ onBeforeUnmount(() => {
 
             <DetailSidebar
               v-if="detail"
-              :card="card"
+              :card="currentCard"
               :due-date="dueDate"
               :priority="priority"
               :flag-menu-open="flagMenuOpen"
@@ -1220,7 +1403,7 @@ onBeforeUnmount(() => {
               @add-tag="openTagPicker"
               @move="moveTo"
             >
-              <section v-if="card.type === 'memo'" class="memo-analysis-section">
+              <section v-if="development && card.type === 'memo'" class="memo-analysis-section">
                 <h3><Sparkles :size="14" /> AI 分析</h3>
                 <p v-if="detail?.card.memoAnalysis" class="memo-analysis-text">{{ detail.card.memoAnalysis }}</p>
                 <p v-else class="muted-copy">{{ failedExecution !== null ? '上次分析失败' : '尚未分析' }}——你的原始输入已保存，可随时分析。</p>
@@ -1230,14 +1413,11 @@ onBeforeUnmount(() => {
               </section>
 
               <DetailApproval
+                v-if="development && detail.card.type !== 'acceptance'"
                 v-model:rejection="rejection"
-                :show-project-active="card.type === 'project' && props.projects !== undefined"
-                :is-default-project="isDefaultProject"
                 :can-review="canReview"
-                :is-acceptance="detail.card.type === 'acceptance'"
                 :can-convert-requirement="canConvertRequirement"
                 :busy="busy"
-                @set-active="emit('setActive', card.projectId)"
                 @reject="reject"
                 @approve="action(() => api.approve(card.id))"
                 @convert-document="action(() => api.convertRequirementToDocument(card.id))"
@@ -1248,20 +1428,20 @@ onBeforeUnmount(() => {
                 :preview="activityPreview"
                 :failed-execution="failedExecution"
                 :sandbox-issue="sandboxIssue"
-                :can-retry="canRetry"
-                :active-execution="activeExecution"
+                :can-retry="canRetry && !retryableExecution"
+                :has-run-group="!activeExecution && latestRunGroupId !== null"
+                @open-group="openRunGroup"
                 :busy="busy"
                 @toggle-all="toggleActivityPopover"
                 @retry="retryExecution"
                 @retry-adapter="retryAdapterOpen = true"
-                @stop="action(() => api.stopCard(card.id))"
                 @open-detail="openActivityDetail"
               />
             </DetailSidebar>
           </div>
 
           <footer v-if="detail" class="ticktick-footer">
-            <span class="ticktick-project">✦ {{ projectName ?? 'workspace' }}</span>
+            <span class="ticktick-project">✦ {{ assignedName }}</span>
             <button type="button" title="跳到评论" aria-label="跳到评论" @click="openComments"><MessageSquarePlus :size="18" /></button>
           </footer>
         </Dialog.Content>
@@ -1272,7 +1452,7 @@ onBeforeUnmount(() => {
           :style="{ top: `${moreMenuPosition.top}px`, left: `${moreMenuPosition.left}px` }"
           @pointerdown.stop
         >
-          <button type="button" @click="goToSubtasks"><Plus :size="17" /> 添加子任务</button>
+          <button v-if="development" type="button" @click="goToSubtasks"><Plus :size="17" /> 添加子任务</button>
           <button v-if="!isReviewCard" type="button" @click="toggleTodoMode">
             <AlignLeft v-if="todoMode" :size="17" />
             <ListTodo v-else :size="17" />
@@ -1314,7 +1494,7 @@ onBeforeUnmount(() => {
             <strong>全部动态 · {{ activityItems.length }}</strong>
             <button type="button" aria-label="关闭动态" title="关闭" @click="activityOpen = false"><X :size="15" /></button>
           </header>
-          <DetailActivityFeed :items="activityItems" @open="openActivityDetail" />
+          <ActivityTimeline :items="activityItems" @open="openActivityDetail" />
         </aside>
         <div
           v-if="tagPickerOpen"
@@ -1405,6 +1585,7 @@ onBeforeUnmount(() => {
       v-if="retryAdapterOpen"
       :card="card"
       :failed-adapter-type="failedExecution?.adapterType ?? latestExecution?.adapterType ?? null"
+      :write-since="blockedState?.writeSince"
       @close="retryAdapterOpen = false"
       @retried="onRetriedWithAdapter"
     />
@@ -1412,7 +1593,9 @@ onBeforeUnmount(() => {
     <RunGroupDialog
       v-if="runGroupOpen && runGroupId !== null"
       :group-id="runGroupId"
-      :card-id="card.id"
+      :card="currentCard"
+      :pending="runGroupId === latestRunGroupId ? (pendingQuestion ? 'answer' : awaitingPlan ? 'plan' : null) : null"
+      @resolve="returnToAction"
       @close="runGroupOpen = false; runGroupId = null"
     />
 
@@ -1425,6 +1608,18 @@ onBeforeUnmount(() => {
   </Dialog.Root>
 </template>
 <style scoped>
+.to-acceptance { align-self: flex-start; font-size: 13px; margin: 4px 0 8px; }
+.detail-memo-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-dark);
+  font-size: 12px;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.detail-memo-source:hover { text-decoration: underline; }
+.detail-memo-source span { overflow: hidden; text-overflow: ellipsis; }
 .module-progress { margin: 12px 0; font-size: 13px; overflow-wrap:anywhere }
 .module-progress summary { cursor:pointer; color:var(--accent) }
 .module-progress div { padding: 8px 0; border-bottom: 1px solid var(--line-strong) }

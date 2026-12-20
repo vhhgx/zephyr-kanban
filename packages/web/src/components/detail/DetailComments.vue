@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Bot, ChevronDown, ChevronRight, Info, Send, UserRound } from '@lucide/vue'
+import { Bot, ChevronDown, ChevronRight, FileDiff, Info, Send, UserRound } from '@lucide/vue'
 import type { Comment } from '@zephyr-kanban/core'
 import MarkdownRender from 'markstream-vue'
 import { MARKSTREAM_CUSTOM_ID } from '../../markstream.ts'
 import { ACTOR_LABELS } from './activity.ts'
 import { commentParts } from './comment-parts.ts'
+import { agentOutput } from '../../run-output.ts'
 
 // composerOpen 保持声明（接口名不变），默认展开：按原型，评论输入条常驻在讨论流末尾，
 // 底部的「跳到评论」只负责滚到这一节并聚焦，不再负责显隐。
@@ -21,6 +22,7 @@ const emit = defineEmits<{
 const draft = defineModel<string>('draft', { required: true })
 const commentInput = ref<HTMLTextAreaElement | null>(null)
 const expandedComments = ref<Record<string, boolean>>({})
+const commentTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 function commentKind(item: Comment): 'system' | 'agent' | 'human' {
   if (item.author === 'system' || item.body.startsWith('[编排') || item.body.startsWith('[系统')) return 'system'
@@ -28,9 +30,16 @@ function commentKind(item: Comment): 'system' | 'agent' | 'human' {
   return 'human'
 }
 
+function readable(item: Comment) {
+  if (item.author !== 'agent' && item.author !== 'system') return item.body
+  const { body, targets } = agentOutput(item.body)
+  return [body, targets.length ? '项目记忆 · ' + targets.join('、') : ''].filter(Boolean).join('\n\n') || '执行记录已保存'
+}
+
 function isCollapsible(item: Comment): boolean {
   if (commentKind(item) !== 'system') return false
-  return item.body.length > 180 || item.body.split('\n').length > 4
+  const text = readable(item)
+  return text.length > 180 || text.split('\n').length > 4
 }
 
 function isExpanded(id: string): boolean {
@@ -67,11 +76,19 @@ defineExpose({ commentInput })
                   <div class="comment-box">
                     <div class="comment-head">
                       <strong>{{ item.body.startsWith('[Agent') ? 'Agent 回执' : (ACTOR_LABELS[item.author] ?? item.author) }}</strong>
-                      <time>{{ new Date(item.createdAt).toLocaleString() }}</time>
+                      <time :title="new Date(item.createdAt).toLocaleString()">{{ commentTime.format(item.createdAt) }}</time>
                     </div>
                     <div class="comment-bubble" :class="{ 'is-collapsed': isCollapsible(item) && !isExpanded(item.id) }">
-                      <template v-for="(part, partIndex) in commentParts(item.body)" :key="partIndex">
-                        <img v-if="part.kind === 'image'" class="comment-image" :src="part.text" :alt="part.alt" />
+                      <template v-for="(part, partIndex) in commentParts(readable(item))" :key="partIndex">
+                        <div v-if="part.kind === 'diff'" class="comment-diff">
+                          <div class="comment-diff-head">
+                            <FileDiff :size="13" /><code :title="part.path">{{ part.path }}</code>
+                            <small>第 {{ part.line }} 行起</small>
+                          </div>
+                          <pre><code v-for="(line, i) in part.text.split('\n')" :key="i"
+                            :class="{ added: line.startsWith('+'), removed: line.startsWith('-') }">{{ line }}</code></pre>
+                        </div>
+                        <img v-else-if="part.kind === 'image'" class="comment-image" :src="part.text" :alt="part.alt" />
                         <MarkdownRender
                           v-else
                           mode="chat"
@@ -101,14 +118,14 @@ defineExpose({ commentInput })
               </ol>
               <p v-else class="muted-copy">尚无评论或备注</p>
               <form v-if="composerOpen" class="comment-composer" @submit.prevent="addComment">
-                <span class="comment-avatar" aria-hidden="true"><UserRound :size="14" /></span>
                 <div class="composer-field">
                   <textarea
                     ref="commentInput"
                     v-model="draft"
                     rows="1"
                     maxlength="262144"
-                    placeholder="⌘/Ctrl+Enter 发送评论..."
+                    placeholder="写下评论…"
+                    aria-label="写下评论"
                     @input="autoGrowComment"
                     @keydown.meta.enter.prevent="addComment"
                     @keydown.ctrl.enter.prevent="addComment"

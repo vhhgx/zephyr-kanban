@@ -10,6 +10,7 @@ import { MARKSTREAM_CUSTOM_ID } from '../../markstream.ts'
 // 这里不再重复显示一份，避免同一浮窗里出现两处标签。
 const props = defineProps<{
   cardType: Card['type']
+  work?: boolean
   isReviewCard: boolean
   todoMode: boolean
   bodyText: string
@@ -122,26 +123,27 @@ defineExpose({ titleEditor, bodyEditor, newChecklistInput })
                     @blur="saveEditableContent"
                   />
                 </Dialog.Title>
-                <button v-if="!isReviewCard" class="todo-toggle" type="button" :aria-label="todoMode ? '转换为正文' : '转换为 Todo'" :title="todoMode ? '转换为正文' : '转换为 Todo'" @pointerdown.prevent @click="toggleTodoMode">
-                  <ListTodo :size="17" />
-                </button>
-              </div>
-              <div class="ticktick-body">
-                <div class="ticktick-body-toolbar">
-                  <span class="ticktick-body-kicker">{{ todoMode ? '详情' : '主题正文' }}</span>
+                <div v-if="!isReviewCard" class="title-tools">
                   <button
-                    v-if="!isReviewCard && bodyText.trim() !== ''"
+                    v-if="bodyText.trim() !== ''"
                     type="button"
                     class="body-mode-toggle"
+                    :aria-label="editingBody ? '预览' : work ? '编辑' : '源码'"
                     :title="editingBody ? '完成编辑并预览 Markdown' : '编辑 Markdown 源码'"
                     @pointerdown.prevent
                     @click="editingBody ? finishBodyEdit() : enterBodyEdit()"
                   >
                     <Eye v-if="editingBody" :size="12" />
                     <Code2 v-else :size="12" />
-                    <span>{{ editingBody ? '预览' : '源码' }}</span>
+                    <span>{{ editingBody ? '预览' : work ? '编辑' : '源码' }}</span>
+                  </button>
+                  <button class="todo-toggle" type="button" :aria-label="todoMode ? '转换为正文' : '转换为 Todo'" :title="todoMode ? '转换为正文' : '转换为 Todo'" @pointerdown.prevent @click="toggleTodoMode">
+                    <ListTodo :size="17" />
                   </button>
                 </div>
+              </div>
+              <slot />
+              <div class="ticktick-body">
                 <article
                   v-if="isReviewCard"
                   class="vp-doc review-body-doc"
