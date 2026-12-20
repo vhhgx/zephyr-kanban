@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import { wrapUntrustedData } from './knowledge-service.js'
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync, existsSync, readFileSync, unlinkSync, lstatSync } from 'node:fs'
@@ -7,6 +8,7 @@ import { invariant } from '../domain/errors.js'
 import type { CollaborationStore } from './collaboration-store.js'
 import { strings } from './collaboration-store.js'
 import { probeProjectEnvironment } from './environment-probe.js'
+import { validateTestFixtures } from './test-fixtures.js'
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const step =
@@ -14,13 +16,13 @@ const step =
 export const policies = {
   'split.feature': '按可独立验证的最小任务拆分。实现与测试在同一卡，依赖显式声明，不拆分也要说明原因。',
   'lead.triage': '选择 Solo 或 Lead 并说明依据，优先 Solo。',
-  'lead.analyze': '只读分析，给出步骤、可复核的精确文件范围、接口契约和依赖。禁止写入。',
+  'lead.analyze': '只读分析，给出步骤、可复核的精确文件范围、接口契约和依赖。将实现与对应回归测试列在同一步，明确验收脚本。禁止写入。',
   'worker.backend': step,
   'worker.frontend': step,
   'worker.docs': step,
   'worker.test': step,
   'solo.execute': step,
-  'lead.review': '只读审查实际变更、验收项与验证结果。判断必须附上证据。',
+  'lead.review': '只读审查实际变更、验收项与验证结果。判断必须附上具体文件或检查证据。需返工时在 issues 中逐项给出负责的 step、file 和 description，说明复现条件和预期结果。已通过的检查只放在 evidence 中。无改动时仅在明确证明已修复或不适用后通过。',
   'lead.rework': '仅修复附带客观证据的问题，保留已通过的工作。' + step,
   'lead.answer': '根据已有契约回答实现问题，无法确定时转交用户。',
   'lead.reject': '根据验收驳回意见定位并修复问题。' + step,
@@ -72,6 +74,26 @@ export interface Role {
   model?: string
 }
 export interface Config {
+  batchFailure: 'continue' | 'pause'
+  pendingTestFiles: 'recheck' | 'reserve'
+  reviewOverview: 'when-clear' | 'each' | 'off'
+  reviewBase: 'target' | 'review'
+  testScope: 'related' | 'named' | 'new' | 'ask' | 'strict'
+  stepChecks: 'defer' | 'immediate'
+  scriptAdditions: 'ordered' | 'append'
+  reviewRework: 'auto' | 'manual'
+  noChange: 'review' | 'block'
+  noChecks: 'manual' | 'block'
+  verificationQuestions: 'delegate' | 'ask'
+  testEnvironment: 'temporary' | 'project' | 'mysql8'
+  testSetup: 'off' | 'script' | 'prisma' | 'prisma-script' | 'prisma-status'
+  testFixtures: string[]
+  timeBudget: 'round' | 'cumulative'
+  resumeSteps: 'verified' | 'restart'
+  installPolicy: 'locked' | 'cached'
+  refreshLock: 'changed' | 'lease'
+  minMemoryMB: number
+  maxConcurrentChecks: number
   mode: 'auto' | 'Solo' | 'Lead'
   approval: 'never' | 'conditional' | 'always'
   selfCheck: 'none' | 'light' | 'full'
@@ -102,6 +124,26 @@ export interface Config {
   conditions: string[]
 }
 export const defaults: Config = {
+  batchFailure: 'continue',
+  pendingTestFiles: 'recheck',
+  reviewOverview: 'when-clear',
+  reviewBase: 'target',
+  testScope: 'related',
+  stepChecks: 'defer',
+  scriptAdditions: 'ordered',
+  reviewRework: 'auto',
+  noChange: 'review',
+  noChecks: 'manual',
+  verificationQuestions: 'delegate',
+  testEnvironment: 'temporary',
+  testSetup: 'off',
+  testFixtures: [],
+  timeBudget: 'round',
+  resumeSteps: 'verified',
+  installPolicy: 'cached',
+  refreshLock: 'changed',
+  minMemoryMB: 1536,
+  maxConcurrentChecks: 2,
   mode: 'auto',
   approval: 'conditional',
   selfCheck: 'none',
@@ -165,6 +207,23 @@ export class CollaborationConfig {
     const scope = card ?? project ?? 'global'
     if (card) invariant(this.store.card(card).projectId === project, 'validation', '卡片所属项目不匹配')
     const choices: Record<string, string[]> = {
+      batchFailure: ['continue', 'pause'],
+      pendingTestFiles: ['recheck', 'reserve'],
+      reviewOverview: ['when-clear', 'each', 'off'],
+      reviewBase: ['target', 'review'],
+      testScope: ['related', 'named', 'new', 'ask', 'strict'],
+      stepChecks: ['defer', 'immediate'],
+      scriptAdditions: ['ordered', 'append'],
+      reviewRework: ['auto', 'manual'],
+      noChange: ['review', 'block'],
+      noChecks: ['manual', 'block'],
+      verificationQuestions: ['delegate', 'ask'],
+      testEnvironment: ['temporary', 'project', 'mysql8'],
+      testSetup: ['off', 'script', 'prisma', 'prisma-script', 'prisma-status'],
+      timeBudget: ['round', 'cumulative'],
+      resumeSteps: ['verified', 'restart'],
+      installPolicy: ['locked', 'cached'],
+      refreshLock: ['changed', 'lease'],
       mode: ['auto', 'Solo', 'Lead'],
       approval: ['never', 'conditional', 'always'],
       selfCheck: ['none', 'light', 'full'],
@@ -173,7 +232,7 @@ export class CollaborationConfig {
     }
     for (const [key, value] of Object.entries(patch)) {
       invariant(
-        Object.hasOwn(defaults, key) && (!card || ['mode', 'approval', 'worktree', 'roles'].includes(key)),
+        Object.hasOwn(defaults, key) && (!card || ['mode', 'approval', 'worktree', 'roles', 'maxFiles'].includes(key)),
         'validation',
         '不可覆盖 ' + key,
       )
@@ -183,13 +242,17 @@ export class CollaborationConfig {
         invariant(
           typeof value === 'number' &&
             Number.isSafeInteger(value) &&
-            value >= (['poolSize', 'maxRework', 'maxRepairs'].includes(key) ? 0 : 1) &&
-            value <= (['poolSize', 'maxSize'].includes(key) ? 32 : 1_000_000),
+            value >= (['poolSize', 'maxRework', 'maxRepairs', 'minMemoryMB'].includes(key) ? 0 : 1) &&
+            value <= (['poolSize', 'maxSize', 'maxConcurrentChecks'].includes(key) ? 32 : 1_000_000),
           'validation',
           '数值超出范围 ' + key,
         )
       if (typeof sample === 'string') invariant(choices[key]?.includes(String(value)), 'validation', '无效选项 ' + key)
       if (Array.isArray(sample)) invariant(strings(value), 'validation', '无效列表 ' + key)
+      if (key === 'testFixtures') {
+        invariant(strings(value) && (project || value.length === 0), 'validation', '请在项目设置中指定测试样本')
+        validateTestFixtures(value)
+      }
       if (key === 'roles') {
         invariant(!Array.isArray(value), 'validation', '角色配置无效')
         for (const [role, r] of Object.entries(value as Config['roles'])) {
@@ -203,6 +266,12 @@ export class CollaborationConfig {
           )
         }
       }
+    }
+    // 保存时替换本层覆盖项，未填写的值从上一层继承。
+    if (!card) {
+      const parent = project ? this.get() : defaults
+      invariant((patch.testSetup ?? parent.testSetup) !== 'prisma-status' || (patch.testEnvironment ?? parent.testEnvironment) === 'mysql8',
+        'validation', '检查迁移需要临时 MySQL 8。切换到其他环境前，请先更改测试数据准备方式。')
     }
     const merged = { ...this.get(project, card), ...patch }
     invariant(merged.poolSize <= merged.maxSize, 'validation', '槽位数量超过上限')
@@ -288,7 +357,7 @@ export class CollaborationConfig {
   }
 
   render(card: Card, name: Template, kind: Block, input: unknown) {
-    const template = this.template(card.projectId, name)
+    const template = this.template(cardProjectId(card), name)
     const project = this.store.repo.projectForCard(card)
     const env = probeProjectEnvironment(project.path)
     const role = name === 'split.feature' ? 'split' : name.split('.')[1]!
@@ -333,7 +402,9 @@ export class CollaborationConfig {
       protocol(kind),
     ]
     if (['STEP_REPORT', 'HANDOFF', 'RUN_PLAN'].includes(kind)) prompt.push('确实无法继续时可改为', protocol('QUESTION'))
-    if (kind === 'STEP_REPORT') prompt.push('定位不符立即停止并改为', protocol('LOCATE_MISMATCH'))
+    if (kind === 'STEP_REPORT') prompt.push(
+      '如需在范围外同步 Markdown 文档，先停止，返回 blocking 为 true 的 implementation 类型 QUESTION，在 scopeFiles 数组中逐项列出需新增授权的 .md 相对路径。批准前不得写入。',
+      '定位不符立即停止并改为', protocol('LOCATE_MISMATCH'))
     return { name, version: template.version, hash: template.hash, prompt: prompt.join('\n') }
   }
 }

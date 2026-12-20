@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { cardCode } from '../card-code.ts'
 import { GitBranch, RefreshCw, Settings2, Check, Plus, Trash2 } from '@lucide/vue'
-import type { Card, Config, Criterion, Flow, Part, Preference, Step } from '@zephyr-kanban/core'
+import type { Card, Config, Criterion, Flow, Part, Preference } from '@zephyr-kanban/core'
 import { useBoardStore } from '../stores/board.ts'
-import { phaseNames } from '../collaboration.ts'
+import { needsCardAction, phaseNames } from '../collaboration.ts'
 import { request } from '../api/client.ts'
 import { uuid } from '../uuid.ts'
 import BaseDialog from './BaseDialog.vue'
+import CollaborationSettings from './collaboration/CollaborationSettings.vue'
+import CollaborationPrompts from './collaboration/CollaborationPrompts.vue'
+import './collaboration/editor.css'
 
 type Item = Card & { dependencies: string[]; criteria: Criterion[] }
 interface Data {
@@ -14,6 +18,7 @@ interface Data {
   overrides: Partial<Config>
   cards: Item[]
   states: Record<string, Flow>
+  timings?: Record<string, { roundMs: number; totalMs: number; remainingMs: number; mode: 'round'|'cumulative' }>
   slots: { path: string; state: string; branch: string; card_id: string }[]
   preferences: Preference[]
   templates: string[]
@@ -22,22 +27,22 @@ interface Data {
   measurements: unknown
   adapters: { type: string; level: string }[]
 }
-interface Version {
-  version: number
-  body: string
-  hash: string
-}
 const props = defineProps<{ initial: { project: string; id?: string; settings?: boolean } }>()
-defineEmits<{ close: [] }>()
+defineEmits<{ close: []; openCard: [card: Card] }>()
 const board = useBoardStore()
 const project = ref(props.initial.project)
 const id = ref(props.initial.id ?? '')
 const data = ref<Data>()
+const timing = computed(() => data.value?.timings?.[id.value])
+function duration(ms: number) {
+  const seconds = Math.floor(ms / 1000)
+  return seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒'
+}
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const tab = ref(props.initial.settings ? '协同设置' : '任务')
-const tabs = ['任务', '计划审批', '协同设置', '提示词', '画像与偏好']
+const tabs = ['任务', '协同设置', '提示词', '画像与偏好']
 const scope = ref('项目')
 const filter = ref('')
 const selected = ref<string[]>([])
@@ -46,35 +51,37 @@ const multi = ref(false)
 const action = ref('')
 const parts = ref<Part[]>([])
 const upstream = ref<string[]>([])
-const text = ref('')
-const steps = ref<Step[]>([])
 const artifacts = ref<{ kind: string; payload: unknown; id: number }[]>([])
 const config = ref<Config>()
 const original = ref('')
+const loadedQuery = ref('')
 const preferences = ref<Preference[]>([])
-const template = ref('solo.execute')
-const policy = ref('')
-const previous = ref<Version[]>([])
-const preview = ref('')
+const prompts = ref<InstanceType<typeof CollaborationPrompts>>()
+const dirty = computed(() => tab.value === '协同设置' && !!config.value && JSON.stringify(config.value) !== original.value)
+const editing = computed(() => ['协同设置', '提示词'].includes(tab.value))
+const locked = computed(() => busy.value || !!prompts.value?.saving)
+function canLeave() {
+  return (!dirty.value && !prompts.value?.dirty) || window.confirm('离开后将丢弃未保存的修改，继续吗？')
+}
+function switchProject(event: Event) {
+  const field = event.target as HTMLSelectElement
+  if (canLeave()) project.value = field.value
+  else field.value = project.value
+}
+function switchTab(next: string) {
+  if (tab.value !== next && canLeave()) tab.value = next
+}
+function refreshView() {
+  if (!canLeave()) return
+  if (prompts.value) void prompts.value.reload()
+  refresh()
+}
 const cards = computed(() => data.value?.cards ?? [])
 const current = computed(() => cards.value.find((c) => c.id === id.value))
 const state = computed(() => data.value?.states[id.value])
 const visible = computed(() =>
   cards.value.filter((c) => ('#' + c.cardNumber + ' ' + c.title).toLowerCase().includes(filter.value.toLowerCase())),
 )
-const approvals = computed(() =>
-  cards.value
-    .filter((c) => data.value?.states[c.id]?.phase === 'awaiting_approval')
-    .sort((a, b) => String(data.value?.states[a.id]?.note).localeCompare(String(data.value?.states[b.id]?.note))),
-)
-const approvalGroups = computed(() => {
-  const groups = new Map<string, Item[]>()
-  for (const c of approvals.value) {
-    const reason = data.value?.states[c.id]?.note || '计划待审批'
-    groups.set(reason, [...(groups.get(reason) ?? []), c])
-  }
-  return [...groups]
-})
 const picked = computed(() => cards.value.filter((c) => selected.value.includes(c.id)))
 const candidates = computed(() => cards.value.filter((c) => c.id !== id.value && c.type !== 'feature'))
 const prefix = '/api/v1/collaboration'
@@ -104,32 +111,25 @@ async function guard(callback: () => Promise<void>) {
 function focus(card: Item) {
   id.value = card.id
   action.value = ''
-  text.value = ''
-  steps.value = JSON.parse(JSON.stringify(state.value?.plan?.steps ?? []))
   upstream.value = [...card.dependencies]
   artifacts.value = []
-  preview.value = ''
-}
-async function loadTemplate() {
-  const result = await request<{ current: Version; versions: Version[] }>(
-    prefix + '/templates/' + template.value + query.value,
-  )
-  policy.value = result.current.body
-  previous.value = result.versions
-  preview.value = ''
 }
 async function reload() {
   const info = await request<Data>(prefix + '?project=' + encodeURIComponent(project.value))
   data.value = info
-  const target = current.value ?? approvals.value[0] ?? cards.value[0]
+  const target = current.value ?? cards.value[0]
   if (target) focus(target)
-  if (!target) id.value = ''
+  if (!target) {
+    id.value = ''
+    if (scope.value === '卡片') scope.value = '项目'
+  }
   selected.value = []
+  multi.value = false
   const cfg = scope.value === '项目' ? info : await request<Data>(prefix + query.value)
   config.value = cfg.config
   original.value = JSON.stringify(cfg.config)
+  loadedQuery.value = query.value
   preferences.value = info.preferences
-  if (tab.value === '提示词') await loadTemplate()
 }
 function refresh() {
   void guard(reload)
@@ -140,12 +140,14 @@ watch(project, () => {
   id.value = ''
   refresh()
 })
-watch([scope, template], refresh)
+watch(scope, refresh)
 watch(tab, () => {
+  multi.value = false
+  if (tab.value === '任务' && !current.value && cards.value[0]) focus(cards.value[0])
   selected.value = []
   action.value = ''
-  if (tab.value === '提示词' && scope.value === '卡片') scope.value = '项目'
-  if (tab.value === '提示词' || tab.value === '协同设置') refresh()
+  error.value = notice.value = ''
+  if (tab.value === '协同设置') refresh()
 })
 function toggle(card: Item, event: MouseEvent) {
   if (event.shiftKey && anchor.value) {
@@ -171,19 +173,9 @@ async function done(message: string) {
   await board.refresh()
   notice.value = message
 }
-function control(kind: string, ids = [id.value]) {
+function control(kind: 'retry' | 'cancel') {
   void guard(async () => {
-    await submit(prefix + '/' + kind, {
-      ids,
-      text: text.value,
-      ...(kind === 'approve' &&
-      ids.length === 1 &&
-      steps.value.length &&
-      ids[0] === id.value &&
-      stringify(steps.value) !== stringify(state.value?.plan?.steps)
-        ? { steps: steps.value }
-        : {}),
-    })
+    await submit(prefix + '/' + kind, { ids: [id.value] })
     await done('已提交操作')
   })
 }
@@ -262,35 +254,13 @@ function saveSettings() {
     await done('设置已保存')
   })
 }
-const thresholds = {
-  reassessMerges: '重新评估间隔（合并数）',
-  reassessPercent: '重新评估阈值（行数变化 %）',
-  maxFiles: '单卡文件上限',
-  soloFiles: 'Solo 文件阈值',
-  maxModules: '跨模块阈值',
-  timeoutMinutes: '整卡时限（分钟）',
-  commandSeconds: '命令时限（秒）',
-  answerMinutes: '回答时限（分钟）',
-  maxRework: '返工轮次',
-  maxRepairs: '合并修复上限',
-  poolSize: '常驻槽位',
-  maxSize: '并行上限',
-  previewMinutes: '验收检出时限（分钟）',
-  sampleSize: '推荐样本下限',
-  budgetBytes: '偏好字节上限',
+function resetSettings() {
+  if (window.confirm(scope.value === '全局' ? '恢复全局默认设置？' : '清除当前范围的设置并恢复继承？'))
+    change('/config' + query.value, {}, 'PUT')
 }
-const roles: Record<string, string> = {
-  split: '拆分者',
-  lead: '主 Agent',
-  backend: '后端',
-  frontend: '前端',
-  docs: '文档',
-  test: '测试',
-}
-function setRole(role: string, value: string) {
-  if (!config.value) return
-  if (!value) delete config.value.roles[role]
-  else config.value.roles[role] = { adapter: value }
+function cleanSlot(path?: string) {
+  if (!canLeave()) return
+  change('/projects/' + project.value + '/clean', path ? { path, rebuild: true } : {})
 }
 function lines(event: Event) {
   return (event.target as HTMLInputElement).value
@@ -309,13 +279,6 @@ function history() {
 function checkout() {
   void guard(async () => {
     notice.value = (await submit<{ path: string }>(prefix + '/cards/' + id.value + '/preview', {})).path
-  })
-}
-function showPreview() {
-  void guard(async () => {
-    preview.value = (
-      await submit<{ prompt: string }>(prefix + '/templates/' + template.value + '/preview', { cardId: id.value })
-    ).prompt
   })
 }
 function stop() {
@@ -340,10 +303,6 @@ function clearSelection() {
   selected.value = []
   action.value = ''
 }
-function showPlan(card: Item) {
-  tab.value = '任务'
-  focus(card)
-}
 function showTaskMenu(card: Item) {
   focus(card)
   action.value = 'deps'
@@ -360,24 +319,27 @@ function newCriterion(part: Part) {
 </script>
 
 <template>
-  <BaseDialog title="多 Agent 协同" content-class="collab-dialog" @close="$emit('close')">
+  <BaseDialog title="多 Agent 协同" content-class="collab-dialog" :can-close="canLeave" @close="$emit('close')">
     <template #header-icon><GitBranch :size="19" /></template>
     <template #header-extra>
-      <select v-model="project" aria-label="项目" class="collab-project">
+      <select :value="project" aria-label="项目" class="collab-project" :disabled="locked" @change="switchProject">
         <option v-for="p in board.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
       </select>
-      <button type="button" class="icon-button" aria-label="刷新协同状态" :disabled="busy" @click="refresh">
+      <button type="button" class="icon-button" aria-label="刷新协同状态" :disabled="locked" @click="refreshView">
         <RefreshCw :size="15" />
       </button>
     </template>
     <nav class="collab-nav">
-      <button v-for="t in tabs" :key="t" :class="{ chosen: t === tab }" @click="tab = t">
-        {{ t }}<span v-if="t === '计划审批' && approvals.length"> {{ approvals.length }}</span>
+      <button v-for="t in tabs" :key="t" :class="{ chosen: t === tab }" :disabled="locked" @click="switchTab(t)">
+        {{ t }}
       </button>
     </nav>
     <p v-if="error" class="collab-alert" role="alert">{{ error }}</p>
-    <p v-if="notice || busy" class="collab-alert success" role="status">{{ busy ? '处理中…' : notice }}</p>
-    <section v-if="data && config" class="collab-content">
+    <p v-if="!editing && (notice || busy)" class="collab-alert success" role="status">{{ busy ? '处理中…' : notice }}</p>
+    <section
+      v-if="data && config"
+      :class="editing ? 'cc-editor' : ['collab-content', { 'collab-tasks': tab === '任务' }]"
+    >
       <template v-if="tab === '任务'">
         <div class="collab-actions">
           <input v-model="filter" placeholder="按卡号或标题筛选" aria-label="筛选任务" />
@@ -398,63 +360,39 @@ function newCriterion(part: Part) {
               @click="toggle(c, $event)"
               @contextmenu.prevent="showTaskMenu(c)"
             >
-              <span v-if="multi && c.type === 'task'">{{ selected.includes(c.id) ? '☑' : '☐' }}</span><small
-                >#{{ c.cardNumber }}</small
-              >
-              {{ c.title }}
-              <b v-if="data.states[c.id]">{{ phaseNames[data.states[c.id]!.phase] }}</b>
+              <span class="task-meta">
+                <span v-if="multi && c.type === 'task'">{{ selected.includes(c.id) ? '☑' : '☐' }}</span>
+                <small>{{ cardCode(c) }}</small>
+                <b v-if="data.states[c.id]" class="flow-phase" :data-phase="data.states[c.id]!.phase">{{ phaseNames[data.states[c.id]!.phase] }}</b>
+              </span>
+              <span class="task-title">{{ c.title }}</span>
             </button>
             <p v-if="!visible.length">没有匹配的任务</p>
           </aside>
-          <article v-if="current">
+          <article v-if="current" :key="current.id">
             <small
-              >#{{ current.cardNumber }} ·
+              >{{ cardCode(current) }} ·
               {{ current.type === 'feature' ? '功能卡' : current.type === 'bug' ? '缺陷卡' : '任务卡' }}</small
             >
             <h3>{{ current.title }}</h3>
             <p v-if="state">
-              <b>{{ phaseNames[state.phase] }}</b> {{ state.note === phaseNames[state.phase] ? '' : state.note }}
+              <b class="flow-phase" :data-phase="state.phase">{{ phaseNames[state.phase] }}</b>
+              <span v-if="!needsCardAction(state.phase) && state.note !== phaseNames[state.phase]"> {{ state.note }}</span>
             </p>
-            <div v-if="state?.phase === 'awaiting_approval'" class="collab-stack">
-              <small
-                >{{ state.inPlace || !state.branch ? '项目目录串行执行' : '独立工作区' }} · {{ state.branch || '无 Git 分支' }}</small
-              >
-              <div v-for="step in steps" :key="step.key" class="collab-stack">
-                {{ step.key }} · {{ step.role }} · {{ step.adapter }} {{ step.model }} ·
-                {{ step.parallel ? '并行' : '串行' }}
-                <small
-                  >依赖 {{ step.dependsOn.join('、') || '无' }} · {{ step.scope.join('、') || '自动识别范围' }}</small
-                >
-                <label>步骤说明<textarea v-model="step.instruction" /></label>
-                <label
-                  >文件范围（每行一项）<textarea :value="step.scope.join('\n')" @change="step.scope = lines($event)" />
-                </label>
-                <label v-if="steps.length > 1"
-                  >依赖步骤（每行一个编号）<textarea
-                    :value="step.dependsOn.join('\n')"
-                    @change="step.dependsOn = lines($event)"
-                  />
-                </label>
-                <label v-if="steps.length > 1" class="collab-check"
-                  ><input type="checkbox" v-model="step.parallel" />允许并行</label
-                >
-              </div>
-              <input v-model="text" placeholder="驳回意见" aria-label="驳回意见" />
-              <div class="collab-actions">
-                <button class="primary" @click="control('approve')">批准计划</button
-                ><button @click="control('solo')">改为 Solo</button><button @click="control('reject')">驳回</button>
-              </div>
+            <div v-if="timing?.totalMs" class="task-budget" aria-label="执行用时">
+              <span>本轮 {{ duration(timing.roundMs) }}</span>
+              <span>累计 {{ duration(timing.totalMs) }}</span>
+              <span>{{ timing.mode === 'round' ? '本轮' : '累计' }}剩余 {{ duration(timing.remainingMs) }}</span>
+            </div>
+            <div v-if="state?.manualChecks && ['verified','in_acceptance'].includes(state.phase)" class="box">
+              暂无自动验收命令，请在验收前手动检查交付内容。
             </div>
             <div v-if="state?.suggestion" class="box">
               <p>{{ state.suggestion.adapter }} · {{ state.suggestion.rule }}</p>
               <button @click="change('/cards/' + id + '/confirm-rule')">确认并保存环境规则</button>
             </div>
-            <div v-if="state?.phase === 'awaiting_answer'" class="collab-stack">
-              <textarea v-model="text" aria-label="回答" placeholder="输入回答" /><button @click="control('answer')">
-                提交并继续
-              </button>
-            </div>
             <div class="collab-actions">
+              <button @click="$emit('openCard', current)">打开卡片</button>
               <button v-if="state && ['blocked', 'cancelled'].includes(state.phase)" @click="control('retry')">
                 重试
               </button>
@@ -590,175 +528,32 @@ function newCriterion(part: Part) {
           </button>
         </div>
       </template>
-      <template v-else-if="tab === '计划审批'">
-        <p v-if="!approvals.length">当前项目没有待审批的计划。</p>
-        <section v-for="[reason, group] in approvalGroups" :key="reason">
-          <h4>{{ reason }}</h4>
-          <div v-for="c in group" :key="c.id" class="collab-actions box">
-            <label class="collab-check"
-              ><input v-model="selected" type="checkbox" :value="c.id" /> #{{ c.cardNumber }} {{ c.title }}</label
-            >
-            <small>{{ data.states[c.id]?.plan?.mode }} · {{ data.states[c.id]?.branch || '项目目录' }}</small>
-            <button
-              @click="showPlan(c)"
-            >
-              查看计划
-            </button>
-          </div>
-        </section>
-        <button
-          v-if="approvals.length"
-          class="primary"
-          :disabled="!selected.length"
-          @click="control('approve', selected)"
-        >
-          批准选中计划（{{ selected.length }}）
-        </button>
-      </template>
-      <template v-else-if="tab === '协同设置'">
-        <div class="collab-actions">
-          <label
-            >设置范围<select v-model="scope">
-              <option>全局</option>
-              <option>项目</option>
-              <option v-if="current" value="卡片">当前卡片 #{{ current.cardNumber }}</option>
-            </select></label
-          >
-          <button class="primary" @click="saveSettings"><Check :size="14" />保存设置</button>
-          <button @click="change('/config' + query, {}, 'PUT')">恢复继承</button>
-        </div>
-        <h4>执行与审批</h4>
-        <div class="collab-fields">
-          <label
-            >执行模式<select v-model="config.mode">
-              <option value="auto">自动分诊</option>
-              <option>Solo</option>
-              <option>Lead</option>
-            </select></label
-          >
-          <label
-            >计划审批<select v-model="config.approval">
-              <option value="conditional">按风险审批</option>
-              <option value="always">始终审批</option>
-              <option value="never">仅受限 CLI</option>
-            </select></label
-          >
-          <label
-            >工作树<select v-model="config.worktree">
-              <option value="confirm">开始前确认</option>
-              <option value="auto">自动创建</option>
-              <option value="off">关闭</option>
-            </select></label
-          >
-          <label v-if="scope !== '卡片'"
-            >子 Agent 自检<select v-model="config.selfCheck">
-              <option value="none">不执行命令</option>
-              <option value="light">快速检查</option>
-              <option value="full">包级验证</option>
-            </select></label
-          >
-        </div>
-        <h4>角色与模型</h4>
-        <p>能力等级 C 的 CLI 不能执行只读任务，写入前必须审批。</p>
-        <div v-for="(label, role) in roles" :key="role" class="collab-fields role">
-          <strong>{{ label }}</strong>
-          <select
-            :value="config.roles[role]?.adapter ?? ''"
-            :aria-label="label + ' CLI'"
-            @change="setRole(role, ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">沿用路由</option>
-            <option
-              v-for="a in data.adapters"
-              :key="a.type"
-              :value="a.type"
-              :disabled="['lead', 'split'].includes(role) && a.level === 'C'"
-            >
-              {{ a.type }} · {{ a.level }}
-            </option>
-          </select>
-          <input
-            v-if="config.roles[role]"
-            v-model="config.roles[role]!.model"
-            :aria-label="label + '模型'"
-            placeholder="默认模型"
-          />
-        </div>
-        <template v-if="scope !== '卡片'">
-          <h4>工作树与调度</h4>
-          <div class="collab-actions">
-            <label class="collab-check"><input type="checkbox" v-model="config.parallel" />卡内并行</label>
-            <label class="collab-check"><input type="checkbox" v-model="config.prewarm" />预建槽位</label>
-            <label class="collab-check"><input type="checkbox" v-model="config.install" />根据锁文件安装依赖</label>
-            <label class="collab-check"
-              ><input type="checkbox" v-model="config.allowValidationChanges" />允许验收项明确要求的验证配置变更</label
-            >
-            <label
-              >槽位不足<select v-model="config.exhausted">
-                <option value="wait">等待</option>
-                <option value="temporary">临时创建</option>
-                <option value="serial">串行</option>
-              </select></label
-            >
-          </div>
-          <div class="collab-fields">
-            <label v-for="(label, k) in thresholds" :key="k"
-              >{{ label }}<input v-model.number="config[k]" type="number" min="0"
-            /></label>
-            <label
-              >敏感路径<textarea :value="config.sensitive.join('\n')" @change="config.sensitive = lines($event)" />
-            </label>
-            <label>胶水文件<textarea :value="config.glue.join('\n')" @change="config.glue = lines($event)" /></label>
-          </div>
-          <div class="collab-actions">
-            <span>审批条件</span
-            ><label v-for="c in ['敏感路径', '跨模块', '并行步骤']" :key="c" class="collab-check"
-              ><input type="checkbox" v-model="config.conditions" :value="c" />{{ c }}</label
-            >
-          </div>
-          <h4>项目工作区 · {{ data.slots.length }}</h4>
-          <div v-for="s in data.slots" :key="s.path" class="box">
-            <p>{{ s.state }} · {{ s.branch || '空闲' }} {{ cards.find((c) => c.id === s.card_id)?.title }}</p>
-            <small>{{ s.path }}</small>
-            <button
-              :disabled="s.state === 'leased'"
-              @click="change('/projects/' + project + '/clean', { path: s.path, rebuild: true })"
-            >
-              重建槽位
-            </button>
-          </div>
-          <button v-if="data.slots.length" @click="change('/projects/' + project + '/clean')">清理空闲工作区</button>
-        </template>
-      </template>
-      <template v-else-if="tab === '提示词'">
-        <div class="collab-actions">
-          <select v-model="scope" aria-label="模板范围">
-            <option>全局</option>
-            <option>项目</option>
-          </select>
-          <select v-model="template" aria-label="角色模板">
-            <option v-for="name in data.templates" :key="name">{{ name }}</option>
-          </select>
-          <button class="primary" @click="change('/templates/' + template + query, { body: policy }, 'PUT')">
-            保存新版本
-          </button>
-          <button @click="change('/templates/' + template + query, { body: '' }, 'PUT')">恢复默认</button>
-        </div>
-        <label>策略部分<textarea class="policy" v-model="policy" /></label>
-        <p>请保留卡片标题、验收标准和上下文变量。引擎会自动追加只读的输出协议。</p>
-        <div class="collab-actions">
-          <select v-model="id" aria-label="预览卡片">
-            <option v-for="c in cards" :key="c.id" :value="c.id">#{{ c.cardNumber }} {{ c.title }}</option>
-          </select>
-          <button :disabled="!id" @click="showPreview">预览已保存版本</button>
-        </div>
-        <pre v-if="preview">{{ preview }}</pre>
-        <details v-for="v in previous" :key="v.version">
-          <summary>版本 {{ v.version }} · {{ v.hash.slice(0, 10) }}</summary>
-          <pre>{{ v.body || '继承默认' }}</pre>
-          <button @click="policy = v.body">载入此版本</button>
-        </details>
-      </template>
+      <CollaborationSettings
+        v-else-if="tab === '协同设置'"
+        v-model="config"
+        :scope="scope"
+        :card="current"
+        :adapters="data.adapters"
+        :slots="data.slots"
+        :cards="cards"
+        :busy="busy || loadedQuery !== query"
+        :dirty="dirty"
+        :notice="notice"
+        :can-leave="canLeave"
+        @scope="scope = $event"
+        @save="saveSettings"
+        @reset="resetSettings"
+        @clean="cleanSlot"
+      />
+      <CollaborationPrompts
+        v-else-if="tab === '提示词'"
+        ref="prompts"
+        :key="project"
+        :project="project"
+        :cards="cards.filter(c => c.projectId === project)"
+        :templates="data.templates"
+        :initial-id="id"
+      />
       <template v-else>
         <div class="collab-actions">
           <h4>项目和 CLI 环境</h4>
@@ -809,10 +604,11 @@ function newCriterion(part: Part) {
 </template>
 
 <style>
+.collab-dialog .task-budget { display:flex; flex-wrap:wrap; gap:5px 16px; font-size:12px; color:var(--ink-muted); font-variant-numeric:tabular-nums }
 .dialog-content.collab-dialog {
   display: flex;
   flex-direction: column;
-  width: min(940px, calc(100vw - 24px));
+  width: min(960px, calc(100vw - 24px));
   max-height: calc(100dvh - 30px);
   overflow: hidden;
   min-width: 0;
@@ -826,9 +622,7 @@ function newCriterion(part: Part) {
 .collab-dialog .dialog-header > div {
   flex: 1;
 }
-.collab-project {
-  max-width: 28%;
-}
+
 .collab-nav,
 .collab-actions,
 .collab-check {
@@ -844,7 +638,8 @@ function newCriterion(part: Part) {
 }
 .collab-nav button,
 .collab-content button,
-.collab-dialog :is(select, input:not([type='checkbox']), textarea) {
+.collab-dialog .collab-project,
+.collab-content :is(select, input:not([type='checkbox']), textarea) {
   font: inherit;
   color: inherit;
   background: var(--paper);
@@ -897,7 +692,7 @@ function newCriterion(part: Part) {
   overflow-wrap: anywhere;
 }
 .collab-alert.success,
-.collab-content b {
+.collab-content b:not(.flow-phase) {
   color: #076345;
 }
 .collab-content {
@@ -944,21 +739,32 @@ function newCriterion(part: Part) {
   min-height: 70px;
   resize: vertical;
 }
-.collab-content .policy {
-  min-height: 160px;
-}
 .collab-actions {
   margin: 8px 0;
+}
+.collab-dialog:has(.collab-tasks) {
+  height: calc(100dvh - 40px);
+}
+.collab-tasks {
+  flex: 1;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
 }
 .collab-columns {
   display: grid;
   grid-template-columns: minmax(210px, 32%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 20px;
   padding-top: 6px;
 }
-.collab-columns aside {
-  max-height: 52dvh;
+.collab-columns > :is(aside, article) {
+  min-height: 0;
+  min-width: 0;
   overflow: auto;
+  overscroll-behavior: contain;
+}
+.collab-columns aside {
   padding-right: 8px;
   border-right: 1px solid var(--line-strong);
 }
@@ -973,11 +779,19 @@ function newCriterion(part: Part) {
   padding: 10px;
 }
 .collab-columns button.collab-row.child {
-  padding-left: 22px;
+  padding-left: 16px;
 }
 .collab-columns button.collab-row:is(.chosen, :hover) {
   background: var(--accent-soft);
 }
+.collab-row .task-meta {
+  width: 100%; min-width: 0;
+  display: flex; align-items: center; gap: 8px;
+}
+.collab-columns .task-meta small { font: 11px var(--font-mono); color: #64748b; }
+.collab-columns .task-title { font-size: 13px; font-weight: 500; line-height: 1.5; }
+.collab-columns button.collab-row.chosen { box-shadow: inset 3px 0 var(--accent); color: var(--ink); }
+.collab-columns button.collab-row { row-gap: 6px; }
 .collab-row b {
   font-size: 11px;
   margin-left: auto;
@@ -989,29 +803,17 @@ function newCriterion(part: Part) {
   margin: 10px 0;
 }
 .collab-content .footer {
-  position: sticky;
-  bottom: 0;
-  background: var(--paper);
-  padding: 10px;
+  margin-bottom: 0;
+  padding-top: 10px;
   border-top: 1px solid var(--line-strong);
-}
-.collab-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-}
-.collab-fields.role {
-  grid-template-columns: 80px 1fr 1fr;
-  align-items: center;
-  margin: 6px 0;
 }
 @media (max-width: 650px) {
   .collab-columns {
     grid-template-columns: 100%;
+    grid-template-rows: min(20dvh, 40%) minmax(0, 1fr);
     gap: 12px;
   }
   .collab-columns aside {
-    max-height: 20dvh;
     border: 0;
     border-bottom: 1px solid var(--line-strong);
   }
@@ -1027,12 +829,6 @@ function newCriterion(part: Part) {
   }
   .collab-content button {
     min-height: 38px;
-  }
-  .collab-fields.role {
-    grid-template-columns: 52px 1fr 1fr;
-  }
-  .collab-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

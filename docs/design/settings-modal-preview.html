@@ -1,0 +1,3292 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>设置中心 · Zephyr Kanban 大弹窗交互原型</title>
+<style>
+  :root {
+    --font-sans: 'Alibaba PuHuiTi 3.0', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'HarmonyOS Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --ink: #141b18;
+    --ink-sec: #4b5752;
+    --ink-muted: #7a8681;
+    --paper: #ffffff;
+    --rail: #f7f9f8;
+    --canvas: #edf1f0;
+    --surface: #f3f6f5;
+    --surface-hover: #eaeff0;
+    --line: #e5ebe8;
+    --line-strong: #d3dcd8;
+
+    --accent: #10b981;
+    --accent-dark: #0e8a62;
+    --accent-deep: #145c43;
+    --accent-soft: #e6f7f0;
+    --accent-border: #bfe8d6;
+
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --danger-border: #fecaca;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --warn-border: #fde68a;
+    --info: #2563eb;
+    --info-soft: #eff6ff;
+
+    --radius-sm: 6px;
+    --radius-md: 9px;
+    --radius-lg: 12px;
+    --radius-xl: 16px;
+    --shadow-modal: 0 24px 64px -16px rgba(15, 36, 27, 0.24), 0 4px 16px rgba(15, 36, 27, 0.08);
+    --shadow-sm: 0 1px 2px rgba(15, 36, 27, 0.05);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink);
+    background: var(--canvas);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  button, input, select, textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button { cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  code { font-family: var(--font-mono); font-size: 12px; }
+
+  /* ===== 模拟看板底层背景 ===== */
+  .board-backdrop {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(180deg, #f5f7f6 0%, #eaeff0 100%);
+    user-select: none;
+  }
+  .mock-topbar {
+    height: 54px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(255, 255, 255, 0.85);
+    border-bottom: 1px solid var(--line);
+  }
+  .mock-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+  .mock-logo {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+    font-weight: 800;
+  }
+  .mock-columns {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(220px, 1fr));
+    gap: 16px;
+    padding: 20px;
+    opacity: 0.72;
+  }
+  .mock-col {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mock-col-head {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    padding: 0 4px;
+  }
+  .mock-card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px;
+    box-shadow: var(--shadow-sm);
+  }
+  .mock-line {
+    height: 9px;
+    border-radius: 99px;
+    background: #e9efec;
+    margin-bottom: 8px;
+  }
+  .mock-line.short { width: 58%; margin-bottom: 0; }
+  .mock-reopen-btn {
+    padding: 7px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: #fff;
+    font-weight: 600;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-shadow: var(--shadow-sm);
+  }
+  .mock-reopen-btn:hover { border-color: var(--accent); color: var(--accent-dark); }
+
+  /* ===== 模态遮罩与大弹窗容器 ===== */
+  .modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(15, 29, 23, 0.34);
+    backdrop-filter: blur(5px);
+    animation: fadeIn 160ms ease;
+  }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+  .settings-modal {
+    width: min(1140px, 95vw);
+    height: min(820px, 91dvh);
+    background: var(--paper);
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-modal);
+    display: grid;
+    grid-template-columns: 256px minmax(0, 1fr);
+    overflow: hidden;
+    position: relative;
+    animation: popIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: translateY(10px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* ===== 左侧导航栏 ===== */
+  .sidebar {
+    background: var(--rail);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 18px 14px 14px;
+    gap: 14px;
+  }
+
+  .sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 6px;
+  }
+  .sidebar-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .sidebar-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+    display: grid;
+    place-items: center;
+  }
+  .sidebar-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0;
+    line-height: 1.2;
+  }
+  .sidebar-eyebrow {
+    display: block;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    color: var(--ink-muted);
+    margin-top: 1px;
+  }
+
+  /* 作用域切换器 */
+  .scope-box {
+    background: #fff;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    box-shadow: var(--shadow-sm);
+  }
+  .scope-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+  .scope-badge {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: var(--surface);
+    color: var(--ink-sec);
+    font-weight: 600;
+  }
+  .scope-badge.is-project {
+    background: var(--accent-soft);
+    color: var(--accent-deep);
+  }
+  .scope-select {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+    outline: none;
+    cursor: pointer;
+    padding: 2px 0;
+  }
+
+  /* 搜索框 */
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .search-wrap svg {
+    position: absolute;
+    left: 10px;
+    color: var(--ink-muted);
+    pointer-events: none;
+  }
+  .search-input {
+    width: 100%;
+    height: 34px;
+    padding: 0 38px 0 31px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: #fff;
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color 140ms, box-shadow 140ms;
+  }
+  .search-input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+  }
+  .search-kbd {
+    position: absolute;
+    right: 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-muted);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 18px;
+    pointer-events: none;
+  }
+  .search-clear {
+    position: absolute;
+    right: 6px;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--ink-muted);
+    display: grid;
+    place-items: center;
+  }
+  .search-clear:hover { background: var(--surface); color: var(--ink); }
+
+  /* 导航菜单 */
+  .nav-scroll {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding-right: 2px;
+  }
+  .nav-group-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    padding: 0 8px 4px;
+    letter-spacing: 0.3px;
+  }
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .nav-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-sec);
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    transition: background 120ms, color 120ms;
+  }
+  .nav-item:hover {
+    background: #ebf0ee;
+    color: var(--ink);
+  }
+  .nav-item.active {
+    background: var(--accent-soft);
+    color: var(--accent-deep);
+    font-weight: 650;
+  }
+  .nav-item svg {
+    flex: none;
+    opacity: 0.85;
+  }
+  .nav-item.active svg { color: var(--accent-dark); opacity: 1; }
+  .nav-pill {
+    margin-left: auto;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: rgba(16, 185, 129, 0.14);
+    color: var(--accent-deep);
+  }
+  .nav-pill.muted {
+    background: #e9eeec;
+    color: var(--ink-muted);
+  }
+
+  .sidebar-footer {
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .sidebar-ext-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-sec);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .sidebar-ext-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent-deep);
+    background: #fff;
+  }
+  .sidebar-ext-btn .ext-tag {
+    margin-left: auto;
+    font-size: 10px;
+    color: var(--ink-muted);
+  }
+
+  /* ===== 右侧内容区 ===== */
+  .main-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: #fff;
+  }
+
+  .main-header {
+    flex: none;
+    padding: 18px 28px 14px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    background: rgba(255, 255, 255, 0.96);
+  }
+  .main-header-left {
+    min-width: 0;
+  }
+  .main-title-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .main-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+  .main-desc {
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+  .anchor-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .anchor-pill {
+    padding: 3px 10px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--rail);
+    color: var(--ink-sec);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .anchor-pill:hover,
+  .anchor-pill.active {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent-deep);
+  }
+  .anchor-pill.active { font-weight: 600; }
+  .close-btn {
+    width: 34px;
+    height: 34px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-muted);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .close-btn:hover {
+    background: var(--surface);
+    color: var(--ink);
+  }
+
+  /* 滚动内容区域：使用 Grid align-content:start，避免 Flex 默认 flex-shrink:1 压缩带 overflow 的子卡片 */
+  .main-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 22px 28px 36px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 18px;
+    scroll-behavior: smooth;
+  }
+
+  /* 项目作用域提示横幅 */
+  .scope-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent-deep);
+    font-size: 12.5px;
+  }
+  .scope-banner strong { font-weight: 650; }
+  .scope-banner-btn {
+    padding: 4px 10px;
+    border: 1px solid var(--accent-border);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--accent-deep);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .scope-banner-btn:hover { background: #f4fcf8; }
+
+  /* 设置卡片组：不设 overflow:hidden，防止高度裁切与下拉焦点光晕被遮挡 */
+  .card {
+    flex: 0 0 auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: #fff;
+  }
+  .card-head {
+    padding: 14px 18px;
+    background: #fafcfb;
+    border-bottom: 1px solid var(--line);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .card-head-text h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+  }
+  .card-head-text p {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .card-body {
+    padding: 4px 18px;
+  }
+  .card-body.padded {
+    padding: 16px 18px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  /* 统一设置行 */
+  .setting-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
+    gap: 18px;
+    align-items: center;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+    position: relative;
+  }
+  .setting-row:last-child { border-bottom: 0; }
+  .setting-row.wide-control {
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  }
+  .setting-row.overridden {
+    padding-left: 12px;
+    margin-left: -12px;
+    border-left: 3px solid var(--accent);
+  }
+  .setting-row.global-locked {
+    opacity: 0.62;
+  }
+  .setting-meta {
+    min-width: 0;
+  }
+  .setting-title-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .setting-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .setting-desc {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--ink-muted);
+    line-height: 1.55;
+  }
+  .setting-control {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+    min-width: 0;
+  }
+  .setting-control.align-end {
+    align-items: flex-end;
+  }
+
+  /* 语义小标签 */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 99px;
+    line-height: 17px;
+  }
+  .tag-local { background: var(--info-soft); color: var(--info); }
+  .tag-override { background: var(--accent-soft); color: var(--accent-deep); }
+  .tag-inherit { background: var(--surface); color: var(--ink-muted); }
+  .tag-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border); }
+  .tag-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border); }
+
+  .reset-link {
+    border: 0;
+    background: transparent;
+    color: var(--accent-dark);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 4px;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .reset-link:hover { color: var(--accent-deep); }
+
+  /* ===== 统一控件库 ===== */
+  .input, .select, .textarea {
+    width: 100%;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 140ms, box-shadow 140ms;
+  }
+  .input, .select {
+    height: 36px;
+    padding: 0 11px;
+  }
+  .select {
+    padding-right: 28px;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+  }
+  .textarea {
+    padding: 10px 12px;
+    line-height: 1.6;
+    resize: vertical;
+  }
+  .input:focus, .select:focus, .textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+  }
+  .input.mono, .textarea.mono { font-family: var(--font-mono); font-size: 12.5px; }
+  .input.has-error { border-color: var(--danger); box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12); }
+
+  .input-unit-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .input-unit-wrap .input { padding-right: 46px; }
+  .input-unit {
+    position: absolute;
+    right: 11px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    pointer-events: none;
+  }
+  .field-feedback {
+    font-size: 11.5px;
+    color: var(--warn);
+    line-height: 1.4;
+  }
+  .field-feedback.err { color: var(--danger); }
+
+  /* 统一 Switch */
+  .switch {
+    position: relative;
+    width: 42px;
+    height: 24px;
+    border: 0;
+    border-radius: 99px;
+    background: #cfd8d4;
+    padding: 0;
+    transition: background 180ms ease;
+    flex: none;
+  }
+  .switch::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .switch[aria-checked="true"] { background: var(--accent); }
+  .switch[aria-checked="true"]::after { transform: translateX(18px); }
+  .switch.danger-switch[aria-checked="true"] { background: var(--danger); }
+
+  /* 统一 Segmented */
+  .segmented {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 3px;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    width: 100%;
+  }
+  .segmented button {
+    height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-sec);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition: all 140ms ease;
+  }
+  .segmented button:hover { color: var(--ink); }
+  .segmented button.active {
+    background: #fff;
+    color: var(--accent-deep);
+    font-weight: 650;
+    box-shadow: 0 1px 3px rgba(15, 36, 27, 0.08);
+  }
+
+  /* 按钮 */
+  .btn {
+    height: 34px;
+    padding: 0 13px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    background: #fff;
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: all 130ms;
+  }
+  .btn:hover:not(:disabled) { background: var(--surface); border-color: #c2ceca; }
+  .btn.primary {
+    background: var(--accent-dark);
+    border-color: var(--accent-dark);
+    color: #fff;
+  }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-deep); border-color: var(--accent-deep); }
+  .btn.ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink-sec);
+  }
+  .btn.ghost:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+  .btn.danger {
+    color: var(--danger);
+    border-color: var(--danger-border);
+    background: var(--danger-soft);
+  }
+  .btn.danger:hover:not(:disabled) { background: #fee2e2; }
+  .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+
+  /* ===== 特色模块样式 ===== */
+
+  /* 终端实时预览 */
+  .terminal-preview {
+    border-radius: 10px;
+    background: #121917;
+    color: #e2eee8;
+    border: 1px solid #26332e;
+    overflow: hidden;
+  }
+  .terminal-preview-bar {
+    height: 28px;
+    padding: 0 12px;
+    background: #1a2420;
+    border-bottom: 1px solid #26332e;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #89a096;
+  }
+  .term-dots { display: flex; gap: 6px; }
+  .term-dots span { width: 9px; height: 9px; border-radius: 50%; background: #374a42; }
+  .term-dots span:nth-child(1) { background: #ef4444; opacity: 0.75; }
+  .term-dots span:nth-child(2) { background: #f59e0b; opacity: 0.75; }
+  .term-dots span:nth-child(3) { background: #10b981; opacity: 0.75; }
+  .terminal-preview-screen {
+    padding: 14px 16px;
+    font-family: var(--term-font, var(--font-mono));
+    font-size: var(--term-size, 12px);
+    line-height: var(--term-lh, 1.35);
+    min-height: 108px;
+    white-space: pre-wrap;
+  }
+  .term-prompt { color: #34d399; }
+  .term-dim { color: #7c958b; }
+  .term-cursor {
+    display: inline-block;
+    vertical-align: text-bottom;
+    background: #34d399;
+  }
+  .term-cursor.block { width: 0.62em; height: 1.15em; }
+  .term-cursor.underline { width: 0.62em; height: 2px; }
+  .term-cursor.bar { width: 2px; height: 1.15em; }
+  .term-cursor.blink { animation: blink 1.05s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* 按 CLI 独立配置 Tabs */
+  .cli-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .cli-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 13px;
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    background: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-sec);
+    transition: all 140ms;
+  }
+  .cli-pill:hover { border-color: var(--accent-border); color: var(--ink); }
+  .cli-pill.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-deep);
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.12);
+  }
+  .cli-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .cli-pill .default-mark {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: var(--accent-dark);
+    color: #fff;
+  }
+  .cli-config-panel {
+    background: #fafcfb;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 4px 16px;
+  }
+
+  /* 路由映射表 */
+  .route-grid {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  .route-grid th {
+    text-align: left;
+    padding: 8px 8px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    border-bottom: 1px solid var(--line);
+  }
+  .route-grid td {
+    padding: 9px 8px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  .route-grid tr:last-child td { border-bottom: 0; }
+  .route-name strong { display: block; font-size: 13px; color: var(--ink); }
+  .route-name small { color: var(--ink-muted); font-size: 11.5px; }
+  .route-grid .select, .route-grid .input { height: 32px; font-size: 12.5px; }
+
+  /* 提示词注入链条图示 */
+  .pipeline-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--rail);
+    border: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .pipe-step {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    background: #fff;
+    border: 1px solid var(--line-strong);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .pipe-step .num {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent-deep);
+    display: grid;
+    place-items: center;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+  .pipe-arrow { color: var(--ink-muted); font-weight: 700; }
+
+  /* 提示词编辑器底部显式保存栏 */
+  .editor-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line);
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .editor-actions { display: flex; align-items: center; gap: 8px; }
+  .dirty-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--warn);
+    font-weight: 600;
+  }
+  .dirty-dot::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn);
+  }
+
+  /* 技术栈模板卡片（支持默认折叠摘要 + 点击展开编辑） */
+  .profile-card {
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 12px 14px;
+    background: #fff;
+    display: grid;
+    gap: 10px;
+  }
+  .profile-card.is-collapsed {
+    background: #fafcfb;
+  }
+  .profile-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .profile-summary-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .profile-summary-title {
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--ink);
+  }
+  .profile-match-chip {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 99px;
+    background: var(--surface);
+    color: var(--ink-sec);
+    border: 1px solid var(--line);
+  }
+  .profile-body {
+    display: grid;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .profile-matchers {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .profile-matchers label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    font-weight: 600;
+  }
+
+  /* 变量芯片 */
+  .var-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .var-chip {
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--rail);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink-sec);
+  }
+  .var-chip:hover { border-color: var(--accent); color: var(--accent-deep); background: var(--accent-soft); }
+  .var-chip.missing { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+
+  /* 审批条件多选行 */
+  .checkbox-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--rail);
+    border: 1px solid var(--line);
+    margin-bottom: 12px;
+  }
+  .checkbox-row label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .checkbox-row input[type="checkbox"] { accent-color: var(--accent-dark); width: 15px; height: 15px; }
+
+  /* 网格数值组 */
+  .mini-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .mini-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .mini-field label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+  .mini-field small { font-size: 11px; color: var(--ink-muted); }
+
+  /* Commit 模板预览 */
+  .commit-preview {
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: var(--rail);
+    border: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--accent-deep);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Token 列表 */
+  .token-banner {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .token-banner code {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--accent-deep);
+    word-break: break-all;
+  }
+  .token-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .token-item:last-child { border-bottom: 0; }
+  .token-item.revoked { opacity: 0.5; }
+  .token-meta strong { display: block; font-size: 13px; }
+  .token-meta small { color: var(--ink-muted); font-size: 11.5px; }
+  .token-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: end;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  /* 搜索结果空态 */
+  .search-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    background: var(--rail);
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    font-size: 12.5px;
+    color: var(--ink-sec);
+  }
+  .search-hit-cat {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    padding: 1px 7px;
+    border-radius: 99px;
+    cursor: pointer;
+    border: 0;
+  }
+  .empty-box {
+    text-align: center;
+    padding: 48px 20px;
+    color: var(--ink-muted);
+    border: 1px dashed var(--line-strong);
+    border-radius: 12px;
+  }
+
+  /* 底部状态栏 */
+  .main-footer {
+    flex: none;
+    height: 56px;
+    padding: 0 24px;
+    border-top: 1px solid var(--line);
+    background: #fafcfb;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .save-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--ink-sec);
+    min-width: 0;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
+  }
+  .status-dot.idle { background: #b7c4be; }
+  .footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* 路由日志独立抽屉（演示解耦后的去向） */
+  .log-drawer {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: rgba(15, 29, 23, 0.24);
+    display: flex;
+    justify-content: flex-end;
+  }
+  .log-sheet {
+    width: min(760px, 100%);
+    height: 100%;
+    background: #fff;
+    border-left: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    box-shadow: -12px 0 36px rgba(15, 36, 27, 0.14);
+  }
+  .log-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  .log-table th, .log-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+  }
+  .log-table th {
+    background: var(--rail);
+    color: var(--ink-muted);
+    font-size: 11.5px;
+    position: sticky;
+    top: 0;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    z-index: 200;
+    background: #172721;
+    color: #fff;
+    padding: 9px 16px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 180ms ease;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* 响应式适配 */
+  @media (max-width: 820px) {
+    .modal-overlay { padding: 0; }
+    .settings-modal {
+      width: 100vw;
+      height: 100dvh;
+      border-radius: 0;
+      grid-template-columns: 1fr;
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .sidebar {
+      border-right: 0;
+      border-bottom: 1px solid var(--line);
+      padding: 12px 14px;
+      gap: 10px;
+    }
+    .nav-scroll {
+      flex-direction: row;
+      overflow-x: auto;
+      gap: 6px;
+    }
+    .nav-group-label, .sidebar-footer { display: none; }
+    .nav-list { flex-direction: row; gap: 4px; }
+    .nav-item { width: auto; white-space: nowrap; padding: 6px 10px; }
+    .setting-row, .setting-row.wide-control { grid-template-columns: 1fr; gap: 10px; }
+    .setting-control.align-end { align-items: flex-start; }
+    .mini-grid, .profile-matchers { grid-template-columns: 1fr; }
+    .main-header, .main-body { padding-left: 16px; padding-right: 16px; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- 模拟底层 Zephyr Kanban 看板 -->
+  <div class="board-backdrop" aria-hidden="true">
+    <div class="mock-topbar">
+      <div class="mock-brand">
+        <span class="mock-logo">Z</span>
+        <span>Zephyr Kanban</span>
+        <span style="font-size:12px;color:var(--ink-muted);font-weight:500;">· 14 个活跃项目</span>
+      </div>
+      <button class="mock-reopen-btn" id="reopenBtn" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        打开设置中心
+      </button>
+    </div>
+    <div class="mock-columns">
+      <div class="mock-col"><div class="mock-col-head">待整理 (4)</div><div class="mock-card"><div class="mock-line"></div><div class="mock-line short"></div></div><div class="mock-card"><div class="mock-line"></div><div class="mock-line short"></div></div></div>
+      <div class="mock-col"><div class="mock-col-head">待开发 (5)</div><div class="mock-card"><div class="mock-line"></div><div class="mock-line short"></div></div><div class="mock-card"><div class="mock-line"></div><div class="mock-line short"></div></div></div>
+      <div class="mock-col"><div class="mock-col-head">开发中 (2)</div><div class="mock-card"><div class="mock-line"></div><div class="mock-line short"></div></div></div>
+      <div class="mock-col"><div class="mock-col-head">待验收 (6)</div><div class="mock-card"><div class="mock-line"></div><div class="mock-line short"></div></div><div class="mock-card"><div class="mock-line"></div><div class="mock-line short"></div></div></div>
+    </div>
+  </div>
+
+  <!-- 核心：设置中心大弹窗 -->
+  <div class="modal-overlay" id="modalOverlay" role="dialog" aria-modal="true" aria-labelledby="settingsHeading">
+    <div class="settings-modal" id="settingsModal">
+
+      <!-- 左侧导航栏 -->
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="sidebar-title-wrap">
+            <span class="sidebar-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </span>
+            <div>
+              <h1 class="sidebar-title" id="settingsHeading">设置中心</h1>
+              <span class="sidebar-eyebrow">ZEPHYR KANBAN</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 统一作用域切换：合并原先割裂的全局设置与项目/协同设置 -->
+        <div class="scope-box">
+          <div class="scope-label-row">
+            <span>配置作用域</span>
+            <span class="scope-badge" id="scopeBadge">全局默认</span>
+          </div>
+          <select class="scope-select" id="scopeSelect" aria-label="选择配置作用域">
+            <option value="global">🌐 全局默认（所有项目继承）</option>
+            <option value="cookbook">📁 项目：cookbook</option>
+            <option value="musicplayer">📁 项目：musicplayer</option>
+            <option value="beads">📁 项目：beads 滚珠</option>
+          </select>
+        </div>
+
+        <!-- 实时全分类搜索 -->
+        <div class="search-wrap">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input class="search-input" id="searchInput" type="text" placeholder="搜索设置项（如：超时、模型、字体）" aria-label="搜索设置项" />
+          <span class="search-kbd" id="searchKbd">/</span>
+          <button class="search-clear" id="searchClear" type="button" hidden aria-label="清空搜索">✕</button>
+        </div>
+
+        <!-- 6 个精简清晰的一级分组 -->
+        <nav class="nav-scroll" aria-label="设置分类">
+          <div>
+            <div class="nav-group-label">模型与执行</div>
+            <div class="nav-list" id="navGroup1"></div>
+          </div>
+          <div>
+            <div class="nav-group-label">工作流与系统</div>
+            <div class="nav-list" id="navGroup2"></div>
+          </div>
+        </nav>
+
+        <!-- 解耦运行期只读监控日志 -->
+        <div class="sidebar-footer">
+          <button class="sidebar-ext-btn" id="openLogBtn" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>路由决策日志</span>
+            <span class="ext-tag">监控面板 ↗</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- 右侧主内容区 -->
+      <main class="main-pane">
+        <header class="main-header">
+          <div class="main-header-left">
+            <div class="main-title-row">
+              <h2 class="main-title" id="sectionTitle">CLI 与模型路由</h2>
+              <span class="tag tag-override" id="headerOverrideCount" hidden></span>
+            </div>
+            <p class="main-desc" id="sectionDesc"></p>
+            <div class="anchor-bar" id="anchorBar"></div>
+          </div>
+          <button class="close-btn" id="closeBtn" type="button" title="关闭 (Esc)" aria-label="关闭设置">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </header>
+
+        <div class="main-body" id="mainBody"></div>
+
+        <footer class="main-footer">
+          <div class="save-status">
+            <span class="status-dot idle" id="statusDot"></span>
+            <span id="statusText">就绪 · 常规选项改动即时增量同步，大段提示词手动保存</span>
+            <button class="btn ghost sm" id="undoBtn" type="button" hidden>↺ 撤销上次修改</button>
+          </div>
+          <div class="footer-actions">
+            <button class="btn ghost" id="resetScopeBtn" type="button" hidden>恢复全部继承</button>
+            <button class="btn" id="exportBtn" type="button">导出配置 JSON</button>
+            <button class="btn primary" id="doneBtn" type="button">完成</button>
+          </div>
+        </footer>
+      </main>
+
+      <!-- 路由日志独立侧滑视图（示范日志与设置解耦） -->
+      <div class="log-drawer" id="logDrawer" hidden>
+        <div class="log-sheet">
+          <header class="main-header" style="padding:16px 20px;">
+            <div>
+              <h2 class="main-title" style="font-size:16px;">路由决策日志（独立监控视图）</h2>
+              <p class="main-desc">只读运行期审计数据，已从设置表单中解耦，避免挤压配置空间。</p>
+            </div>
+            <button class="close-btn" id="closeLogBtn" type="button" aria-label="关闭日志">✕</button>
+          </header>
+          <div style="padding:14px 20px;display:flex;gap:8px;border-bottom:1px solid var(--line);background:var(--rail);">
+            <select class="select" id="logFilterPurpose" style="max-width:170px;">
+              <option value="">全部用途</option>
+              <option value="development">开发实现</option>
+              <option value="project-audit">项目审计</option>
+              <option value="rework">返工修复</option>
+            </select>
+            <select class="select" id="logFilterMode" style="max-width:150px;">
+              <option value="">全部模式</option>
+              <option value="rule">规则路由</option>
+              <option value="agent">Agent 决策</option>
+              <option value="manual">手动指定</option>
+            </select>
+            <button class="btn" id="logRefreshBtn" type="button">刷新</button>
+          </div>
+          <div style="flex:1;overflow:auto;">
+            <table class="log-table">
+              <thead>
+                <tr><th>时间</th><th>项目</th><th>用途</th><th>难度</th><th>模式</th><th>CLI / 模型</th><th>耗时</th></tr>
+              </thead>
+              <tbody id="logTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  // ===== 模拟真实数据结构：清晰区分 全局默认 / 项目覆盖 / 本机浏览器偏好 =====
+  const ADAPTERS = {
+    codex: {
+      name: 'Codex CLI',
+      installed: true,
+      defaultPerm: 'workspace-write',
+      perms: [
+        { v: '', l: '跟随 CLI 默认（workspace-write）' },
+        { v: 'read-only', l: '只读模式（read-only）' },
+        { v: 'workspace-write', l: '工作区写入（workspace-write）' },
+        { v: 'danger-full-access', l: '⚠ 完全访问（danger-full-access）' },
+      ],
+      models: ['gpt-5.4', 'gpt-5.3-codex', 'o3', 'o4-mini'],
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+    },
+    claude: {
+      name: 'Claude Code',
+      installed: true,
+      defaultPerm: 'acceptEdits',
+      perms: [
+        { v: '', l: '跟随 CLI 默认（acceptEdits）' },
+        { v: 'plan', l: '仅规划（plan）' },
+        { v: 'acceptEdits', l: '自动接受编辑（acceptEdits）' },
+        { v: 'bypassPermissions', l: '⚠ 跳过权限（bypassPermissions）' },
+      ],
+      models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'],
+      efforts: ['low', 'medium', 'high', 'max'],
+    },
+    kimi: {
+      name: 'Kimi CLI',
+      installed: true,
+      defaultPerm: 'default',
+      perms: [
+        { v: '', l: '跟随 CLI 默认' },
+        { v: 'default', l: '标准确认（default）' },
+        { v: 'auto', l: '⚠ 全自动放行（auto）' },
+      ],
+      models: ['kimi-k2-thinking', 'kimi-k2-0905'],
+      efforts: [],
+    },
+    opencode: {
+      name: 'OpenCode',
+      installed: false,
+      defaultPerm: 'default',
+      perms: [
+        { v: '', l: '跟随 CLI 默认' },
+        { v: 'default', l: '标准确认（default）' },
+        { v: 'auto', l: '⚠ 全自动（auto）' },
+      ],
+      models: ['gemini-2.5-pro', 'deepseek-r1'],
+      efforts: ['low', 'medium', 'high'],
+    },
+  };
+
+  const PURPOSES = [
+    { key: 'development', label: '开发实现', hint: '拖入开发中后的编码执行' },
+    { key: 'rework', label: '返工修复', hint: '评论触发的代码返工' },
+    { key: 'project-audit', label: '项目审计', hint: '多模型审查的 audit 角色' },
+    { key: 'audit-arbiter', label: '审查仲裁', hint: '多模型审查的 arbiter 角色' },
+    { key: 'document-edit', label: '文档批改', hint: '文档审阅卡的评论批改' },
+    { key: 'requirement-draft', label: '需求成文', hint: '需求讨论整理为规格' },
+    { key: 'task-split', label: '拆任务', hint: '把功能拆成任务卡' },
+    { key: 'memo-digest', label: '备忘分析', hint: '备忘卡的内容分析' },
+  ];
+
+  const DIFFICULTIES = [
+    { key: 'light', label: '轻量', hint: '单文件、无验收清单、历史无返工' },
+    { key: 'standard', label: '标准', hint: '多文件、有 checklist、常规返工' },
+    { key: 'heavy', label: '重型', hint: '跨模块、历史返工 ≥ 1、允许拆 worker' },
+  ];
+
+  const ROLE_TEMPLATES = {
+    'solo.execute': { label: '独立执行 (solo.execute)', group: '执行角色', body: '请严格遵守变更范围完成 {{card.title}}。\n\n验收标准：\n{{acceptance}}\n\n项目上下文：\n{{context}}' },
+    'lead.analyze': { label: '制定计划 (lead.analyze)', group: '任务规划', body: '只读分析 {{card.title}}，给出精确文件范围、步骤依赖与验收命令。\n\n{{acceptance}}\n{{context}}' },
+    'lead.review': { label: '审查变更 (lead.review)', group: '审查交接', body: '对照 {{acceptance}} 审查实际 diff 与测试结果，给出客观文件证据。\n\n目标：{{card.title}}\n{{context}}' },
+    'worker.frontend': { label: '前端开发 (worker.frontend)', group: '执行角色', body: '复用现有设计变量与组件完成 {{card.title}}。\n\n{{acceptance}}\n{{context}}' },
+    'worker.backend': { label: '后端开发 (worker.backend)', group: '执行角色', body: '保持接口校验与错误码口径一致，完成 {{card.title}}。\n\n{{acceptance}}\n{{context}}' },
+  };
+
+  // 全局默认配置
+  const globalConfig = {
+    // CLI 与模型
+    defaultAdapter: 'codex',
+    cliProfiles: {
+      codex: { model: 'gpt-5.4', permissionMode: 'workspace-write', effort: 'high' },
+      claude: { model: 'claude-sonnet-4-6', permissionMode: 'acceptEdits', effort: 'medium' },
+      kimi: { model: 'kimi-k2-thinking', permissionMode: '', effort: '' },
+      opencode: { model: '', permissionMode: '', effort: '' },
+    },
+    masterAdapter: 'claude',
+    masterModel: 'claude-opus-4-6',
+    purposeRoutings: {
+      development: { adapter: 'codex', model: 'gpt-5.4' },
+      rework: { adapter: 'codex', model: 'gpt-5.4' },
+      'project-audit': { adapter: 'claude', model: 'claude-opus-4-6' },
+      'audit-arbiter': { adapter: 'claude', model: 'claude-sonnet-4-6' },
+    },
+    difficultyConfigs: {
+      light: { adapter: 'codex', model: 'o4-mini', timeoutMinutes: 20 },
+      standard: { adapter: 'codex', model: 'gpt-5.4', timeoutMinutes: 45 },
+      heavy: { adapter: 'claude', model: 'claude-opus-4-6', timeoutMinutes: 90 },
+    },
+
+    // 提示词与习惯
+    autoLoadRepoRules: true,
+    autoInjectEnvironment: true,
+    systemPrompt: '- 全程使用简体中文输出（思考、排查、结论与提交说明均用中文）。\n- 修改代码前先核实仓库真实实现与调用链，禁止臆断。\n- 仅运行 package.json 中已存在的脚本做验证，改动尽量聚焦最小影响面。',
+    promptProfiles: [
+      { id: 'p1', name: 'Vue 3 / Nuxt 开发习惯', enabled: true, matchDeps: 'vue, nuxt', matchFiles: 'nuxt.config.ts', content: '- Vue 组件统一使用 <script setup lang="ts"> 与 Composition API。\n- 优先复用已有设计 token 与基础组件。' },
+      { id: 'p2', name: 'Prisma 数据库习惯', enabled: true, matchDeps: 'prisma, @prisma/client', matchFiles: 'prisma/schema.prisma', content: '- 严禁执行 prisma migrate reset 或清空本地数据。\n- 修改 schema 后同步核对脱敏与接口返回值。' },
+    ],
+
+    // 编排与验收
+    orchestrationEnabled: true,
+    execMode: 'auto',
+    approval: 'conditional',
+    conditions: ['敏感路径', '跨模块', '并行步骤'],
+    orchestrationMaxWorkers: 3,
+    timeoutMinutes: 60, // 单一口径！不再分成“组超时”与“整卡时限”两处打架
+    commandSeconds: 600,
+    maxRework: 2,
+    reviewRework: 'auto',
+    batchFailure: 'continue',
+    selfCheck: 'light',
+    testScope: 'related',
+    testEnvironment: 'temporary',
+    install: true,
+    installPolicy: 'cached',
+    dailyTokenLimit: 2000000,
+    overLimitBehavior: 'warn',
+
+    // Git 与工作树
+    branchMergeTiming: 'on-acceptance',
+    branchMergeMethod: 'rebase-merge',
+    branchMergeCleanup: 'keep',
+    gitSplitGranularity: 'feature',
+    worktreeMode: 'confirm',
+    poolSize: 1,
+    maxSize: 3,
+    gitGuideDismissed: false,
+    gitAutoCommitNonWorktree: false,
+    gitCommitTemplate: '{type}({scope}): {title}',
+
+    // 外观与终端（区分本机浏览器偏好 vs 服务端同步）
+    boardMode: 'development',
+    density: 'standard',
+    columnWidth: 'md',
+    preferredFont: '',
+    terminalFontFamily: 'JetBrains Mono',
+    terminalFontSize: 12.5,
+    terminalLineHeight: 1.35,
+    terminalCursorStyle: 'block',
+    terminalCursorBlink: true,
+
+    // 安全与令牌
+    allowDangerousPermissionModes: false,
+    tokens: [
+      { id: 'tk-1', label: '手机端 Safari', scopes: ['read', 'approve'], createdAt: '2026-12-10', lastUsedAt: '2026-12-25', revoked: false },
+      { id: 'tk-2', label: '本地 CLI 脚本', scopes: ['read', 'write', 'terminal'], createdAt: '2026-11-18', lastUsedAt: '2026-12-26', revoked: false },
+    ],
+  };
+
+  // 项目覆盖层（只存与全局不同的覆盖字段！）
+  const projectOverrides = {
+    cookbook: {
+      defaultAdapter: 'claude',
+      approval: 'always',
+      timeoutMinutes: 45,
+      gitSplitGranularity: 'task',
+    },
+    musicplayer: {
+      execMode: 'Solo',
+      branchMergeMethod: 'ff-only',
+    },
+    beads: {},
+  };
+
+  // 可被项目覆盖的字段白名单
+  const PROJECT_OVERRIDABLE = new Set([
+    'defaultAdapter', 'masterAdapter', 'masterModel',
+    'orchestrationEnabled', 'execMode', 'approval', 'orchestrationMaxWorkers',
+    'timeoutMinutes', 'commandSeconds', 'maxRework', 'reviewRework', 'batchFailure',
+    'selfCheck', 'testScope', 'testEnvironment', 'install', 'installPolicy',
+    'branchMergeTiming', 'branchMergeMethod', 'branchMergeCleanup',
+    'gitSplitGranularity', 'worktreeMode', 'poolSize', 'maxSize',
+    'gitAutoCommitNonWorktree', 'gitCommitTemplate',
+  ]);
+
+  const CATEGORIES = [
+    {
+      id: 'cli', group: 1, label: 'CLI 与模型',
+      desc: '独立配置每个 CLI 的模型、权限与思考强度；无需切换全局默认 CLI 即可调整任意工具。',
+      anchors: [['#sec-default-cli', '默认与单 CLI 配置'], ['#sec-purpose-route', '用途路由'], ['#sec-diff-route', '难度档路由']],
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>',
+    },
+    {
+      id: 'prompts', group: 1, label: '提示词与习惯',
+      desc: '统一管理系统提示词、技术栈自动模板与协同角色模板，清晰呈现注入顺序。',
+      anchors: [['#sec-prompt-auto', '自动注入'], ['#sec-prompt-global', '全局系统提示词'], ['#sec-prompt-profiles', '技术栈模板'], ['#sec-prompt-roles', '角色模板']],
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    },
+    {
+      id: 'orchestration', group: 1, label: '编排与验收',
+      desc: '收口编排总控、审批闸门、统一超时口径与自动验收环境（不再重复分散在两处弹窗）。',
+      anchors: [['#sec-orch-core', '总控与审批'], ['#sec-orch-verify', '批次与验收环境'], ['#sec-orch-limits', '时限与预算']],
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+    },
+    {
+      id: 'git', group: 2, label: 'Git 与工作树',
+      desc: '统一管理分支合并策略、工作树拆分与槽位池、非隔离自动提交与提交模板。',
+      anchors: [['#sec-git-merge', '合并策略'], ['#sec-git-worktree', '工作树与槽位'], ['#sec-git-commit', '自动提交']],
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
+    },
+    {
+      id: 'appearance', group: 2, label: '外观与终端',
+      desc: '清晰区分「仅本机浏览器」与「全局同步」偏好，终端字体与光标调整实时可见。',
+      anchors: [['#sec-ui-board', '看板与界面'], ['#sec-ui-terminal', '终端外观与预览']],
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    },
+    {
+      id: 'security', group: 2, label: '安全与令牌',
+      desc: '高风险无沙箱权限总闸、局域网/移动端 API 访问令牌与当前登录会话管理。',
+      anchors: [['#sec-sec-perm', '权限安全闸门'], ['#sec-sec-tokens', 'API 访问令牌']],
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    },
+  ];
+
+  const SEARCH_INDEX = [
+    { key: 'defaultAdapter', cat: 'cli', title: '全局默认 CLI Agent', desc: '未显式指定或命中路由时的默认执行器', keywords: 'cli agent adapter codex claude 默认' },
+    { key: 'cliProfiles', cat: 'cli', title: '单 CLI 模型 / 权限 / 思考强度', desc: '为 Codex、Claude、Kimi 等分别独立配置参数', keywords: '模型 model 权限 permission 思考强度 effort claude codex' },
+    { key: 'masterAdapter', cat: 'cli', title: '主 Agent（Lead）CLI 与模型', desc: '负责拆解与分派的主控 Agent', keywords: 'master lead 主控 编排 路由' },
+    { key: 'purposeRoutings', cat: 'cli', title: '用途路由表', desc: '按开发/返工/审计/文档等用途分配 CLI 与模型', keywords: '用途 路由 audit 审计 返工 文档' },
+    { key: 'difficultyConfigs', cat: 'cli', title: '难度档路由', desc: '按轻量 / 标准 / 重型任务分配模型与超时', keywords: '难度 light standard heavy' },
+    { key: 'autoLoadRepoRules', cat: 'prompts', title: '自动读取 AGENTS.md / CLAUDE.md', desc: '统一注入所有 CLI', keywords: 'agents claude 规则 仓库 提示词' },
+    { key: 'systemPrompt', cat: 'prompts', title: '全局系统提示词', desc: '所有项目默认注入的个人开发习惯', keywords: '系统 提示词 prompt 习惯' },
+    { key: 'promptProfiles', cat: 'prompts', title: '技术栈自动匹配模板', desc: '按依赖或特征文件自动注入 Vue/Prisma 等规范', keywords: '技术栈 vue nuxt prisma 模板' },
+    { key: 'roleTemplates', cat: 'prompts', title: '协同角色模板', desc: '管理 solo.execute、lead.analyze、lead.review 等模板', keywords: '角色 模板 solo lead worker 提示词' },
+    { key: 'orchestrationEnabled', cat: 'orchestration', title: '启用编排模式', desc: '按 Solo 或 Lead 协同执行开发卡', keywords: '编排 协同 solo lead' },
+    { key: 'approval', cat: 'orchestration', title: '计划审批策略', desc: '按风险审批 / 始终审批 / 仅受限 CLI', keywords: '审批 风险 敏感路径' },
+    { key: 'timeoutMinutes', cat: 'orchestration', title: '整卡与单条命令超时', desc: '统一超时口径与并发验收上限', keywords: '超时 timeout 分钟 秒 预算 token' },
+    { key: 'testEnvironment', cat: 'orchestration', title: '自动验收与测试环境', desc: '子 Agent 自检、临时测试目录、依赖安装策略', keywords: '验收 测试 环境 依赖 缓存 自检 返工' },
+    { key: 'branchMergeMethod', cat: 'git', title: '分支合并时机与方式', desc: '验收后合并 / 变基合并 / 仅快进 / 源分支清理', keywords: 'git 合并 merge rebase ff 分支' },
+    { key: 'gitSplitGranularity', cat: 'git', title: '工作树拆分维度与槽位池', desc: '按任务卡 / 功能卡 / 文档拆分，控制常驻槽位', keywords: '工作树 worktree 槽位 并行' },
+    { key: 'gitCommitTemplate', cat: 'git', title: '非隔离自动提交与 Commit 模板', desc: '自定义 {type}({scope}): {title}', keywords: 'commit 提交 模板 自动提交' },
+    { key: 'boardMode', cat: 'appearance', title: '看板模式 / 卡片密度 / 列宽', desc: '仅本机浏览器生效的看板布局偏好', keywords: '看板 紧凑 标准 列宽 卡片 大小 外观' },
+    { key: 'preferredFont', cat: 'appearance', title: '界面字体', desc: '优先使用本机已安装字体', keywords: '字体 font 界面' },
+    { key: 'terminalFontFamily', cat: 'appearance', title: '终端字体 / 字号 / 行高 / 光标', desc: '带实时终端画面预览', keywords: '终端 terminal 字号 行高 光标 闪烁' },
+    { key: 'allowDangerousPermissionModes', cat: 'security', title: '编排允许危险权限档', desc: '控制是否允许无沙箱完全访问模式', keywords: '危险 权限 沙箱 yolo bypass 安全' },
+    { key: 'tokens', cat: 'security', title: 'API 访问令牌', desc: '创建、复制、吊销移动端与局域网令牌', keywords: '令牌 token api 手机 登出 安全' },
+  ];
+
+  // ===== 运行态 =====
+  const initialHash = location.hash.replace(/^#/, '');
+  const state = {
+    scope: 'global',
+    activeCat: CATEGORIES.some(c => c.id === initialHash) ? initialHash : 'cli',
+    selectedCliTab: 'codex',
+    selectedRoleKey: 'solo.execute',
+    expandedProfileId: 'p1',
+    search: '',
+    systemPromptDraft: globalConfig.systemPrompt,
+    rolePromptDraft: ROLE_TEMPLATES['solo.execute'].body,
+    lastUndo: null,
+    issuedToken: null,
+    logs: [
+      { time: '16:20:14', project: 'cookbook', purpose: 'project-audit', diff: 'heavy', mode: 'rule', adapter: 'claude', model: 'claude-opus-4-6', ms: 18 },
+      { time: '16:12:03', project: 'musicplayer', purpose: 'development', diff: 'standard', mode: 'rule', adapter: 'codex', model: 'gpt-5.4', ms: 9 },
+      { time: '15:54:41', project: 'beads', purpose: 'rework', diff: 'light', mode: 'agent', adapter: 'codex', model: 'o4-mini', ms: 412 },
+      { time: '15:21:09', project: 'cookbook', purpose: 'document-edit', diff: 'light', mode: 'manual', adapter: 'claude', model: 'claude-sonnet-4-6', ms: 4 },
+    ],
+  };
+
+  // ===== 读取与写入（自动处理继承与单字段增量更新） =====
+  function getVal(key) {
+    if (state.scope !== 'global' && PROJECT_OVERRIDABLE.has(key)) {
+      const ov = projectOverrides[state.scope];
+      if (ov && key in ov) return ov[key];
+    }
+    return globalConfig[key];
+  }
+
+  function isOverridden(key) {
+    return state.scope !== 'global' && PROJECT_OVERRIDABLE.has(key) && key in (projectOverrides[state.scope] || {});
+  }
+
+  function countOverrides(scope = state.scope) {
+    if (scope === 'global') return 0;
+    return Object.keys(projectOverrides[scope] || {}).length;
+  }
+
+  function setVal(key, value, label) {
+    const scope = state.scope;
+    const prevExisted = scope === 'global' ? true : key in projectOverrides[scope];
+    const prevVal = scope === 'global' ? globalConfig[key] : projectOverrides[scope][key];
+
+    if (scope === 'global') {
+      globalConfig[key] = value;
+    } else if (PROJECT_OVERRIDABLE.has(key)) {
+      projectOverrides[scope][key] = value;
+    } else {
+      showToast('该项为全局配置，请切回「全局默认」修改');
+      return;
+    }
+
+    state.lastUndo = {
+      label: label || key,
+      restore: () => {
+        if (scope === 'global') globalConfig[key] = prevVal;
+        else if (prevExisted) projectOverrides[scope][key] = prevVal;
+        else delete projectOverrides[scope][key];
+      },
+    };
+    markSaved(label || key);
+    renderAll();
+  }
+
+  function clearOverride(key, label) {
+    if (state.scope === 'global') return;
+    const scope = state.scope;
+    const prevVal = projectOverrides[scope][key];
+    delete projectOverrides[scope][key];
+    state.lastUndo = {
+      label: `恢复「${label}」继承`,
+      restore: () => { projectOverrides[scope][key] = prevVal; },
+    };
+    markSaved(`已恢复「${label}」继承全局`);
+    renderAll();
+  }
+
+  let statusTimer = null;
+  function markSaved(label) {
+    const dot = document.getElementById('statusDot');
+    const txt = document.getElementById('statusText');
+    const undo = document.getElementById('undoBtn');
+    dot.classList.remove('idle');
+    txt.textContent = `✓ 已增量保存「${label}」· 刚刚`;
+    undo.hidden = !state.lastUndo;
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      dot.classList.add('idle');
+      txt.textContent = '所有常规修改已同步 · 仅提交变更字段';
+    }, 3500);
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+  }
+
+  // ===== 辅助构建器 =====
+  function esc(str) {
+    return String(str ?? '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
+  }
+
+  function scopeBadgeHtml(key, label, isLocal = false) {
+    if (isLocal) return `<span class="tag tag-local">仅本机浏览器</span>`;
+    if (state.scope === 'global') return '';
+    if (!PROJECT_OVERRIDABLE.has(key)) return `<span class="tag tag-inherit">仅全局生效</span>`;
+    if (isOverridden(key)) {
+      return `<span class="tag tag-override">已覆盖</span><button type="button" class="reset-link" data-reset-key="${key}" data-reset-label="${esc(label)}">恢复继承</button>`;
+    }
+    return `<span class="tag tag-inherit">继承自全局</span>`;
+  }
+
+  function rowClass(key, extra = '') {
+    const ov = isOverridden(key) ? 'overridden' : '';
+    const locked = state.scope !== 'global' && !PROJECT_OVERRIDABLE.has(key) ? 'global-locked' : '';
+    return `setting-row ${extra} ${ov} ${locked}`.trim();
+  }
+
+  function lockAttr(key) {
+    return state.scope !== 'global' && !PROJECT_OVERRIDABLE.has(key) ? 'disabled' : '';
+  }
+
+  // ===== 渲染导航 =====
+  function renderNav() {
+    const g1 = document.getElementById('navGroup1');
+    const g2 = document.getElementById('navGroup2');
+    const scopeBadge = document.getElementById('scopeBadge');
+    const resetScopeBtn = document.getElementById('resetScopeBtn');
+    const ovCount = countOverrides();
+
+    if (state.scope === 'global') {
+      scopeBadge.textContent = '全局默认';
+      scopeBadge.classList.remove('is-project');
+      resetScopeBtn.hidden = true;
+    } else {
+      scopeBadge.textContent = ovCount > 0 ? `覆盖 ${ovCount} 项` : '全继承';
+      scopeBadge.classList.add('is-project');
+      resetScopeBtn.hidden = ovCount === 0;
+    }
+
+    const renderItem = c => {
+      const active = !state.search && state.activeCat === c.id ? 'active' : '';
+      let badge = '';
+      if (c.id === 'security' && globalConfig.allowDangerousPermissionModes) {
+        badge = `<span class="nav-pill" style="background:var(--danger-soft);color:var(--danger);">已开高危</span>`;
+      } else if (c.id === 'prompts') {
+        badge = `<span class="nav-pill muted">${globalConfig.promptProfiles.length} 模板</span>`;
+      }
+      return `<button type="button" class="nav-item ${active}" data-cat="${c.id}">${c.icon}<span>${c.label}</span>${badge}</button>`;
+    };
+
+    g1.innerHTML = CATEGORIES.filter(c => c.group === 1).map(renderItem).join('');
+    g2.innerHTML = CATEGORIES.filter(c => c.group === 2).map(renderItem).join('');
+  }
+
+  // ===== 渲染头部 =====
+  function renderHeader() {
+    const titleEl = document.getElementById('sectionTitle');
+    const descEl = document.getElementById('sectionDesc');
+    const anchorEl = document.getElementById('anchorBar');
+    const ovTag = document.getElementById('headerOverrideCount');
+
+    if (state.search.trim()) {
+      titleEl.textContent = `搜索结果：「${state.search.trim()}」`;
+      descEl.textContent = '跨全部 6 个分类实时检索，点击标签可直接跳转对应分区修改。';
+      anchorEl.innerHTML = '';
+      ovTag.hidden = true;
+      return;
+    }
+
+    const cat = CATEGORIES.find(c => c.id === state.activeCat);
+    titleEl.textContent = cat.label;
+    descEl.textContent = cat.desc;
+    anchorEl.innerHTML = cat.anchors.map(([href, text]) => `<button type="button" class="anchor-pill" data-jump="${href}">${text}</button>`).join('');
+
+    const ovCount = countOverrides();
+    if (state.scope !== 'global' && ovCount > 0) {
+      ovTag.textContent = `项目 ${state.scope} 已覆盖 ${ovCount} 项`;
+      ovTag.hidden = false;
+    } else {
+      ovTag.hidden = true;
+    }
+  }
+
+  // ===== 各分区渲染 =====
+  function renderScopeBanner() {
+    if (state.scope === 'global') return '';
+    return `
+      <div class="scope-banner">
+        <div>当前正在编辑项目 <strong>${esc(state.scope)}</strong> 的专属配置：未改动项自动继承全局，改动项以绿色左侧标示。</div>
+        <button type="button" class="scope-banner-btn" id="backToGlobalBtn">切回全局默认</button>
+      </div>`;
+  }
+
+  function renderCliSection() {
+    const defAdapter = getVal('defaultAdapter');
+    const sel = state.selectedCliTab;
+    const meta = ADAPTERS[sel];
+    const prof = globalConfig.cliProfiles[sel];
+    const masterAdapter = getVal('masterAdapter');
+    const masterModels = ADAPTERS[masterAdapter || defAdapter]?.models || [];
+
+    return `
+      ${renderScopeBanner()}
+      <section class="card" id="sec-default-cli">
+        <div class="card-head">
+          <div class="card-head-text">
+            <h3>默认 CLI 与单工具独立配置</h3>
+            <p>上方决定全局兜底 CLI；下方可自由切换并配置任意 CLI 的模型、权限与思考强度，不再强迫切换默认 CLI。</p>
+          </div>
+        </div>
+        <div class="card-body padded">
+          <div class="${rowClass('defaultAdapter')}" style="padding-top:2px;">
+            <div class="setting-meta">
+              <div class="setting-title-line">
+                <span class="setting-title">兜底默认 CLI Agent</span>
+                ${scopeBadgeHtml('defaultAdapter', '默认 CLI Agent')}
+              </div>
+              <p class="setting-desc">优先级：卡片既有会话 &gt; 手动指定 &gt; 用途/难度路由 &gt; 此默认值。</p>
+            </div>
+            <div class="setting-control">
+              <select class="select" data-bind="defaultAdapter" data-label="默认 CLI Agent">
+                ${Object.entries(ADAPTERS).map(([k, a]) => `<option value="${k}" ${defAdapter === k ? 'selected' : ''}>${a.name}${a.installed ? '' : '（未检测到本机安装）'}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <!-- 按 CLI 独立配置（核心体验修复点！） -->
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13px;">按 CLI 独立配置默认参数</strong>
+              <span style="font-size:11.5px;color:var(--ink-muted);">切换标签仅查看/编辑该 CLI，不会改变上方的全局默认 CLI</span>
+            </div>
+            <div class="cli-pills" style="margin-bottom:12px;">
+              ${Object.entries(ADAPTERS).map(([k, a]) => `
+                <button type="button" class="cli-pill ${sel === k ? 'active' : ''}" data-cli-tab="${k}">
+                  <span class="cli-status-dot" style="background:${a.installed ? 'var(--accent)' : '#cbd5e1'};"></span>
+                  <span>${a.name}</span>
+                  ${defAdapter === k ? '<span class="default-mark">当前默认</span>' : ''}
+                </button>`).join('')}
+            </div>
+
+            <div class="cli-config-panel">
+              <div class="setting-row wide-control">
+                <div class="setting-meta">
+                  <div class="setting-title-line">
+                    <span class="setting-title">${meta.name} 默认模型</span>
+                    <button type="button" class="btn sm" id="refreshModelsBtn">↻ 刷新模型列表</button>
+                  </div>
+                  <p class="setting-desc">支持下拉直选已探测模型，也可直接输入自定义模型 ID（留空跟随 CLI 默认）。</p>
+                </div>
+                <div class="setting-control">
+                  <input class="input mono" list="models-${sel}" id="cliModelInput" value="${esc(prof.model)}" placeholder="跟随 ${meta.name} 默认模型" />
+                  <datalist id="models-${sel}">
+                    ${meta.models.map(m => `<option value="${m}"></option>`).join('')}
+                  </datalist>
+                </div>
+              </div>
+
+              <div class="setting-row wide-control">
+                <div class="setting-meta">
+                  <div class="setting-title-line"><span class="setting-title">${meta.name} 默认权限模式</span></div>
+                  <p class="setting-desc">未显式指定权限的新执行使用此档位，按 CLI 独立记住。</p>
+                </div>
+                <div class="setting-control">
+                  <select class="select" id="cliPermSelect">
+                    ${meta.perms.map(p => `<option value="${p.v}" ${prof.permissionMode === p.v ? 'selected' : ''}>${p.l}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+
+              <div class="setting-row wide-control">
+                <div class="setting-meta">
+                  <div class="setting-title-line"><span class="setting-title">${meta.name} 默认思考强度</span></div>
+                  <p class="setting-desc">${meta.efforts.length ? `支持档位：${meta.efforts.join(' / ')}` : `${meta.name} 暂不支持通过命令行参数指定思考强度。`}</p>
+                </div>
+                <div class="setting-control">
+                  ${meta.efforts.length ? `
+                    <div class="segmented" id="cliEffortSeg">
+                      <button type="button" data-effort="" class="${prof.effort === '' ? 'active' : ''}">默认</button>
+                      ${meta.efforts.map(e => `<button type="button" data-effort="${e}" class="${prof.effort === e ? 'active' : ''}">${e}</button>`).join('')}
+                    </div>` : `<span style="font-size:12px;color:var(--ink-muted);">不可配置</span>`}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-purpose-route">
+        <div class="card-head">
+          <div class="card-head-text">
+            <h3>主控 Agent 与用途路由</h3>
+            <p>已合并原“主 Agent”与协同“Lead 角色”，且路由表的模型框直接复用各 CLI 的候选模型列表。</p>
+          </div>
+        </div>
+        <div class="card-body padded">
+          <div class="${rowClass('masterAdapter', 'wide-control')}" style="padding-top:0;">
+            <div class="setting-meta">
+              <div class="setting-title-line">
+                <span class="setting-title">主控 Agent（Lead / 拆解与分派）</span>
+                ${scopeBadgeHtml('masterAdapter', '主控 Agent')}
+              </div>
+              <p class="setting-desc">负责任务分诊、计划制定与变更审查，不直接建卡或绕过状态机。</p>
+            </div>
+            <div class="setting-control" style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:8px;">
+              <select class="select" data-bind="masterAdapter" data-label="主控 CLI">
+                <option value="">跟随默认</option>
+                ${Object.entries(ADAPTERS).map(([k, a]) => `<option value="${k}" ${masterAdapter === k ? 'selected' : ''}>${a.name}</option>`).join('')}
+              </select>
+              <input class="input mono" list="master-models" data-bind-input="masterModel" data-label="主控模型" value="${esc(getVal('masterModel'))}" placeholder="选择或输入模型" />
+              <datalist id="master-models">${masterModels.map(m => `<option value="${m}"></option>`).join('')}</datalist>
+            </div>
+          </div>
+
+          <div style="overflow-x:auto;">
+            <table class="route-grid">
+              <thead>
+                <tr><th style="width:36%;">执行用途</th><th style="width:28%;">指定 CLI</th><th>指定模型（支持下拉联想）</th></tr>
+              </thead>
+              <tbody>
+                ${PURPOSES.map(p => {
+                  const r = globalConfig.purposeRoutings[p.key] || { adapter: '', model: '' };
+                  const opts = ADAPTERS[r.adapter]?.models || [];
+                  return `
+                    <tr>
+                      <td class="route-name"><strong>${p.label}</strong><small>${p.hint}</small></td>
+                      <td>
+                        <select class="select" data-purpose-adapter="${p.key}">
+                          <option value="">不覆盖（走难度/默认）</option>
+                          ${Object.entries(ADAPTERS).map(([k, a]) => `<option value="${k}" ${r.adapter === k ? 'selected' : ''}>${a.name}</option>`).join('')}
+                        </select>
+                      </td>
+                      <td>
+                        <input class="input mono" list="pm-${p.key}" data-purpose-model="${p.key}" value="${esc(r.model)}" ${r.adapter ? '' : 'disabled'} placeholder="${r.adapter ? 'CLI 默认模型（点击可选）' : '请先选择 CLI'}" />
+                        <datalist id="pm-${p.key}">${opts.map(m => `<option value="${m}"></option>`).join('')}</datalist>
+                      </td>
+                    </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-diff-route">
+        <div class="card-head">
+          <div class="card-head-text">
+            <h3>难度档兜底路由</h3>
+            <p>当用途未单独覆盖时，按规则自动评估的复杂度选择模型与独立超时。</p>
+          </div>
+        </div>
+        <div class="card-body padded">
+          <table class="route-grid">
+            <thead>
+              <tr><th style="width:34%;">难度档位</th><th style="width:24%;">CLI</th><th style="width:26%;">模型</th><th>超时（分）</th></tr>
+            </thead>
+            <tbody>
+              ${DIFFICULTIES.map(d => {
+                const c = globalConfig.difficultyConfigs[d.key] || { adapter: '', model: '', timeoutMinutes: '' };
+                const opts = ADAPTERS[c.adapter]?.models || [];
+                return `
+                  <tr>
+                    <td class="route-name"><strong>${d.label}</strong><small>${d.hint}</small></td>
+                    <td>
+                      <select class="select" data-diff-adapter="${d.key}">
+                        <option value="">不覆盖</option>
+                        ${Object.entries(ADAPTERS).map(([k, a]) => `<option value="${k}" ${c.adapter === k ? 'selected' : ''}>${a.name}</option>`).join('')}
+                      </select>
+                    </td>
+                    <td>
+                      <input class="input mono" list="dm-${d.key}" data-diff-model="${d.key}" value="${esc(c.model)}" ${c.adapter ? '' : 'disabled'} placeholder="${c.adapter ? '默认模型' : '先选 CLI'}" />
+                      <datalist id="dm-${d.key}">${opts.map(m => `<option value="${m}"></option>`).join('')}</datalist>
+                    </td>
+                    <td>
+                      <input class="input" type="number" min="1" max="1440" data-diff-timeout="${d.key}" value="${c.timeoutMinutes ?? ''}" placeholder="默认" />
+                    </td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderPromptsSection() {
+    const sysDirty = state.systemPromptDraft !== globalConfig.systemPrompt;
+    const roleObj = ROLE_TEMPLATES[state.selectedRoleKey];
+    const roleDirty = state.rolePromptDraft !== roleObj.body;
+    const reqVars = ['{{card.title}}', '{{acceptance}}', '{{context}}'];
+    const missingVars = reqVars.filter(v => !state.rolePromptDraft.includes(v));
+
+    return `
+      ${renderScopeBanner()}
+      <div class="pipeline-strip" aria-label="提示词注入顺序">
+        <span style="font-weight:600;color:var(--ink-sec);margin-right:2px;">注入顺序：</span>
+        <span class="pipe-step"><span class="num">1</span>全局系统提示词</span>
+        <span class="pipe-arrow">→</span>
+        <span class="pipe-step"><span class="num">2</span>技术栈自动模板</span>
+        <span class="pipe-arrow">→</span>
+        <span class="pipe-step"><span class="num">3</span>仓库规则 & 环境</span>
+        <span class="pipe-arrow">→</span>
+        <span class="pipe-step"><span class="num">4</span>协同角色模板</span>
+      </div>
+
+      <section class="card" id="sec-prompt-auto">
+        <div class="card-head">
+          <div class="card-head-text"><h3>上下文自动注入</h3><p>让不同 CLI 共享同一套仓库规范与本机环境事实，减少反复试错。</p></div>
+        </div>
+        <div class="card-body">
+          <div class="setting-row">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">自动读取仓库根目录 AGENTS.md / CLAUDE.md</span></div>
+              <p class="setting-desc">统一注入 Claude / Codex / Kimi，避免各 CLI 各自为政。</p>
+            </div>
+            <div class="setting-control align-end">
+              <button type="button" class="switch" role="switch" aria-checked="${globalConfig.autoLoadRepoRules}" data-toggle="autoLoadRepoRules" data-label="自动读取仓库规则"></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">自动探测并注入运行环境画像</span></div>
+              <p class="setting-desc">零 LLM 耗时探测 OS、换行符（LF/CRLF）、包管理器与 package.json 实际脚本。</p>
+            </div>
+            <div class="setting-control align-end">
+              <button type="button" class="switch" role="switch" aria-checked="${globalConfig.autoInjectEnvironment}" data-toggle="autoInjectEnvironment" data-label="自动注入运行环境"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-prompt-global">
+        <div class="card-head">
+          <div class="card-head-text"><h3>全局系统提示词</h3><p>长文本编辑采用显式「保存」，避免编辑到一半失焦误提交。</p></div>
+          <button type="button" class="btn sm" id="insertRecommendedBtn">+ 插入推荐中文基线</button>
+        </div>
+        <div class="card-body padded">
+          <textarea class="textarea" id="systemPromptArea" rows="5" placeholder="写下适用于所有项目的个人开发习惯与硬约束（支持 Markdown）…">${esc(state.systemPromptDraft)}</textarea>
+          <div class="editor-footer">
+            <div id="sysPromptStatus">
+              ${sysDirty ? `<span class="dirty-dot">有未保存的编辑</span>` : `已保存 · ${state.systemPromptDraft.length} 字符（约 ${Math.ceil(state.systemPromptDraft.length / 3)} tokens）`}
+            </div>
+            <div class="editor-actions">
+              <button type="button" class="btn ghost sm" id="discardSysPromptBtn" ${sysDirty ? '' : 'disabled'}>放弃改动</button>
+              <button type="button" class="btn primary sm" id="saveSysPromptBtn" ${sysDirty ? '' : 'disabled'}>保存提示词</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-prompt-profiles">
+        <div class="card-head">
+          <div class="card-head-text"><h3>技术栈自动匹配模板</h3><p>命中项目 package.json 依赖或特征文件时自动注入，支持开关启停。</p></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn sm" data-add-profile="vue">+ Vue / Nuxt</button>
+            <button type="button" class="btn sm" data-add-profile="prisma">+ Prisma</button>
+            <button type="button" class="btn sm" data-add-profile="custom">+ 自定义</button>
+          </div>
+        </div>
+        <div class="card-body padded">
+          ${globalConfig.promptProfiles.length === 0 ? `<div class="empty-box">暂无技术栈模板，点击右上角快速添加。</div>` : globalConfig.promptProfiles.map(p => {
+            const open = state.expandedProfileId === p.id;
+            const chips = [...p.matchDeps.split(/[,，]/), ...p.matchFiles.split(/[,，]/)].map(s => s.trim()).filter(Boolean);
+            return `
+            <div class="profile-card ${open ? '' : 'is-collapsed'}">
+              <div class="profile-head">
+                <button type="button" class="switch" role="switch" aria-checked="${p.enabled}" data-prof-toggle="${p.id}" title="启用或停用模板"></button>
+                ${open
+                  ? `<input class="input" style="font-weight:600;flex:1;" value="${esc(p.name)}" data-prof-field="${p.id}:name" placeholder="模板名称" />`
+                  : `<div class="profile-summary-meta"><span class="profile-summary-title">${esc(p.name || '未命名模板')}</span>${chips.length ? chips.map(c => `<span class="profile-match-chip">${esc(c)}</span>`).join('') : '<span class="profile-match-chip">全部项目</span>'}</div>`}
+                <button type="button" class="btn sm" data-prof-expand="${p.id}">${open ? '收起' : '编辑'}</button>
+                <button type="button" class="btn danger sm" data-prof-del="${p.id}">删除</button>
+              </div>
+              ${open ? `
+              <div class="profile-body">
+                <div class="profile-matchers">
+                  <label>匹配依赖（逗号分隔）<input class="input mono" value="${esc(p.matchDeps)}" data-prof-field="${p.id}:matchDeps" placeholder="vue, nuxt" /></label>
+                  <label>匹配文件（逗号分隔）<input class="input mono" value="${esc(p.matchFiles)}" data-prof-field="${p.id}:matchFiles" placeholder="prisma/schema.prisma" /></label>
+                </div>
+                <textarea class="textarea" rows="4" data-prof-field="${p.id}:content" placeholder="命中该项目时自动注入的开发习惯（Markdown）…">${esc(p.content)}</textarea>
+              </div>` : ''}
+            </div>`;
+          }).join('')}
+        </div>
+      </section>
+
+      <section class="card" id="sec-prompt-roles">
+        <div class="card-head">
+          <div class="card-head-text"><h3>协同角色模板（原协同弹窗内）</h3><p>现与全局提示词收口在同一页面，带必需变量校验与版本化保存。</p></div>
+          <select class="select" id="roleTemplateSelect" style="max-width:240px;">
+            ${Object.entries(ROLE_TEMPLATES).map(([k, r]) => `<option value="${k}" ${state.selectedRoleKey === k ? 'selected' : ''}>${r.label}</option>`).join('')}
+          </select>
+        </div>
+        <div class="card-body padded">
+          <div class="var-chips" id="roleVarChips">
+            <span>必需变量（点击插入）：</span>
+            ${reqVars.map(v => `<button type="button" class="var-chip ${missingVars.includes(v) ? 'missing' : ''}" data-insert-var="${v}">${v}</button>`).join('')}
+          </div>
+          <textarea class="textarea mono" id="rolePromptArea" rows="5">${esc(state.rolePromptDraft)}</textarea>
+          <div class="field-feedback err" id="roleMissingErr" ${missingVars.length ? '' : 'hidden'}>${missingVars.length ? `缺少必需变量：${missingVars.join('、')}，补充后方可保存。` : ''}</div>
+          <div class="editor-footer">
+            <div id="roleDirtyStatus">${roleDirty ? `<span class="dirty-dot">角色模板已修改（未保存）</span>` : `当前使用内置/最新已保存版本`}</div>
+            <div class="editor-actions">
+              <button type="button" class="btn ghost sm" id="discardRolePromptBtn" ${roleDirty ? '' : 'disabled'}>放弃</button>
+              <button type="button" class="btn primary sm" id="saveRolePromptBtn" ${roleDirty && !missingVars.length ? '' : 'disabled'}>保存新版本</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderOrchestrationSection() {
+    const approval = getVal('approval');
+    return `
+      ${renderScopeBanner()}
+      <section class="card" id="sec-orch-core">
+        <div class="card-head">
+          <div class="card-head-text"><h3>编排总控与审批策略</h3><p>控制单/多 Agent 执行方式与人工审批闸门。</p></div>
+        </div>
+        <div class="card-body">
+          <div class="${rowClass('orchestrationEnabled')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">启用多 Agent 编排模式</span>${scopeBadgeHtml('orchestrationEnabled', '启用编排模式')}</div>
+              <p class="setting-desc">开启后开发卡按 Solo 或 Lead 分诊执行并走自动验收；关闭则退回传统单 Agent 流。</p>
+            </div>
+            <div class="setting-control align-end">
+              <button type="button" class="switch" role="switch" aria-checked="${getVal('orchestrationEnabled')}" data-toggle="orchestrationEnabled" data-label="启用编排模式"></button>
+            </div>
+          </div>
+
+          <div class="${rowClass('execMode')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">执行分诊模式</span>${scopeBadgeHtml('execMode', '执行分诊模式')}</div>
+              <p class="setting-desc">自动分诊会根据涉及文件数与跨模块程度自动选择 Solo 或 Lead。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="execMode" data-label="执行分诊模式">
+                ${[['auto', '自动分诊'], ['Solo', '始终 Solo'], ['Lead', '始终 Lead']].map(([v, l]) => `<button type="button" data-val="${v}" class="${getVal('execMode') === v ? 'active' : ''}">${l}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('approval')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">开发计划审批</span>${scopeBadgeHtml('approval', '计划审批策略')}</div>
+              <p class="setting-desc">控制开始写代码前是否需人工批准计划，独立于 CLI 执行权限。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="approval" data-label="计划审批策略">
+                ${[['conditional', '按风险审批'], ['always', '始终审批'], ['never', '仅受限 CLI']].map(([v, l]) => `<button type="button" data-val="${v}" class="${approval === v ? 'active' : ''}">${l}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+
+          ${approval === 'conditional' ? `
+            <div class="checkbox-row">
+              <span style="font-size:12px;font-weight:600;color:var(--ink-sec);">触发人工审批的高风险条件：</span>
+              ${['敏感路径', '跨模块', '并行步骤'].map(cond => `
+                <label><input type="checkbox" data-cond="${cond}" ${globalConfig.conditions.includes(cond) ? 'checked' : ''} /> ${cond}</label>`).join('')}
+            </div>` : ''}
+        </div>
+      </section>
+
+      <section class="card" id="sec-orch-verify">
+        <div class="card-head">
+          <div class="card-head-text"><h3>批次处理与自动验收环境</h3><p>直接展开高频策略，去掉原有的“抽屉内套子 Tab”三层嵌套。</p></div>
+        </div>
+        <div class="card-body">
+          <div class="${rowClass('batchFailure')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">批次中单项暂停后</span>${scopeBadgeHtml('batchFailure', '批次失败行为')}</div>
+              <p class="setting-desc">共用文件或存在上游依赖的任务始终保持等待。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="batchFailure" data-label="批次失败行为">
+                <button type="button" data-val="continue" class="${getVal('batchFailure') === 'continue' ? 'active' : ''}">继续无冲突任务</button>
+                <button type="button" data-val="pause" class="${getVal('batchFailure') === 'pause' ? 'active' : ''}">暂停整批</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('reviewRework')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">主审要求返工时</span>${scopeBadgeHtml('reviewRework', '自动返工')}</div>
+              <p class="setting-desc">自动返工仅重做责任步骤及依赖项，连续出现同一问题自动暂停。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="reviewRework" data-label="自动返工">
+                <button type="button" data-val="auto" class="${getVal('reviewRework') === 'auto' ? 'active' : ''}">自动返工并复验</button>
+                <button type="button" data-val="manual" class="${getVal('reviewRework') === 'manual' ? 'active' : ''}">暂停交给我</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('selfCheck')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">子 Agent 自检范围</span>${scopeBadgeHtml('selfCheck', '子 Agent 自检')}</div>
+              <p class="setting-desc">限制子 Agent 可运行的校验命令；最终交付前验收器仍会跑完整项目检查。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="selfCheck" data-label="子 Agent 自检">
+                <button type="button" data-val="none" class="${getVal('selfCheck') === 'none' ? 'active' : ''}">不执行</button>
+                <button type="button" data-val="light" class="${getVal('selfCheck') === 'light' ? 'active' : ''}">轻量检查</button>
+                <button type="button" data-val="full" class="${getVal('selfCheck') === 'full' ? 'active' : ''}">完整自检</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('testEnvironment')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">测试目录隔离</span>${scopeBadgeHtml('testEnvironment', '测试目录隔离')}</div>
+              <p class="setting-desc">临时目录通过 <code>ZEPHYR_TEST_DIR</code> 注入，测试结束自动回收。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="testEnvironment" data-label="测试目录隔离">
+                <button type="button" data-val="temporary" class="${getVal('testEnvironment') === 'temporary' ? 'active' : ''}">独立临时目录</button>
+                <button type="button" data-val="project" class="${getVal('testEnvironment') === 'project' ? 'active' : ''}">沿用项目环境</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('install')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">隔离工作树自动安装依赖</span>${scopeBadgeHtml('install', '工作树自动安装依赖')}</div>
+              <p class="setting-desc">优先复用本地 npm/pnpm 缓存并保留锁文件，不改动主目录依赖。</p>
+            </div>
+            <div class="setting-control align-end">
+              <button type="button" class="switch" role="switch" aria-checked="${getVal('install')}" data-toggle="install" data-label="工作树自动安装依赖"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-orch-limits">
+        <div class="card-head">
+          <div class="card-head-text"><h3>时限、并发与成本预算</h3><p>已将原「组超时」与「整卡时限」合并为单一超时口径，避免两处配置互相覆盖。</p></div>
+        </div>
+        <div class="card-body padded">
+          <div class="mini-grid">
+            <div class="mini-field">
+              <label>整卡执行超时 ${scopeBadgeHtml('timeoutMinutes', '整卡超时')}</label>
+              <div class="input-unit-wrap">
+                <input class="input" type="number" min="1" max="1440" data-num="timeoutMinutes:1:1440" data-label="整卡执行超时" value="${getVal('timeoutMinutes')}" />
+                <span class="input-unit">分钟</span>
+              </div>
+              <small>超时保留已完成步骤，支持断点续跑</small>
+            </div>
+            <div class="mini-field">
+              <label>单条验收命令超时 ${scopeBadgeHtml('commandSeconds', '单条命令超时')}</label>
+              <div class="input-unit-wrap">
+                <input class="input" type="number" min="10" max="7200" data-num="commandSeconds:10:7200" data-label="单条命令超时" value="${getVal('commandSeconds')}" />
+                <span class="input-unit">秒</span>
+              </div>
+              <small>适用于依赖安装与自动测试</small>
+            </div>
+            <div class="mini-field">
+              <label>单组 Worker 上限 ${scopeBadgeHtml('orchestrationMaxWorkers', 'Worker 上限')}</label>
+              <div class="input-unit-wrap">
+                <input class="input" type="number" min="1" max="5" data-num="orchestrationMaxWorkers:1:5" data-label="Worker 上限" value="${getVal('orchestrationMaxWorkers')}" />
+                <span class="input-unit">个</span>
+              </div>
+              <small>范围 1–5（硬上限 5）</small>
+            </div>
+          </div>
+
+          <div class="setting-row" style="border-top:1px solid var(--line);margin-top:4px;">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">日 Token 预算上限与超限动作</span></div>
+              <p class="setting-desc">按自然日汇总所有执行；超限仅影响新发起的编排，不中断进行中的任务。</p>
+            </div>
+            <div class="setting-control" style="display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:8px;">
+              <input class="input" type="number" min="0" step="10000" data-num="dailyTokenLimit:0:999999999" data-label="日 Token 上限" value="${globalConfig.dailyTokenLimit}" placeholder="留空不设限" />
+              <select class="select" data-bind="overLimitBehavior" data-label="超限行为">
+                <option value="warn" ${globalConfig.overLimitBehavior === 'warn' ? 'selected' : ''}>仅告警</option>
+                <option value="reject" ${globalConfig.overLimitBehavior === 'reject' ? 'selected' : ''}>拒绝新编排</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderGitSection() {
+    const method = getVal('branchMergeMethod');
+    const tpl = getVal('gitCommitTemplate') || '{type}({scope}): {title}';
+    const previewMsg = tpl.replaceAll('{type}', 'feat').replaceAll('{scope}', 'ZK-42').replaceAll('{title}', '重构全局设置中心弹窗');
+    return `
+      ${renderScopeBanner()}
+      <section class="card" id="sec-git-merge">
+        <div class="card-head">
+          <div class="card-head-text"><h3>独立分支验收与合并策略</h3><p>合并仅更新本地目标分支，不会自动推送到远程仓库。</p></div>
+        </div>
+        <div class="card-body">
+          <div class="${rowClass('branchMergeTiming')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">合并时机</span>${scopeBadgeHtml('branchMergeTiming', '合并时机')}</div>
+              <p class="setting-desc">单次验收弹窗中仍可临时覆写本次合并动作。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="branchMergeTiming" data-label="合并时机">
+                <button type="button" data-val="on-acceptance" class="${getVal('branchMergeTiming') === 'on-acceptance' ? 'active' : ''}">验收通过后合并</button>
+                <button type="button" data-val="manual" class="${getVal('branchMergeTiming') === 'manual' ? 'active' : ''}">稍后手动合并</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('branchMergeMethod')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">合并方式</span>${scopeBadgeHtml('branchMergeMethod', '合并方式')}</div>
+              <p class="setting-desc">${method === 'ff-only' ? '仅在目标分支可直接快进时合并；若发生分叉则停下保留双方提交。' : '将源分支提交变基到目标分支最新提交后生成合并记录。'}</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="branchMergeMethod" data-label="合并方式">
+                <button type="button" data-val="rebase-merge" class="${method === 'rebase-merge' ? 'active' : ''}">变基后合并</button>
+                <button type="button" data-val="ff-only" class="${method === 'ff-only' ? 'active' : ''}">仅快进 (FF)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('branchMergeCleanup')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">合并成功后清理</span>${scopeBadgeHtml('branchMergeCleanup', '源分支清理')}</div>
+              <p class="setting-desc">临时工作树验证后会回收，此处仅决定本地源分支是否保留。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="branchMergeCleanup" data-label="源分支清理">
+                <button type="button" data-val="keep" class="${getVal('branchMergeCleanup') === 'keep' ? 'active' : ''}">保留源分支</button>
+                <button type="button" data-val="delete" class="${getVal('branchMergeCleanup') === 'delete' ? 'active' : ''}">删除本地源分支</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-git-worktree">
+        <div class="card-head">
+          <div class="card-head-text"><h3>工作树拆分与槽位池</h3><p>合并原全局设置与协同设置中的工作树选项。</p></div>
+        </div>
+        <div class="card-body">
+          <div class="${rowClass('gitSplitGranularity')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">工作树拆分维度</span>${scopeBadgeHtml('gitSplitGranularity', '工作树拆分维度')}</div>
+              <p class="setting-desc">按任务卡完全隔离；按功能卡适合同功能下相互依赖的子任务。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="gitSplitGranularity" data-label="工作树拆分维度">
+                <button type="button" data-val="task" class="${getVal('gitSplitGranularity') === 'task' ? 'active' : ''}">按任务卡</button>
+                <button type="button" data-val="feature" class="${getVal('gitSplitGranularity') === 'feature' ? 'active' : ''}">按功能卡</button>
+                <button type="button" data-val="document" class="${getVal('gitSplitGranularity') === 'document' ? 'active' : ''}">按文档</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="${rowClass('worktreeMode')}">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">工作树创建方式</span>${scopeBadgeHtml('worktreeMode', '工作树创建方式')}</div>
+              <p class="setting-desc">决定拖入开发中时是否弹出确认框或直接自动分配工作树。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="worktreeMode" data-label="工作树创建方式">
+                <button type="button" data-val="confirm" class="${getVal('worktreeMode') === 'confirm' ? 'active' : ''}">开始前确认</button>
+                <button type="button" data-val="auto" class="${getVal('worktreeMode') === 'auto' ? 'active' : ''}">自动创建</button>
+                <button type="button" data-val="off" class="${getVal('worktreeMode') === 'off' ? 'active' : ''}">关闭</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-row" style="border-bottom:0;">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">常驻槽位 / 并行上限</span>${scopeBadgeHtml('poolSize', '工作树槽位')}</div>
+              <p class="setting-desc">空闲槽位会被后续任务复用，避免反复 <code>git worktree add</code> 与重装依赖。</p>
+            </div>
+            <div class="setting-control" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div class="input-unit-wrap">
+                <input class="input" type="number" min="0" max="16" data-num="poolSize:0:16" data-label="常驻槽位" value="${getVal('poolSize')}" />
+                <span class="input-unit">常驻</span>
+              </div>
+              <div class="input-unit-wrap">
+                <input class="input" type="number" min="1" max="16" data-num="maxSize:1:16" data-label="并行上限" value="${getVal('maxSize')}" />
+                <span class="input-unit">上限</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-git-commit">
+        <div class="card-head">
+          <div class="card-head-text"><h3>自动提交与 Commit 模板</h3><p>实时预览最终生成的提交说明。</p></div>
+        </div>
+        <div class="card-body padded">
+          <div class="${rowClass('gitAutoCommitNonWorktree')}" style="padding-top:0;">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">非隔离执行后自动提交</span>${scopeBadgeHtml('gitAutoCommitNonWorktree', '非隔离自动提交')}</div>
+              <p class="setting-desc">直接在主目录开发时是否自动 <code>git commit</code>。会直接改写主干历史，默认关闭。</p>
+            </div>
+            <div class="setting-control align-end">
+              <button type="button" class="switch" role="switch" aria-checked="${getVal('gitAutoCommitNonWorktree')}" data-toggle="gitAutoCommitNonWorktree" data-label="非隔离自动提交"></button>
+            </div>
+          </div>
+
+          <div class="${rowClass('gitCommitTemplate', 'wide-control')}" style="padding-bottom:4px;">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">Commit Message 模板</span>${scopeBadgeHtml('gitCommitTemplate', 'Commit 模板')}</div>
+              <p class="setting-desc">可用占位符：<code>{type}</code>、<code>{scope}</code>、<code>{title}</code>，留空恢复默认。</p>
+            </div>
+            <div class="setting-control">
+              <input class="input mono" id="commitTplInput" data-bind-input="gitCommitTemplate" data-label="Commit 模板" value="${esc(getVal('gitCommitTemplate'))}" placeholder="{type}({scope}): {title}" />
+            </div>
+          </div>
+          <div class="commit-preview">
+            <span style="color:var(--ink-muted);font-family:var(--font-sans);font-size:11.5px;">实时预览</span>
+            <span id="commitPreviewText">${esc(previewMsg)}</span>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderAppearanceSection() {
+    return `
+      <section class="card" id="sec-ui-board">
+        <div class="card-head">
+          <div class="card-head-text"><h3>看板布局与界面字体</h3><p>明确标出「仅本机浏览器」偏好，避免与服务端同步设置混淆。</p></div>
+        </div>
+        <div class="card-body">
+          <div class="setting-row">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">看板模式</span>${scopeBadgeHtml('', '', true)}</div>
+              <p class="setting-desc">开发模式展示完整研发状态列；工作模式聚焦日常任务流转。</p>
+            </div>
+            <div class="setting-control">
+              <div class="segmented" data-seg="boardMode" data-label="看板模式">
+                <button type="button" data-val="development" class="${globalConfig.boardMode === 'development' ? 'active' : ''}">开发模式</button>
+                <button type="button" data-val="work" class="${globalConfig.boardMode === 'work' ? 'active' : ''}">工作模式</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">卡片密度与列宽</span>${scopeBadgeHtml('', '', true)}</div>
+              <p class="setting-desc">控制每张卡片的信息密度与单列展示宽度，立即生效。</p>
+            </div>
+            <div class="setting-control" style="gap:8px;">
+              <div class="segmented" data-seg="density" data-label="卡片密度">
+                <button type="button" data-val="standard" class="${globalConfig.density === 'standard' ? 'active' : ''}">标准卡片</button>
+                <button type="button" data-val="compact" class="${globalConfig.density === 'compact' ? 'active' : ''}">紧凑列表</button>
+              </div>
+              <div class="segmented" data-seg="columnWidth" data-label="看板列宽">
+                <button type="button" data-val="sm" class="${globalConfig.columnWidth === 'sm' ? 'active' : ''}">小 260px</button>
+                <button type="button" data-val="md" class="${globalConfig.columnWidth === 'md' ? 'active' : ''}">中 300px</button>
+                <button type="button" data-val="lg" class="${globalConfig.columnWidth === 'lg' ? 'active' : ''}">大 360px</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">界面优先字体</span></div>
+              <p class="setting-desc">填入本机已安装字体（如 霞鹜文楷、思源黑体），未安装自动回退默认栈。</p>
+            </div>
+            <div class="setting-control">
+              <input class="input" data-bind-input="preferredFont" data-label="界面字体" value="${esc(globalConfig.preferredFont)}" placeholder="留空使用默认字体栈" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-ui-terminal">
+        <div class="card-head">
+          <div class="card-head-text"><h3>内置终端外观（实时预览）</h3><p>行高同时兼容倍数（如 1.35）与百分数（如 135），越界会自动纠偏并提示，不再静默失效。</p></div>
+        </div>
+        <div class="card-body padded">
+          <div class="terminal-preview">
+            <div class="terminal-preview-bar">
+              <div class="term-dots"><span></span><span></span><span></span></div>
+              <span>zephyr-kanban · zsh — 实时预览</span>
+            </div>
+            <div class="terminal-preview-screen" id="termPreviewScreen" style="--term-font:${esc(globalConfig.terminalFontFamily || 'var(--font-mono)')}, monospace;--term-size:${globalConfig.terminalFontSize}px;--term-lh:${globalConfig.terminalLineHeight};"><span class="term-prompt">vhhg@zephyr</span> <span class="term-dim">~/workspace/cookbook</span> $ pnpm test
+<span class="term-dim">✓</span> tests/auth.test.ts (12 passed) · 184ms
+<span class="term-prompt">vhhg@zephyr</span> <span class="term-dim">~/workspace/cookbook</span> $ git status <span class="term-cursor ${globalConfig.terminalCursorStyle} ${globalConfig.terminalCursorBlink ? 'blink' : ''}"></span></div>
+          </div>
+
+          <div class="mini-grid">
+            <div class="mini-field">
+              <label>等宽字体族</label>
+              <input class="input mono" id="termFontInput" value="${esc(globalConfig.terminalFontFamily)}" placeholder="默认等宽栈" />
+              <small>中文自动使用 CJK 2 格对齐回退</small>
+            </div>
+            <div class="mini-field">
+              <label>字号（6–40 px）</label>
+              <div class="input-unit-wrap">
+                <input class="input" id="termSizeInput" type="number" min="6" max="40" step="0.5" value="${globalConfig.terminalFontSize}" />
+                <span class="input-unit">px</span>
+              </div>
+              <small id="termSizeHint">更改后已打开终端自动重算行列</small>
+            </div>
+            <div class="mini-field">
+              <label>行高倍数（0.8–2.0）</label>
+              <div class="input-unit-wrap">
+                <input class="input" id="termLhInput" type="number" min="0.8" max="2.0" step="0.05" value="${globalConfig.terminalLineHeight}" />
+                <span class="input-unit">倍</span>
+              </div>
+              <small id="termLhHint">更直觉的倍数输入（如 1.2 / 1.35）</small>
+            </div>
+          </div>
+
+          <div class="setting-row" style="border-top:1px solid var(--line);margin-top:2px;">
+            <div class="setting-meta">
+              <div class="setting-title-line"><span class="setting-title">光标样式与闪烁</span></div>
+              <p class="setting-desc">修改立即反映到上方预览和所有已打开终端。</p>
+            </div>
+            <div class="setting-control" style="display:flex;flex-direction:row;align-items:center;gap:12px;">
+              <div class="segmented" data-seg="terminalCursorStyle" data-label="终端光标样式">
+                <button type="button" data-val="block" class="${globalConfig.terminalCursorStyle === 'block' ? 'active' : ''}">方块</button>
+                <button type="button" data-val="underline" class="${globalConfig.terminalCursorStyle === 'underline' ? 'active' : ''}">下划线</button>
+                <button type="button" data-val="bar" class="${globalConfig.terminalCursorStyle === 'bar' ? 'active' : ''}">竖线</button>
+              </div>
+              <button type="button" class="switch" role="switch" aria-checked="${globalConfig.terminalCursorBlink}" data-toggle="terminalCursorBlink" data-label="光标闪烁" title="开关光标闪烁"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderSecuritySection() {
+    return `
+      <section class="card" id="sec-sec-perm">
+        <div class="card-head">
+          <div class="card-head-text"><h3>高风险执行权限总闸</h3><p>仅允许本机回环或拥有 admin 权限的令牌修改此项。</p></div>
+        </div>
+        <div class="card-body">
+          <div class="setting-row">
+            <div class="setting-meta">
+              <div class="setting-title-line">
+                <span class="setting-title">允许编排使用危险权限档</span>
+                <span class="tag tag-danger">无沙箱风险</span>
+              </div>
+              <p class="setting-desc">开启后允许编排任务选用 <code>danger-full-access</code> / <code>bypassPermissions</code> / <code>yolo</code>。默认关闭以保护宿主机环境。</p>
+            </div>
+            <div class="setting-control align-end">
+              <button type="button" class="switch danger-switch" role="switch" aria-checked="${globalConfig.allowDangerousPermissionModes}" data-toggle="allowDangerousPermissionModes" data-label="允许危险权限档"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-sec-tokens">
+        <div class="card-head">
+          <div class="card-head-text"><h3>API 访问令牌</h3><p>供移动端或局域网客户端调用，创建后仅完整显示一次，吊销即刻失效。</p></div>
+        </div>
+        <div class="card-body padded">
+          ${state.issuedToken ? `
+            <div class="token-banner">
+              <div>
+                <div style="font-size:11.5px;font-weight:600;color:var(--accent-deep);margin-bottom:3px;">新令牌「${esc(state.issuedToken.label)}」已生成（关闭后不再显示）</div>
+                <code>${esc(state.issuedToken.token)}</code>
+              </div>
+              <button type="button" class="btn primary sm" id="copyTokenBtn">复制令牌</button>
+            </div>` : ''}
+
+          <div>
+            ${globalConfig.tokens.map(t => `
+              <div class="token-item ${t.revoked ? 'revoked' : ''}">
+                <div class="token-meta">
+                  <strong>${esc(t.label)} ${t.revoked ? '<span class="tag tag-inherit">已吊销</span>' : ''}</strong>
+                  <small>权限：${t.scopes.join(', ')} · 创建于 ${t.createdAt}${t.lastUsedAt ? ' · 最近使用 ' + t.lastUsedAt : ''}</small>
+                </div>
+                ${t.revoked ? '' : `<button type="button" class="btn danger sm" data-revoke-token="${t.id}">吊销</button>`}
+              </div>`).join('')}
+          </div>
+
+          <div class="token-form">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <input class="input" id="newTokenLabel" placeholder="新令牌备注（如：iPad 移动端）" maxlength="80" />
+              <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--ink-sec);">
+                ${['read', 'approve', 'write', 'terminal', 'admin'].map(s => `
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                    <input type="checkbox" class="token-scope-cb" value="${s}" ${s !== 'admin' ? 'checked' : ''} style="accent-color:var(--accent-dark);" /> ${s}
+                  </label>`).join('')}
+              </div>
+            </div>
+            <button type="button" class="btn primary" id="createTokenBtn">创建令牌</button>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderSearchResults() {
+    const q = state.search.trim().toLowerCase();
+    const hits = SEARCH_INDEX.filter(item =>
+      item.title.toLowerCase().includes(q) ||
+      item.desc.toLowerCase().includes(q) ||
+      item.keywords.toLowerCase().includes(q)
+    );
+    if (hits.length === 0) {
+      return `<div class="empty-box">没有找到包含「<strong>${esc(state.search)}</strong>」的设置项。<br/><span style="font-size:12px;">试试搜索：模型、超时、字体、工作树、审批、令牌</span></div>`;
+    }
+    return `
+      <div class="search-summary">
+        <span>共找到 <strong>${hits.length}</strong> 个匹配设置项</span>
+        <button type="button" class="btn ghost sm" id="clearSearchFromBody">清空搜索</button>
+      </div>
+      <section class="card">
+        <div class="card-body">
+          ${hits.map(h => {
+            const cat = CATEGORIES.find(c => c.id === h.cat);
+            return `
+              <div class="setting-row">
+                <div class="setting-meta">
+                  <div class="setting-title-line">
+                    <span class="setting-title">${h.title}</span>
+                    <button type="button" class="search-hit-cat" data-goto-cat="${h.cat}">${cat.label} →</button>
+                  </div>
+                  <p class="setting-desc">${h.desc}</p>
+                </div>
+                <div class="setting-control align-end">
+                  <button type="button" class="btn sm" data-goto-cat="${h.cat}">前往配置</button>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </section>`;
+  }
+
+  function renderBody() {
+    const body = document.getElementById('mainBody');
+    if (state.search.trim()) {
+      body.innerHTML = renderSearchResults();
+      bindDynamicEvents();
+      return;
+    }
+    const map = {
+      cli: renderCliSection,
+      prompts: renderPromptsSection,
+      orchestration: renderOrchestrationSection,
+      git: renderGitSection,
+      appearance: renderAppearanceSection,
+      security: renderSecuritySection,
+    };
+    body.innerHTML = map[state.activeCat]();
+    bindDynamicEvents();
+  }
+
+  function renderLogs() {
+    const p = document.getElementById('logFilterPurpose').value;
+    const m = document.getElementById('logFilterMode').value;
+    const rows = state.logs.filter(r => (!p || r.purpose === p) && (!m || r.mode === m));
+    const tbody = document.getElementById('logTableBody');
+    tbody.innerHTML = rows.length ? rows.map(r => `
+      <tr>
+        <td style="font-family:var(--font-mono);color:var(--ink-muted);">${r.time}</td>
+        <td><strong>${r.project}</strong></td>
+        <td>${PURPOSES.find(x => x.key === r.purpose)?.label || r.purpose}</td>
+        <td>${r.diff}</td>
+        <td><span class="tag tag-inherit">${r.mode}</span></td>
+        <td><code>${r.adapter}</code> · <code style="color:var(--ink-muted);">${r.model}</code></td>
+        <td style="font-family:var(--font-mono);color:var(--ink-muted);">${r.ms}ms</td>
+      </tr>`).join('') : `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--ink-muted);">暂无匹配的决策记录</td></tr>`;
+  }
+
+  function renderAll() {
+    renderNav();
+    renderHeader();
+    renderBody();
+    syncAnchorHighlight();
+  }
+
+  // ===== 事件绑定 =====
+  function bindDynamicEvents() {
+    const body = document.getElementById('mainBody');
+
+    // 切回全局
+    document.getElementById('backToGlobalBtn')?.addEventListener('click', () => {
+      state.scope = 'global';
+      document.getElementById('scopeSelect').value = 'global';
+      renderAll();
+    });
+
+    // 单项恢复继承
+    body.querySelectorAll('[data-reset-key]').forEach(btn => {
+      btn.addEventListener('click', () => clearOverride(btn.dataset.resetKey, btn.dataset.resetLabel));
+    });
+
+    // 通用 Switch
+    body.querySelectorAll('[data-toggle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.toggle;
+        setVal(key, !getVal(key), btn.dataset.label);
+      });
+    });
+
+    // 通用 Segmented
+    body.querySelectorAll('[data-seg]').forEach(seg => {
+      const key = seg.dataset.seg;
+      const label = seg.dataset.label;
+      seg.querySelectorAll('button[data-val]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          if (getVal(key) === btn.dataset.val) return;
+          setVal(key, btn.dataset.val, label);
+        });
+      });
+    });
+
+    // 通用 Select
+    body.querySelectorAll('select[data-bind]').forEach(el => {
+      el.addEventListener('change', () => setVal(el.dataset.bind, el.value, el.dataset.label));
+    });
+
+    // 通用文本输入
+    body.querySelectorAll('input[data-bind-input]').forEach(el => {
+      el.addEventListener('change', () => setVal(el.dataset.bindInput, el.value.trim(), el.dataset.label));
+      if (el.id === 'commitTplInput') {
+        el.addEventListener('input', () => {
+          const tpl = el.value.trim() || '{type}({scope}): {title}';
+          document.getElementById('commitPreviewText').textContent = tpl.replaceAll('{type}', 'feat').replaceAll('{scope}', 'ZK-42').replaceAll('{title}', '重构全局设置中心弹窗');
+        });
+      }
+    });
+
+    // 带边界自动校验与纠偏的数值框
+    body.querySelectorAll('input[data-num]').forEach(el => {
+      el.addEventListener('change', () => {
+        const [key, minStr, maxStr] = el.dataset.num.split(':');
+        const min = Number(minStr), max = Number(maxStr);
+        let val = Number.parseInt(el.value, 10);
+        if (!Number.isFinite(val)) {
+          el.value = String(getVal(key));
+          showToast(`${el.dataset.label}必须为有效数字，已恢复原值`);
+          return;
+        }
+        if (val < min || val > max) {
+          val = Math.min(Math.max(val, min), max);
+          el.value = String(val);
+          showToast(`${el.dataset.label}已自动夹紧至合法范围（${min}–${max}）`);
+        }
+        setVal(key, val, el.dataset.label);
+      });
+    });
+
+    // --- CLI 独立配置 ---
+    body.querySelectorAll('[data-cli-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.selectedCliTab = btn.dataset.cliTab;
+        renderBody();
+      });
+    });
+    document.getElementById('refreshModelsBtn')?.addEventListener('click', e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '拉取中…';
+      setTimeout(() => {
+        showToast(`已刷新 ${ADAPTERS[state.selectedCliTab].name} 可用模型列表（${ADAPTERS[state.selectedCliTab].models.length} 个）`);
+        renderBody();
+      }, 360);
+    });
+    document.getElementById('cliModelInput')?.addEventListener('change', e => {
+      globalConfig.cliProfiles[state.selectedCliTab].model = e.target.value.trim();
+      markSaved(`${ADAPTERS[state.selectedCliTab].name} 默认模型`);
+    });
+    document.getElementById('cliPermSelect')?.addEventListener('change', e => {
+      globalConfig.cliProfiles[state.selectedCliTab].permissionMode = e.target.value;
+      markSaved(`${ADAPTERS[state.selectedCliTab].name} 权限模式`);
+    });
+    document.querySelectorAll('#cliEffortSeg button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        globalConfig.cliProfiles[state.selectedCliTab].effort = btn.dataset.effort;
+        markSaved(`${ADAPTERS[state.selectedCliTab].name} 思考强度`);
+        renderBody();
+      });
+    });
+
+    // 用途路由
+    body.querySelectorAll('[data-purpose-adapter]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const k = sel.dataset.purposeAdapter;
+        const prev = globalConfig.purposeRoutings[k] || { adapter: '', model: '' };
+        globalConfig.purposeRoutings[k] = { adapter: sel.value, model: sel.value ? prev.model : '' };
+        markSaved(`用途「${PURPOSES.find(p => p.key === k).label}」路由`);
+        renderBody();
+      });
+    });
+    body.querySelectorAll('[data-purpose-model]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const k = inp.dataset.purposeModel;
+        const prev = globalConfig.purposeRoutings[k] || { adapter: '', model: '' };
+        globalConfig.purposeRoutings[k] = { ...prev, model: inp.value.trim() };
+        markSaved(`用途「${PURPOSES.find(p => p.key === k).label}」模型`);
+      });
+    });
+
+    // 难度档路由
+    body.querySelectorAll('[data-diff-adapter]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const k = sel.dataset.diffAdapter;
+        const prev = globalConfig.difficultyConfigs[k] || { adapter: '', model: '', timeoutMinutes: '' };
+        globalConfig.difficultyConfigs[k] = { ...prev, adapter: sel.value };
+        markSaved(`难度档路由`);
+        renderBody();
+      });
+    });
+    body.querySelectorAll('[data-diff-model]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const k = inp.dataset.diffModel;
+        const prev = globalConfig.difficultyConfigs[k] || { adapter: '', model: '', timeoutMinutes: '' };
+        globalConfig.difficultyConfigs[k] = { ...prev, model: inp.value.trim() };
+        markSaved(`难度档模型`);
+      });
+    });
+    body.querySelectorAll('[data-diff-timeout]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const k = inp.dataset.diffTimeout;
+        const prev = globalConfig.difficultyConfigs[k] || { adapter: '', model: '', timeoutMinutes: '' };
+        globalConfig.difficultyConfigs[k] = { ...prev, timeoutMinutes: inp.value ? Number(inp.value) : '' };
+        markSaved(`难度档超时`);
+      });
+    });
+
+    // --- 提示词显式保存 ---
+    const sysArea = document.getElementById('systemPromptArea');
+    sysArea?.addEventListener('input', () => {
+      state.systemPromptDraft = sysArea.value;
+      const dirty = state.systemPromptDraft !== globalConfig.systemPrompt;
+      document.getElementById('saveSysPromptBtn').disabled = !dirty;
+      document.getElementById('discardSysPromptBtn').disabled = !dirty;
+      const st = document.getElementById('sysPromptStatus');
+      if (st) {
+        st.innerHTML = dirty
+          ? `<span class="dirty-dot">有未保存的编辑</span>`
+          : `已保存 · ${state.systemPromptDraft.length} 字符（约 ${Math.ceil(state.systemPromptDraft.length / 3)} tokens）`;
+      }
+    });
+    document.getElementById('saveSysPromptBtn')?.addEventListener('click', () => {
+      globalConfig.systemPrompt = state.systemPromptDraft;
+      markSaved('全局系统提示词');
+      renderBody();
+    });
+    document.getElementById('discardSysPromptBtn')?.addEventListener('click', () => {
+      state.systemPromptDraft = globalConfig.systemPrompt;
+      renderBody();
+    });
+    document.getElementById('insertRecommendedBtn')?.addEventListener('click', () => {
+      const rec = '- 改动前先核查真实调用链；验证仅跑仓库已有脚本。';
+      state.systemPromptDraft = state.systemPromptDraft.trim() ? `${state.systemPromptDraft.trim()}\n${rec}` : rec;
+      renderBody();
+    });
+
+    // 技术栈模板
+    body.querySelectorAll('[data-add-profile]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.addProfile;
+        const id = 'p-' + Date.now();
+        if (kind === 'vue') globalConfig.promptProfiles.push({ id, name: 'Vue 3 / Nuxt 规范', enabled: true, matchDeps: 'vue, nuxt', matchFiles: 'nuxt.config.ts', content: '- 统一使用 Composition API 与 <script setup lang="ts">。' });
+        else if (kind === 'prisma') globalConfig.promptProfiles.push({ id, name: 'Prisma 数据库规范', enabled: true, matchDeps: 'prisma', matchFiles: 'prisma/schema.prisma', content: '- 禁止 migrate reset 清空本地数据。' });
+        else globalConfig.promptProfiles.push({ id, name: '新自定义模板', enabled: true, matchDeps: '', matchFiles: '', content: '' });
+        state.expandedProfileId = id;
+        markSaved('新增技术栈模板');
+        renderAll();
+      });
+    });
+    body.querySelectorAll('[data-prof-expand]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.profExpand;
+        state.expandedProfileId = state.expandedProfileId === id ? null : id;
+        renderBody();
+      });
+    });
+    body.querySelectorAll('[data-prof-toggle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const p = globalConfig.promptProfiles.find(x => x.id === btn.dataset.profToggle);
+        if (p) { p.enabled = !p.enabled; markSaved(`模板「${p.name}」开关`); renderBody(); }
+      });
+    });
+    body.querySelectorAll('[data-prof-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        globalConfig.promptProfiles = globalConfig.promptProfiles.filter(x => x.id !== btn.dataset.profDel);
+        markSaved('删除技术栈模板');
+        renderAll();
+      });
+    });
+    body.querySelectorAll('[data-prof-field]').forEach(el => {
+      el.addEventListener('change', () => {
+        const [id, field] = el.dataset.profField.split(':');
+        const p = globalConfig.promptProfiles.find(x => x.id === id);
+        if (p) { p[field] = el.value; markSaved(`模板「${p.name}」`); }
+      });
+    });
+
+    // 协同角色模板
+    document.getElementById('roleTemplateSelect')?.addEventListener('change', e => {
+      state.selectedRoleKey = e.target.value;
+      state.rolePromptDraft = ROLE_TEMPLATES[state.selectedRoleKey].body;
+      renderBody();
+    });
+    const roleArea = document.getElementById('rolePromptArea');
+    roleArea?.addEventListener('input', () => {
+      state.rolePromptDraft = roleArea.value;
+      const dirty = state.rolePromptDraft !== ROLE_TEMPLATES[state.selectedRoleKey].body;
+      const reqVars = ['{{card.title}}', '{{acceptance}}', '{{context}}'];
+      const missing = reqVars.filter(v => !state.rolePromptDraft.includes(v));
+      document.querySelectorAll('#roleVarChips .var-chip').forEach(chip => {
+        chip.classList.toggle('missing', missing.includes(chip.dataset.insertVar));
+      });
+      const errEl = document.getElementById('roleMissingErr');
+      if (errEl) {
+        errEl.hidden = !missing.length;
+        errEl.textContent = missing.length ? `缺少必需变量：${missing.join('、')}，补充后方可保存。` : '';
+      }
+      const stEl = document.getElementById('roleDirtyStatus');
+      if (stEl) stEl.innerHTML = dirty ? `<span class="dirty-dot">角色模板已修改（未保存）</span>` : `当前使用内置/最新已保存版本`;
+      document.getElementById('discardRolePromptBtn').disabled = !dirty;
+      document.getElementById('saveRolePromptBtn').disabled = !dirty || missing.length > 0;
+    });
+    body.querySelectorAll('[data-insert-var]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const el = document.getElementById('rolePromptArea');
+        const v = btn.dataset.insertVar;
+        if (el) {
+          const s = el.selectionStart ?? el.value.length;
+          const e = el.selectionEnd ?? el.value.length;
+          el.value = el.value.slice(0, s) + v + el.value.slice(e);
+          el.focus();
+          el.setSelectionRange(s + v.length, s + v.length);
+          el.dispatchEvent(new Event('input'));
+        }
+      });
+    });
+    document.getElementById('saveRolePromptBtn')?.addEventListener('click', () => {
+      ROLE_TEMPLATES[state.selectedRoleKey].body = state.rolePromptDraft;
+      markSaved(`角色模板 ${state.selectedRoleKey}`);
+      renderBody();
+    });
+    document.getElementById('discardRolePromptBtn')?.addEventListener('click', () => {
+      state.rolePromptDraft = ROLE_TEMPLATES[state.selectedRoleKey].body;
+      renderBody();
+    });
+
+    // 审批条件多选
+    body.querySelectorAll('[data-cond]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const c = cb.dataset.cond;
+        globalConfig.conditions = cb.checked ? [...new Set([...globalConfig.conditions, c])] : globalConfig.conditions.filter(x => x !== c);
+        markSaved('高风险审批条件');
+      });
+    });
+
+    // 终端实时预览联动（含越界实时反馈）
+    const screen = document.getElementById('termPreviewScreen');
+    document.getElementById('termFontInput')?.addEventListener('input', e => {
+      globalConfig.terminalFontFamily = e.target.value;
+      if (screen) screen.style.setProperty('--term-font', `${e.target.value || 'var(--font-mono)'}, monospace`);
+    });
+    document.getElementById('termFontInput')?.addEventListener('change', () => markSaved('终端字体'));
+
+    document.getElementById('termSizeInput')?.addEventListener('input', e => {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v) && v >= 6 && v <= 40) {
+        globalConfig.terminalFontSize = v;
+        if (screen) screen.style.setProperty('--term-size', `${v}px`);
+      }
+    });
+    document.getElementById('termSizeInput')?.addEventListener('change', e => {
+      let v = Number(e.target.value);
+      if (!Number.isFinite(v) || v < 6 || v > 40) {
+        v = Math.min(Math.max(Number.isFinite(v) ? v : 12, 6), 40);
+        e.target.value = String(v);
+        showToast('终端字号需在 6–40px 之间，已自动纠正');
+      }
+      globalConfig.terminalFontSize = v;
+      if (screen) screen.style.setProperty('--term-size', `${v}px`);
+      markSaved('终端字号');
+    });
+
+    document.getElementById('termLhInput')?.addEventListener('input', e => {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v) && v >= 0.8 && v <= 2.0) {
+        globalConfig.terminalLineHeight = v;
+        if (screen) screen.style.setProperty('--term-lh', String(v));
+      }
+    });
+    document.getElementById('termLhInput')?.addEventListener('change', e => {
+      let v = Number(e.target.value);
+      if (v >= 80 && v <= 200) {
+        v = Number((v / 100).toFixed(2)); // 智能兼容旧版百分数输入！
+        e.target.value = String(v);
+        showToast(`已自动将百分数转换为 ${v} 倍行高`);
+      } else if (!Number.isFinite(v) || v < 0.8 || v > 2.0) {
+        v = 1.35;
+        e.target.value = String(v);
+        showToast('行高需在 0.8–2.0 倍之间，已恢复默认 1.35');
+      }
+      globalConfig.terminalLineHeight = v;
+      if (screen) screen.style.setProperty('--term-lh', String(v));
+      markSaved('终端行高');
+    });
+
+    // Token 操作
+    document.getElementById('createTokenBtn')?.addEventListener('click', () => {
+      const label = document.getElementById('newTokenLabel').value.trim();
+      const scopes = [...body.querySelectorAll('.token-scope-cb:checked')].map(x => x.value);
+      if (!label) { showToast('请先填写令牌备注'); return; }
+      if (!scopes.length) { showToast('请至少勾选一个权限范围'); return; }
+      const token = 'zk_' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2, 10);
+      globalConfig.tokens.unshift({ id: 'tk-' + Date.now(), label, scopes, createdAt: '2026-12-26', lastUsedAt: '', revoked: false });
+      state.issuedToken = { label, token };
+      markSaved('创建访问令牌');
+      renderBody();
+    });
+    document.getElementById('copyTokenBtn')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(state.issuedToken.token); } catch {}
+      showToast('已复制访问令牌到剪贴板');
+    });
+    body.querySelectorAll('[data-revoke-token]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const t = globalConfig.tokens.find(x => x.id === btn.dataset.revokeToken);
+        if (t) { t.revoked = true; markSaved(`吊销令牌「${t.label}」`); renderBody(); }
+      });
+    });
+
+    // 搜索跳转
+    body.querySelectorAll('[data-goto-cat]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.search = '';
+        document.getElementById('searchInput').value = '';
+        document.getElementById('searchClear').hidden = true;
+        document.getElementById('searchKbd').hidden = false;
+        state.activeCat = btn.dataset.gotoCat;
+        renderAll();
+      });
+    });
+    document.getElementById('clearSearchFromBody')?.addEventListener('click', () => {
+      state.search = '';
+      document.getElementById('searchInput').value = '';
+      document.getElementById('searchClear').hidden = true;
+      document.getElementById('searchKbd').hidden = false;
+      renderAll();
+    });
+  }
+
+  // ===== 顶层固定交互 =====
+  document.querySelector('.nav-scroll').addEventListener('click', e => {
+    const btn = e.target.closest('[data-cat]');
+    if (!btn) return;
+    state.search = '';
+    document.getElementById('searchInput').value = '';
+    document.getElementById('searchClear').hidden = true;
+    document.getElementById('searchKbd').hidden = false;
+    state.activeCat = btn.dataset.cat;
+    renderAll();
+    document.getElementById('mainBody').scrollTop = 0;
+  });
+
+  function syncAnchorHighlight() {
+    const body = document.getElementById('mainBody');
+    const pills = [...document.querySelectorAll('#anchorBar .anchor-pill')];
+    if (!pills.length) return;
+    const bodyTop = body.getBoundingClientRect().top;
+    let activeHref = pills[0].dataset.jump;
+    for (const pill of pills) {
+      const target = document.querySelector(pill.dataset.jump);
+      if (target && target.getBoundingClientRect().top - bodyTop <= 48) {
+        activeHref = pill.dataset.jump;
+      }
+    }
+    pills.forEach(p => p.classList.toggle('active', p.dataset.jump === activeHref));
+  }
+
+  document.getElementById('mainBody').addEventListener('scroll', syncAnchorHighlight, { passive: true });
+
+  document.getElementById('anchorBar').addEventListener('click', e => {
+    const btn = e.target.closest('[data-jump]');
+    if (!btn) return;
+    document.querySelector(btn.dataset.jump)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.querySelectorAll('#anchorBar .anchor-pill').forEach(p => p.classList.toggle('active', p === btn));
+  });
+
+  document.getElementById('scopeSelect').addEventListener('change', e => {
+    state.scope = e.target.value;
+    showToast(state.scope === 'global' ? '已切换至「全局默认」作用域' : `已切换至项目「${state.scope}」覆盖模式`);
+    renderAll();
+  });
+
+  const searchInput = document.getElementById('searchInput');
+  const searchClear = document.getElementById('searchClear');
+  const searchKbd = document.getElementById('searchKbd');
+  searchInput.addEventListener('input', () => {
+    state.search = searchInput.value;
+    searchClear.hidden = !state.search;
+    searchKbd.hidden = !!state.search;
+    renderAll();
+  });
+  searchClear.addEventListener('click', () => {
+    state.search = '';
+    searchInput.value = '';
+    searchClear.hidden = true;
+    searchKbd.hidden = false;
+    renderAll();
+  });
+
+  document.getElementById('undoBtn').addEventListener('click', () => {
+    if (!state.lastUndo) return;
+    const item = state.lastUndo;
+    state.lastUndo = null;
+    item.restore();
+    document.getElementById('undoBtn').hidden = true;
+    showToast(`已撤销：${item.label}`);
+    renderAll();
+  });
+
+  document.getElementById('resetScopeBtn').addEventListener('click', () => {
+    if (state.scope === 'global') return;
+    projectOverrides[state.scope] = {};
+    showToast(`已清空项目 ${state.scope} 的全部覆盖项，恢复继承全局`);
+    renderAll();
+  });
+
+  document.getElementById('exportBtn').addEventListener('click', () => {
+    const payload = state.scope === 'global' ? globalConfig : { scope: state.scope, overrides: projectOverrides[state.scope] };
+    navigator.clipboard?.writeText(JSON.stringify(payload, null, 2)).catch(() => {});
+    showToast('已复制当前作用域配置 JSON 到剪贴板');
+  });
+
+  // 路由日志独立面板
+  const logDrawer = document.getElementById('logDrawer');
+  document.getElementById('openLogBtn').addEventListener('click', () => { logDrawer.hidden = false; renderLogs(); });
+  document.getElementById('closeLogBtn').addEventListener('click', () => { logDrawer.hidden = true; });
+  logDrawer.addEventListener('click', e => { if (e.target === logDrawer) logDrawer.hidden = true; });
+  document.getElementById('logFilterPurpose').addEventListener('change', renderLogs);
+  document.getElementById('logFilterMode').addEventListener('change', renderLogs);
+  document.getElementById('logRefreshBtn').addEventListener('click', () => { renderLogs(); showToast('已刷新路由决策日志'); });
+
+  // 打开/关闭大弹窗 + 快捷键
+  const overlay = document.getElementById('modalOverlay');
+  const closeModal = () => {
+    if (state.systemPromptDraft !== globalConfig.systemPrompt || state.rolePromptDraft !== ROLE_TEMPLATES[state.selectedRoleKey].body) {
+      if (!confirm('提示词编辑器中有未保存的修改，确定关闭吗？')) return;
+    }
+    overlay.hidden = true;
+  };
+  document.getElementById('closeBtn').addEventListener('click', closeModal);
+  document.getElementById('doneBtn').addEventListener('click', closeModal);
+  document.getElementById('reopenBtn').addEventListener('click', () => { overlay.hidden = false; });
+  overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
+
+  window.addEventListener('keydown', e => {
+    if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
+      e.preventDefault();
+      searchInput.focus();
+    } else if (e.key === 'Escape' && !overlay.hidden) {
+      if (!logDrawer.hidden) logDrawer.hidden = true;
+      else closeModal();
+    }
+  });
+
+  renderAll();
+  syncAnchorHighlight();
+})();
+</script>
+</body>
+</html>
