@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Card } from '@zephyr-kanban/core'
+import { canRecheck } from '../src/components/board/presentation.ts'
 import CardItem from '../src/components/board/CardItem.vue'
 
 const card: Card = {
@@ -37,6 +38,29 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+it('renders a compact task without a summary while retaining its priority, progress and detail action', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  const task: Card = {
+    ...card, type: 'task', columnKey: 'dev', mode: 'work', tags: ['活动方案'],
+    taskProgress: { total: 7, completed: 3, testing: 0, percent: 43 },
+  }
+  const wrapper = mount(CardItem, {
+    props: { card: task, pending: false, projectName: '运营', compact: true, moveTargets: [] },
+  })
+  expect(wrapper.get('h3').text()).toBe(task.title)
+  expect(wrapper.get('.priority-chip').text()).toContain('高')
+  expect(wrapper.get('.compact-progress').text()).toBe('3/7')
+  expect(wrapper.find('.card-summary').exists()).toBe(false)
+  expect(wrapper.find('.card-footer').exists()).toBe(false)
+  expect(wrapper.find('.card-labels').exists()).toBe(false)
+  await wrapper.get('.card-open').trigger('click')
+  expect(wrapper.emitted('open')?.[0]?.[0]).toEqual(task)
+  await wrapper.setProps({ compact: false })
+  expect(wrapper.get('.card-summary').text()).toContain(task.body)
+  expect(wrapper.find('.compact-progress').exists()).toBe(false)
+  wrapper.unmount()
+})
+
 describe('CardItem context menu', () => {
   it('opens the full context menu for a non-project card', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true }))
@@ -59,6 +83,44 @@ describe('CardItem context menu', () => {
     expect(menu?.textContent).toContain('开发中')
     expect(menu?.textContent).toContain('归档卡片')
     wrapper.unmount()
+  })
+
+  it('offers a one-issue recheck only for a review finding and disables it while work is running', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    const source: Card = { ...card, type: 'project', id: 'projectCard' }
+    const bug = { ...card, sourceCardId: source.id }
+    expect(canRecheck(card, [source])).toBe(false)
+    expect(canRecheck({ ...bug, columnKey: 'dev' }, [source])).toBe(true)
+    expect(canRecheck({ ...bug, columnKey: 'test' }, [source])).toBe(false)
+    expect(canRecheck(bug, [{ ...source, projectId: 'another' }])).toBe(false)
+    const wrapper = mount(CardItem, {
+      attachTo: document.body,
+      props: { card: bug, pending: false, canRecheck: canRecheck(bug, [source]), projectName: 'workspace', moveTargets: [] },
+    })
+    await wrapper.get('.board-card').trigger('contextmenu', { clientX: 120, clientY: 160 })
+    const button = () => [...document.body.querySelectorAll<HTMLButtonElement>('.card-context-menu button')]
+      .find(item => item.textContent?.includes('再次审查此问题'))!
+    await wrapper.setProps({ analyzing: 'recheck' })
+    expect(button().disabled).toBe(true)
+    await wrapper.setProps({ analyzing: undefined })
+    button().click()
+    expect(wrapper.emitted('recheck')?.[0]?.[0]).toEqual(bug)
+    wrapper.unmount()
+  })
+
+  it('does not expose development actions for unassigned intake or work Todos', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    for (const target of [{ ...card, projectId: null }, { ...card, mode: 'work' as const, type: 'task' as const }]) {
+      const wrapper = mount(CardItem, {
+        attachTo: document.body,
+        props: { card: target, pending: false, projectName: '未分配', moveTargets: [] },
+      })
+      await wrapper.get('.board-card').trigger('contextmenu', { clientX: 120, clientY: 160 })
+      const menu = document.body.querySelector('.card-context-menu')
+      expect(menu?.textContent).toContain('打开卡片详情')
+      expect(menu?.textContent).not.toMatch(/工作树|协同、拆分|项目终端|用 Agent 打开/)
+      wrapper.unmount()
+    }
   })
 
   it('opens the context menu on long-press instead of a more button', async () => {
@@ -112,8 +174,21 @@ describe('CardItem context menu', () => {
 
     const menu = document.body.querySelector('.card-context-menu')
     expect(menu?.textContent).toContain('AI 审查项目')
+    expect(menu?.textContent).toContain('Git 管理')
+    expect(menu?.textContent).toContain('项目设置')
+    expect(menu?.textContent).toContain('仓库与模块')
+    expect(menu?.textContent).not.toContain('默认项目')
+    expect(menu?.textContent).not.toContain('操作项目')
     expect(menu?.textContent).toContain('暂停项目')
     expect(menu?.textContent).toContain('归档项目')
+    document.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    await wrapper.get('.preview-trigger').trigger('click')
+    expect(wrapper.emitted('preview')?.[0]?.[1]).toBe(true)
+    await wrapper.get('.card-open').trigger('pointerdown')
+    await wrapper.get('.card-open').trigger('click')
+    expect(wrapper.emitted('preview')?.[1]?.[1]).toBe(true)
+    expect(wrapper.emitted('open')).toBeUndefined()
     wrapper.unmount()
   })
 })

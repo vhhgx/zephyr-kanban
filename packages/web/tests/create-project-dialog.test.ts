@@ -4,8 +4,11 @@ import CreateProjectDialog from '../src/components/CreateProjectDialog.vue'
 import { buttonByTextAny, findAllAny, findAny, getAny, textAny } from './support/dom.ts'
 import { mountProbed } from './support/mount.ts'
 
-// 弹窗正文挂在 document.body：用例之间必须清干净，否则查询会命中上一个用例的残留节点。
+// 先卸载组件，避免目录选择器的延迟更新写入已被移除的 Teleport 节点。
+let mounted: ReturnType<typeof mountProbed> | undefined
 afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
   document.body.innerHTML = ''
 })
 
@@ -46,7 +49,8 @@ async function openWizard(wrapper: Wrapper): Promise<void> {
 
 /** 向导与目录选择器都是 Ark 弹窗（正文在 document.body），DOM 断言走 dom.ts。 */
 function mountWizard(createProject: InstanceType<typeof CreateProjectDialog>['$props']['createProject']) {
-  return mountProbed(CreateProjectDialog, { props: { createProject }, events: ['close', 'update:open'] })
+  mounted = mountProbed(CreateProjectDialog, { props: { createProject }, events: ['close', 'update:open'] })
+  return mounted
 }
 
 describe('CreateProjectDialog', () => {

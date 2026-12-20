@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronDown, Eraser, RefreshCw, TerminalSquare, X } from '@lucide/vue'
+import { ChevronDown, Pencil, Eraser, RefreshCw, TerminalSquare, X } from '@lucide/vue'
 import { Terminal } from '@xterm/xterm'
 import type { Project } from '@zephyr-kanban/core'
 import { clampToolWindowSize } from '../stores/windows.ts'
@@ -13,6 +13,7 @@ const props = defineProps<{
   /** 用户自选的终端启动目录；缺省时服务端用项目路径。 */
   cwd?: string | undefined
   windowIndex: number
+  windowName?: string | undefined
   layer: number
   minimized?: boolean
   /** 平铺行给出的内联几何；null = 不平铺（移动端整屏抽屉），尺寸交给样式表。 */
@@ -22,6 +23,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
+  rename: []
   minimize: []
   focus: []
   resize: [size: { width: number; height: number }]
@@ -432,10 +434,11 @@ watch(
       <header class="term-header">
         <div class="term-heading">
           <span class="term-icon"><TerminalSquare :size="14" /></span>
-          <span class="term-title">Terminal {{ windowIndex + 1 }}</span>
-          <span v-if="project" class="term-project-badge" :title="displayPath || project.name">{{ project.name }}</span>
+          <span class="term-title" :title="windowName">{{ windowName || `Terminal ${windowIndex + 1}` }}</span>
+          <span v-if="project && project.name !== windowName" class="term-project-badge" :title="displayPath || project.name">{{ project.name }}</span>
         </div>
         <div class="terminal-actions">
+          <button class="term-action-btn" type="button" aria-label="重命名窗口" title="重命名窗口" @click="emit('rename')"><Pencil :size="14" /></button>
           <button class="term-action-btn" type="button" aria-label="清屏" title="清屏" @click="clearTerminal"><Eraser :size="14" /></button>
           <button class="term-action-btn" type="button" aria-label="重新适应窗口尺寸" title="重新适应窗口尺寸" @click="fit(true)"><RefreshCw :size="13" /></button>
           <button class="term-action-btn term-minimize-btn" type="button" aria-label="收起保持后台运行" title="收起" @click="emit('minimize')"><ChevronDown :size="17" /></button>

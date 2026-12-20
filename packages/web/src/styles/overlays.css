@@ -253,6 +253,7 @@
   }
 
   .board-scroll {
+    --mobile-tabs-height: 43px;
     overflow-x: hidden;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
@@ -264,7 +265,7 @@
     top: 0;
     display: flex;
     gap: 0;
-    min-height: 42px;
+    min-height: var(--mobile-tabs-height);
     overflow-x: auto;
     border-bottom: 1px solid var(--line);
     background: var(--paper);
@@ -373,10 +374,6 @@
 
   .detail-panel.task-detail-panel .detail-header .detail-project-path {
     display: none;
-  }
-
-  .detail-panel.task-detail-panel > .detail-orchestrate {
-    padding: 8px 14px;
   }
 
   .detail-panel.task-detail-panel .ticktick-footer {

@@ -8,6 +8,7 @@ export interface ToolWindow {
   readonly id: string
   readonly projectId: string
   readonly minimized: boolean
+  readonly customName?: string
   readonly layer: number
   readonly sessionId?: string | null
   /** 终端启动目录：用户在打开时自选的路径（缺省 = 项目路径）。 */
@@ -19,6 +20,7 @@ export interface ToolWindow {
 }
 
 export interface AgentWindow extends ToolWindow {
+  readonly sessionTitle?: string
   readonly initialCardId?: string
   readonly initialAdapterType?: string
   readonly initialPermissionMode?: string
@@ -112,6 +114,7 @@ export const useWindowsStore = defineStore('windows', () => {
         id: item.id,
         projectId: item.projectId,
         sessionId: item.sessionId,
+        ...(item.customName ? { customName: item.customName } : {}),
         // 尺寸是可选扩展字段：没有拖拽过的窗口写回旧格式，旧存档也照常读得回来。
         ...(item.width === undefined ? {} : { width: item.width }),
         ...(item.height === undefined ? {} : { height: item.height }),
@@ -185,6 +188,15 @@ export const useWindowsStore = defineStore('windows', () => {
       : item))
   }
 
+  function rename(kind: ToolWindowKind, id: string, name: string): void {
+    const windows = list(kind)
+    windows.value = windows.value.map(item => item.id === id ? { ...item, customName: name.trim() } : item)
+  }
+
+  function setAgentTitle(id: string, sessionTitle: string): void {
+    agentWindows.value = agentWindows.value.map(item => item.id === id ? { ...item, sessionTitle } : item)
+  }
+
   function setTerminalSession(id: string, sessionId: string): void {
     terminalWindows.value = terminalWindows.value.map(item => (item.id === id ? { ...item, sessionId } : item))
   }
@@ -192,7 +204,7 @@ export const useWindowsStore = defineStore('windows', () => {
   /** 刷新后恢复上次的终端窗口：只续接属于现有项目、且带着会话 id 的条目，并保持最小化。 */
   function restoreSavedTerminalWindows(projectIds: readonly string[]): void {
     try {
-      const saved = JSON.parse(localStorage.getItem(TERMINAL_WINDOWS_KEY) ?? '[]') as Array<{ id?: unknown; projectId?: unknown; sessionId?: unknown; width?: unknown; height?: unknown }>
+      const saved = JSON.parse(localStorage.getItem(TERMINAL_WINDOWS_KEY) ?? '[]') as Array<{ id?: unknown; projectId?: unknown; sessionId?: unknown; customName?: unknown; width?: unknown; height?: unknown }>
       terminalWindows.value = saved.flatMap(item => (
         typeof item.id === 'string'
         && typeof item.projectId === 'string'
@@ -202,6 +214,7 @@ export const useWindowsStore = defineStore('windows', () => {
             id: item.id,
             projectId: item.projectId,
             sessionId: item.sessionId,
+            ...(typeof item.customName === 'string' && item.customName.trim() ? { customName: item.customName.trim() } : {}),
             minimized: true,
             layer: allocateLayer(),
             // 旧存档没有尺寸字段：缺省即默认尺寸，读回来照样能平铺。
@@ -227,6 +240,8 @@ export const useWindowsStore = defineStore('windows', () => {
     close,
     setProject,
     setSize,
+    rename,
+    setAgentTitle,
     setTerminalSession,
     restoreSavedTerminalWindows,
   }

@@ -5,7 +5,12 @@ import { combine } from '@atlaskit/pragmatic-drag-and-drop/utils/combine'
 import {
   Bot,
   CheckCheck,
-  CircleDot,
+  ChartNoAxesCombined,
+  Eye,
+  Filter,
+  Settings,
+  Network,
+  Users,
   Flag,
   GitBranch,
   Maximize2,
@@ -17,20 +22,27 @@ import {
   ScanSearch,
   TerminalSquare,
 } from '@lucide/vue'
-import type { Card, CardActivity, ColumnKey, ProjectStatus } from '@zephyr-kanban/core'
-import { openCollaboration, phaseNames } from '../../collaboration.ts'
+import { type ProjectAction, workTypeName } from './presentation.ts'
+import type { BoardAction, Card, CardActivity, ColumnKey, Project, ProjectStatus } from '@zephyr-kanban/core'
+import { needsCardAction, openCollaboration, phaseLabel } from '../../collaboration.ts'
+import ReviewFixProgress from './ReviewFixProgress.vue'
 import { cardCode } from '../../card-code.ts'
 import { canAcceptCardDrop } from './drop-rules.ts'
 
 const props = defineProps<{
   card: Card
+  acceptance?: Card | undefined
   pending: boolean
+  compact?: boolean
   moveTargets: readonly { key: ColumnKey; name: string }[]
   /** 状态机判据：某张卡能否进入某列。用于判定跨列拖拽落到本卡之前是否合法。 */
   canMove?: ((cardId: string, target: ColumnKey) => boolean) | undefined
   projectName: string
+  reviewRow?: boolean
   projectPath?: string
-  activeProjectId?: string | null
+  projectInfo?: Project | undefined
+  canRecheck?: boolean
+  analyzing?: BoardAction | undefined
   projectStatus?: ProjectStatus | undefined
   activity?: CardActivity | undefined
   /** 已归入版本容器时，所属版本的版本号（待发布列卡面上的归属徽标）。 */
@@ -45,8 +57,12 @@ const emit = defineEmits<{
   move: [cardId: string, target: ColumnKey, beforeCardId?: string]
   openTool: [kind: 'terminal' | 'agent', projectId: string]
   archive: [cardId: string]
-  projectAction: [action: 'review' | 'toggle-status' | 'archive' | 'set-active' | 'git', projectId: string]
+  projectAction: [action: ProjectAction, projectId: string]
   attachWorktree: [card: Card]
+  recheck: [card: Card]
+  preview: [el: HTMLElement, pin: boolean]
+  leavePreview: []
+  dismissPreview: []
   /** 把本卡从版本容器中取出（清 versionCardId，卡仍留在待发布列）。 */
   unassignVersion: [cardId: string]
 }>()
@@ -81,6 +97,7 @@ function closeContextMenu(): void {
 }
 
 function openContextMenuAt(x: number, y: number): void {
+  emit('dismissPreview')
   contextMenu.value = { x, y }
   void nextTick(() => {
     const rect = menu.value?.getBoundingClientRect()
@@ -117,9 +134,9 @@ function handlePointerDown(event: PointerEvent): void {
     event.stopPropagation()
     return
   }
+  longPressFired = false
   if (event.pointerType !== 'touch') return
   pressStart = { x: event.clientX, y: event.clientY }
-  longPressFired = false
   const { x, y } = pressStart
   longPressTimer = setTimeout(() => {
     longPressFired = true
@@ -132,14 +149,18 @@ function handlePressMove(event: PointerEvent): void {
   if (Math.abs(event.clientX - pressStart.x) > 10 || Math.abs(event.clientY - pressStart.y) > 10) cancelLongPress()
 }
 
+function openTrial() {
+  if (root.value && props.acceptance?.projectId === props.card.projectId && props.acceptance)
+    emit('open', props.acceptance, root.value)
+}
+
 function openFromTap(): void {
   if (longPressFired) {
     longPressFired = false
     return
   }
   if (root.value === null) return
-  // 统一点击语义：任何卡片点击都开详情浮窗（含需求池的需求卡）——
-  // 打开 Agent GUI / 再次执行的动作在浮窗内有专门入口，不搞点击直达。
+  if (props.card.type === 'project') return preview(true)
   emit('open', props.card, root.value, false)
 }
 
@@ -214,24 +235,30 @@ function attachWorktreeFromMenu(): void {
   closeContextMenu()
 }
 
-function launchProjectAction(action: 'review' | 'toggle-status' | 'archive' | 'set-active' | 'git'): void {
-  emit('projectAction', action, props.card.projectId)
+function launchProjectAction(action: ProjectAction): void {
+  if (props.card.projectId) emit('projectAction', action, props.card.projectId)
   closeContextMenu()
 }
 
 function launch(kind: 'terminal' | 'agent'): void {
-  emit('openTool', kind, props.card.projectId)
+  if (props.card.projectId) emit('openTool', kind, props.card.projectId)
   closeContextMenu()
 }
 
-const typeLabel = computed(() => ({
+const development = computed(() => !!props.card.projectId && props.card.mode !== 'work')
+function preview(pin: boolean, event?: PointerEvent) {
+  if (props.card.type !== 'project' || !root.value || contextMenu.value || event?.pointerType === 'touch') return
+  emit('preview', root.value, pin)
+}
+
+const typeLabel = computed(() => props.card.mode === 'work' ? workTypeName(props.card) : ({
   refactor:'重构',contract:'契约',integration:'联调',decision:'决策',
   project: '项目',
   requirement: '需求',
   feature: '功能',
   bug: '缺陷',
   task: '任务',
-  acceptance: '验收',
+  acceptance: props.card.inactiveAcceptance ? '验收已失效' : '验收',
   memo: '备忘',
   version: '版本',
 })[props.card.type])
@@ -287,7 +314,7 @@ const showCardFooter = computed(() => {
 })
 
 const showProjectChip = computed(() => props.card.type !== 'project' && !props.singleProject)
-const visibleTags = computed(() => props.card.tags.filter(tag => tag !== props.projectName && !tag.startsWith('rs:')).slice(0, 3))
+const visibleTags = computed(() => props.card.tags.filter(tag => tag !== props.projectName && !(props.card.type === 'project' && tag === '项目卡') && !tag.startsWith('rs:')).slice(0, 3))
 const hasLabels = computed(() => (
   showProjectChip.value
   || (props.card.columnKey === 'release' && Boolean(props.versionTitle))
@@ -297,6 +324,7 @@ const hasLabels = computed(() => (
 // 进度条只显示「已完成/总数」；待测试数量与百分比保留在 aria-label / title 里，信息不丢。
 const progressLabel = computed(() => {
   const progress = props.card.taskProgress
+  if (props.card.mode === 'work') return '工作进度 · 完成 ' + progress?.completed + '/' + progress?.total
   if (progress === undefined) return '开发进度'
   const base = `开发进度：已完成 ${progress.completed}/${progress.total} 项，整体进度 ${progress.percent}%`
   // 待测试子任务计数只对功能卡有意义（汇总口径），任务卡恒为 0 不展示。
@@ -327,20 +355,35 @@ onBeforeUnmount(() => {
   <article
     ref="root"
     class="board-card"
-    :class="{ 'is-dragging': dragging, 'is-pending': pending }"
+    :class="{ 'is-dragging': dragging, 'is-pending': pending, 'review-row': reviewRow }"
     :data-type="card.type"
     :data-project-status="card.type === 'project' ? projectStatus : undefined"
     @pointerdown="handlePointerDown"
+    @pointerenter="preview(false, $event)"
+    @pointerleave="card.type === 'project' && emit('leavePreview')"
     @pointermove="handlePressMove"
     @pointerup="cancelLongPress"
     @pointercancel="cancelLongPress"
     @contextmenu="openContextMenu"
   >
-    <button class="card-open" type="button" @click="openFromTap">
+    <button v-if="reviewRow" class="card-open" type="button" :title="displayTitle" @click="openFromTap">
+      <span class="member-code">{{ cardCode(card) }}</span>
+      <span class="member-title">{{ displayTitle }}</span>
+      <span v-if="analyzing || activity?.running || activity?.queued" class="row-status">
+        {{ analyzing ? '复查中' : activity?.running ? '执行中' : '排队中' }}
+      </span>
+      <span v-else-if="card.phase" class="row-status flow-phase" :data-phase="card.manualChecks ? 'manual' : card.phase">{{ phaseLabel(card) }}</span>
+      <span v-else class="row-status priority-chip" :data-priority="card.priority">{{ card.priority === 'none' ? '未分级' : priorityLabel }}</span>
+    </button>
+    <button v-else class="card-open" type="button" @click="openFromTap">
       <header class="card-meta">
         <span class="type-chip">
           <span class="type-dot" aria-hidden="true" />
-          {{ typeLabel }}
+          {{ card.reviewFix ? '审查修复' : typeLabel }}
+        </span>
+        <span v-if="card.type === 'project' && projectInfo?.lastReviewedAt" class="reviewed-mark"
+          :title="'最近一次 AI 审查 · ' + new Date(projectInfo.lastReviewedAt).toLocaleString()">
+          <CheckCheck :size="13" />AI 已审查
         </span>
         <span
           v-if="card.priority !== 'none'"
@@ -353,37 +396,49 @@ onBeforeUnmount(() => {
         </span>
         <span v-if="card.type === 'project' && projectStatus === 'archived'" class="project-status-badge is-archived">已归档</span>
         <span v-else-if="card.type === 'project' && projectStatus === 'paused'" class="project-status-badge is-paused">已暂停</span>
-        <span v-else-if="card.type === 'project' && card.projectId === activeProjectId" class="active-project-badge"><CircleDot :size="11" /> 操作中</span>
-        <span v-for="m in card.modules?.slice(0,2)" :key="m.id" class="activity-chip" :title="[m.repo,m.role,...m.owners].join(' · ')">{{ m.name }} · {{ m.role }}</span>
-        <span v-if="card.phase"  class="activity-chip" :class="card.phase==='blocked'?'activity-failed':'activity-running'" @click.stop="openCollaboration(card)">{{ phaseNames[card.phase] }}</span>
-        <span v-else-if="activity?.running" class="activity-chip activity-running" title="Agent 正在执行"><RefreshCw :size="11" class="spin" aria-hidden="true" /> 执行中</span>
+        <span v-if="analyzing" class="activity-chip activity-running"><RefreshCw :size="11" class="spin" /> {{ analyzing === 'recheck' ? '复查中' : analyzing === 'draft' ? '分析中' : '拆解中' }}</span>
+        <span v-for="m in compact ? [] : card.modules?.slice(0,2)" :key="m.id" class="activity-chip" :title="[m.repo,m.role,...m.owners].join(' · ')">{{ m.name }} · {{ m.role }}</span>
+        <span v-if="acceptance" class="activity-chip flow-phase" data-phase="in_acceptance"
+          :title="'打开 ' + cardCode(acceptance) + ' 试运行与验收'" @click.stop="openTrial"><Play :size="12" />去验收</span>
+        <span v-else-if="!analyzing && card.phase" class="activity-chip flow-phase" :data-phase="card.manualChecks ? 'manual' : card.phase" :title="card.phaseNote" @click.stop="needsCardAction(card.phase) || card.phase === 'awaiting_merge' || card.phase === 'in_acceptance' ? openFromTap() : openCollaboration(card)">{{ phaseLabel(card) }}</span>
+        <span v-else-if="!analyzing && activity?.running" class="activity-chip activity-running" title="Agent 正在执行"><RefreshCw :size="11" class="spin" aria-hidden="true" /> 执行中</span>
         <span v-else-if="activity?.queued" class="activity-chip activity-queued" title="队列等待中">排队</span>
-        <span v-if="activity !== undefined && activity.failed && !activity.running && !activity.queued" class="activity-chip activity-failed" title="最近一次执行失败，可在卡片详情中查看原因并重试">失败</span>
-        <span v-else-if="activity !== undefined && activity.interrupted && !activity.running && !activity.queued" class="activity-chip activity-interrupted" title="服务重启导致执行中断，请打开卡片重新执行或重试">已中断</span>
+        <span v-if="!analyzing && activity !== undefined && activity.failed && !activity.running && !activity.queued" class="activity-chip activity-failed" title="最近一次执行失败，可在卡片详情中查看原因并重试">失败</span>
+        <span v-else-if="!analyzing && activity !== undefined && activity.interrupted && !activity.running && !activity.queued" class="activity-chip activity-interrupted" title="服务重启导致执行中断，请打开卡片重新执行或重试">已中断</span>
+        <span v-if="compact && card.taskProgress?.total && card.columnKey === 'dev'" class="compact-progress"
+          :aria-label="progressLabel" :title="progressLabel">{{ card.taskProgress.completed }}/{{ card.taskProgress.total }}</span>
+        <span v-if="compact && showProjectChip" class="compact-project" :title="projectName">{{ projectName }}</span>
         <span v-if="card.type !== 'project'" class="card-id">{{ cardCode(card) }}</span>
       </header>
-      <h3>{{ displayTitle }}</h3>
-      <span v-if="card.dependencyNumbers?.length" class="activity-chip" @click.stop="openCollaboration(card)">依赖 #{{card.dependencyNumbers.join('、#')}}</span>
-      <p v-if="card.type === 'project' && projectPath" class="project-path-line" :title="projectPath">{{ projectPath }}</p>
-      <div v-if="hasLabels" class="card-labels">
-        <span v-if="showProjectChip" class="project-chip" :title="projectName">{{ projectName }}</span>
-        <span v-if="card.columnKey === 'release' && versionTitle" class="version-chip" :title="`版本 ${versionTitle}`">版本 {{ versionTitle }}</span>
-        <span v-for="tag in visibleTags" :key="tag" :title="tag">{{ tag }}</span>
-      </div>
-      <div
-        v-if="(card.type === 'feature' || card.type === 'task') && card.columnKey === 'dev' && card.taskProgress && card.taskProgress.total > 0"
-        class="feature-progress"
-        :aria-label="progressLabel"
-        :title="progressLabel"
-      >
-        <div class="p-track"><div class="p-fill" :style="{ width: `${card.taskProgress.percent}%` }" /></div>
-        <span>{{ card.taskProgress.completed }}/{{ card.taskProgress.total }} 项</span>
-      </div>
-      <p v-if="displaySummary" class="card-summary">{{ displaySummary }}</p>
-      <footer v-if="showCardFooter" class="card-footer" :title="card.acceptanceCriteria">
-        <CheckCheck :size="14" aria-hidden="true" />
-        <span>{{ card.acceptanceCriteria }}</span>
-      </footer>
+      <h3 :title="displayTitle">{{ displayTitle }}</h3>
+      <template v-if="!compact">
+        <span v-if="card.dependencyNumbers?.length" class="activity-chip" @click.stop="openCollaboration(card)">依赖 #{{card.dependencyNumbers.join('、#')}}</span>
+        <p v-if="card.type === 'project' && projectPath" class="project-path-line" :title="projectPath">{{ projectPath }}</p>
+        <div v-if="projectInfo?.repoCount" class="card-labels"><span>{{ projectInfo.repoCount }} 个仓库 · {{ projectInfo.moduleCount }} 个模块</span></div>
+        <div v-if="hasLabels"  class="card-labels">
+          <span v-if="showProjectChip" class="project-chip" :title="projectName">{{ projectName }}</span>
+          <span v-if="card.columnKey === 'release' && versionTitle" class="version-chip" :title="`版本 ${versionTitle}`">版本 {{ versionTitle }}</span>
+          <span v-for="tag in visibleTags" :key="tag" :title="tag">{{ tag }}</span>
+        </div>
+        <div
+          v-if="(card.type === 'feature' || card.type === 'task' || (card.mode === 'work' && card.type === 'requirement')) && card.columnKey === 'dev' && card.taskProgress && card.taskProgress.total > 0"
+          class="feature-progress"
+          :aria-label="progressLabel"
+          :title="progressLabel"
+        >
+          <div class="p-track"><div class="p-fill" :style="{ width: `${card.taskProgress.percent}%` }" /></div>
+          <span>{{ card.taskProgress.completed }}/{{ card.taskProgress.total }} 项</span>
+        </div>
+        <p v-if="!card.reviewFix && displaySummary" class="card-summary">{{ displaySummary }}</p>
+        <footer v-if="!card.reviewFix && showCardFooter" class="card-footer" :title="card.acceptanceCriteria">
+          <CheckCheck :size="14" aria-hidden="true" />
+          <span>{{ card.acceptanceCriteria }}</span>
+        </footer>
+      </template>
+    </button>
+    <ReviewFixProgress v-if="card.reviewFix" :batch="card.reviewFix" @open="(member, anchor) => emit('open', member, anchor)" />
+    <button v-if="card.type === 'project'" type="button" class="preview-trigger" :aria-label="'预览项目 ' + projectName" title="预览项目" @pointerdown.stop @click.stop="preview(true)">
+      <Eye :size="15" />
     </button>
     <Teleport to="body">
       <div
@@ -400,14 +455,25 @@ onBeforeUnmount(() => {
         :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
         @pointerdown.stop
       >
-        <button type="button" @click="openFromMenu"><Maximize2 :size="15" /> 打开卡片详情</button>
-        <button type="button" @click="launch('agent')"><Bot :size="15" /> 用 Agent 打开</button>
-        <button type="button" @click="launch('terminal')"><TerminalSquare :size="15" /> 在项目终端中打开</button>
+        <button type="button" @click="openFromMenu"><Maximize2 :size="15" /> {{ card.type === 'project' ? '打开项目详情' : '打开卡片详情' }}</button>
+        <template v-if="card.type === 'project'">
+          <button type="button" @click="launchProjectAction('filter')"><Filter :size="15" /> 只看此项目</button>
+          <button type="button" @click="launchProjectAction('overview')"><ChartNoAxesCombined :size="15" /> 查看项目总览</button>
+          <span class="context-menu-separator" />
+          <button type="button" @click="launchProjectAction('settings')"><Settings :size="15" /> 项目设置</button>
+          <button type="button" @click="launchProjectAction('repos')"><Network :size="15" /> 仓库与模块</button>
+          <button type="button" @click="launchProjectAction('git')"><GitBranch :size="15" /> Git 管理</button>
+          <button type="button" @click="launchProjectAction('launcher')"><Play :size="15" /> 项目启动器</button>
+          <button type="button" @click="launchProjectAction('collaboration')"><Users :size="15" /> 多 Agent 协同</button>
+          <span class="context-menu-separator" />
+          <button type="button" @click="launchProjectAction('review')"><ScanSearch :size="15" /> AI 审查项目</button>
+        </template>
+        <template v-if="development">
+          <button type="button" @click="launch('agent')"><Bot :size="15" /> 用 Agent 打开</button>
+          <button type="button" @click="launch('terminal')"><TerminalSquare :size="15" /> 在项目终端中打开</button>
+        </template>
         <template v-if="card.type === 'project'">
           <span class="context-menu-separator" />
-          <button v-if="card.type === 'project'" type="button" :disabled="card.projectId === activeProjectId" @click="launchProjectAction('set-active')"><CircleDot :size="15" /> {{ card.projectId === activeProjectId ? '当前操作项目' : '设为操作项目' }}</button>
-          <button type="button" @click="launchProjectAction('review')"><ScanSearch :size="15" /> AI 审查项目</button>
-          <button type="button" @click="launchProjectAction('git')"><GitBranch :size="15" /> Git 分支管理</button>
           <button type="button" @click="launchProjectAction('toggle-status')">
             <Play v-if="projectStatus === 'paused'" :size="15" />
             <Pause v-else :size="15" />
@@ -416,16 +482,17 @@ onBeforeUnmount(() => {
           <button class="context-menu-danger" type="button" @click="launchProjectAction('archive')"><Archive :size="15" /> 归档项目</button>
         </template>
         <template v-else>
-          <button v-if="['task','feature','bug'].includes(card.type)" type="button" @click="closeContextMenu(); openCollaboration(card)"><GitBranch :size="15" /> 协同、拆分与依赖</button>
-          <span class="context-menu-label">移动到</span>
+          <button v-if="canRecheck" type="button" :disabled="!!analyzing || activity?.running || activity?.queued" @click="closeContextMenu(); emit('recheck', card)"><ScanSearch :size="15" /> 再次审查此问题</button>
+          <button v-if="development && ['task','feature','bug'].includes(card.type)" type="button" @click="closeContextMenu(); openCollaboration(card)"><GitBranch :size="15" /> 协同、拆分与依赖</button>
+          <span v-if="moveTargets.length" class="context-menu-label">移动到</span>
           <button v-for="target in moveTargets" :key="target.key" type="button" @click="moveFromMenu(target.key)">{{ target.name }}</button>
           <template v-if="props.versionTitle !== null && props.versionTitle !== undefined">
             <span class="context-menu-separator" />
             <button type="button" @click="unassignFromMenu"><PackageX :size="15" /> 从版本 {{ props.versionTitle }} 取出</button>
           </template>
-          <span class="context-menu-separator" />
-          <button v-if="card.gitBranch === null" type="button" @click="attachWorktreeFromMenu"><GitBranch :size="15" /> 使用现有工作树</button>
-          <button v-else type="button" disabled><GitBranch :size="15" /> 已关联 {{ card.gitBranch }}</button>
+          <span v-if="development" class="context-menu-separator" />
+          <button v-if="development && card.gitBranch === null" type="button" @click="attachWorktreeFromMenu"><GitBranch :size="15" /> 使用现有工作树</button>
+          <button v-else-if="development" type="button" disabled><GitBranch :size="15" /> 已关联 {{ card.gitBranch }}</button>
           <span class="context-menu-separator" />
           <button class="context-menu-danger" type="button" @click="archiveFromMenu"><Archive :size="15" /> 归档卡片</button>
         </template>

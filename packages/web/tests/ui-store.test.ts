@@ -9,6 +9,17 @@ beforeEach(() => {
 })
 
 describe('useUiStore', () => {
+  it('remembers the board mode and compact density separately, ignoring invalid preferences', async () => {
+    localStorage.setItem('zephyr-kanban.board-mode', 'other')
+    const ui = useUiStore()
+    expect([ui.boardMode, ui.density]).toEqual(['development', 'standard'])
+    ui.boardMode = 'work'
+    ui.density = 'compact'
+    await nextTick()
+    setActivePinia(createPinia())
+    expect([useUiStore().boardMode, useUiStore().density]).toEqual(['work', 'compact'])
+  })
+
   it('移动端列变化时写入原键，未变化时不写', async () => {
     const ui = useUiStore()
 

@@ -16,6 +16,7 @@ import { cardCode } from '../../card-code.ts'
 import { canAcceptVersionDrop } from './drop-rules.ts'
 
 const props = defineProps<{
+  compact?: boolean
   card: Card
   /** 归入本版本的卡片（versionCardId 指向本卡）。 */
   members: readonly Card[]
@@ -37,6 +38,7 @@ const emit = defineEmits<{
 
 const root = ref<HTMLElement | null>(null)
 const dropActive = ref(false)
+const expanded = ref(false)
 const contextMenu = ref<{ x: number; y: number; memberId: string | null } | null>(null)
 // 发布是批量上线动作：第一次点击进入确认态（3 秒内再点才执行），防误触。
 const confirming = ref(false)
@@ -74,7 +76,7 @@ onMounted(() => {
           sourceCardType: source.data.sourceCardType,
           sourceColumnKey: source.data.sourceColumnKey,
           sourceProjectId: source.data.sourceProjectId,
-          targetProjectId: props.card.projectId,
+          targetProjectId: props.card.projectId ?? '',
           targetCardId: props.card.id,
           isTransitionAllowed: props.canMove,
         })
@@ -178,12 +180,16 @@ function unassignMember(memberId: string): void {
       </button>
       <div class="version-card-meta">
         <span class="version-card-project">{{ projectName }}</span>
-        <span class="version-card-count">{{ released ? `${members.length} 张卡片已上线` : `${members.length} 张卡片待发布` }}</span>
+        <button v-if="compact && members.length" class="version-card-count version-expand" type="button"
+          :aria-expanded="expanded" @click="expanded = !expanded">
+          {{ expanded ? '收起' : '展开' }} {{ members.length }} 张卡片
+        </button>
+        <span v-else class="version-card-count">{{ released ? `${members.length} 张卡片已上线` : `${members.length} 张卡片待发布` }}</span>
       </div>
     </div>
     <p v-if="dropActive" class="version-card-drop-hint">松开即归入该版本</p>
     <template v-else>
-      <ul v-if="members.length > 0" class="version-card-members" :aria-label="`归入版本 ${card.title} 的卡片`">
+      <ul v-if="members.length > 0 && (!compact || expanded)" class="version-card-members" :aria-label="`归入版本 ${card.title} 的卡片`">
         <li v-for="member in members" :key="member.id">
           <button type="button" :title="`打开「${member.title}」`" @click="openCard(member)" @contextmenu="openMenu($event, member.id)">
             <span class="member-code">{{ cardCode(member) }}</span>
@@ -191,7 +197,7 @@ function unassignMember(memberId: string): void {
           </button>
         </li>
       </ul>
-      <p v-else-if="!released" class="version-card-empty">把待发布列的卡片拖到这里，即可归入该版本</p>
+      <p v-else-if="!compact && !released" class="version-card-empty">把待发布列的卡片拖到这里，即可归入该版本</p>
     </template>
     <Teleport to="body">
       <menu

@@ -45,6 +45,14 @@ export function loadRuntime(): Promise<RuntimeInfo> {
   return promise
 }
 
+/** 切换服务商须经用户选择，不能对只读请求自动换用其他 CLI。 */
+export function boardAnalysisOptions(runtime: RuntimeInfo) {
+  const types = runtime.adapters
+    .filter(a => a.available && (a.supportsBoardAnalysis ?? a.permissionModes.includes('read-only')))
+    .map(a => a.type)
+  return { types, preferred: types.includes(runtime.defaultAdapter) ? runtime.defaultAdapter : '' }
+}
+
 export function loadSettings(): Promise<GlobalSettings> {
   if (settingsCache.value !== null) return Promise.resolve(settingsCache.value)
   if (settingsPending !== null) return settingsPending

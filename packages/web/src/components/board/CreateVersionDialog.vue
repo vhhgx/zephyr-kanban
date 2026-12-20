@@ -83,14 +83,14 @@ function onManualInput(): void {
 }
 
 function reset(): void {
-  projectId.value = props.activeProjectId ?? props.projects[0]?.id ?? null
+  projectId.value = props.activeProjectId ?? null
   mode.value = 'bump'
   bump.value = 'minor'
   manualInput.value = ''
   manualError.value = null
 }
 
-// 挂载即同步默认项目（watch 只在 open 变化时触发，首帧要直接就绪）。
+// 挂载即同步显式指定的项目（watch 只在 open 变化时触发，首帧要直接就绪）。
 reset()
 
 function confirm(): void {
@@ -120,6 +120,7 @@ watch(open, value => { if (value) reset() })
     <div class="form-group version-dialog-project">
       <label class="form-label" for="version-project-select">目标项目</label>
       <select id="version-project-select" v-model="projectId" class="std-input version-project-select" aria-label="选择版本所属项目">
+        <option :value="null" disabled>请选择项目</option>
         <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
       </select>
     </div>

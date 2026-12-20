@@ -24,7 +24,7 @@ const emit = defineEmits<{ cancel: []; launch: [input: ToolLaunchInput] }>()
 const activeProjects = computed(() => props.projects.filter(item => item.status !== 'archived'))
 const initialActiveId = props.initialProjectId !== null && props.projects.some(item => item.id === props.initialProjectId && item.status !== 'archived')
   ? props.initialProjectId
-  : (props.projects.find(item => item.status !== 'archived')?.id ?? props.projects[0]?.id ?? '')
+  : ''
 const projectId = ref(initialActiveId)
 const runtime = ref<RuntimeInfo | null>(null)
 const { adapterType, permissionMode, adapter } = useAgentSelection(runtime, 'write')

@@ -1,6 +1,6 @@
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { AgentRunOptions, Card, CardType, ColumnKey, GlobalBoardSnapshot, Project, ProjectReviewScope, ProjectStatus } from '@zephyr-kanban/core'
+import type { AgentRunOptions, BoardAction, BoardMode, Card, CardType, ColumnKey, GlobalBoardSnapshot, Project, ProjectReviewScope, ProjectStatus } from '@zephyr-kanban/core'
 import { canMoveCard } from '@zephyr-kanban/core/domain/state-machine'
 import { api } from '../api/client.ts'
 import { uuid } from '../uuid.ts'
@@ -12,23 +12,13 @@ function errorMessage(error: unknown): string {
 
 export const useBoardStore = defineStore('board', () => {
   const projects = ref<readonly Project[]>([])
-  const defaultProjectId = ref<string | null>(null)
   const board = ref<GlobalBoardSnapshot | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const movingCards = ref<ReadonlySet<string>>(new Set())
+  const analyzing = ref(new Map<string, BoardAction>())
   const reviewRequestIds = new Map<string, string>()
   let refreshGeneration = 0
-
-  // 「默认项目」：新建卡片 / 终端的归属兜底与初始焦点，没有任何交互切换入口——
-// 多项目并行运行时不存在「正在操作的项目」这个概念。
-const defaultProject = computed(() => projects.value.find(project => project.id === defaultProjectId.value) ?? null)
-
-  function pickDefaultProjectId(list: readonly Project[], currentId: string | null): string | null {
-    const activeProjects = list.filter(project => project.status !== 'archived')
-    if (currentId !== null && activeProjects.some(project => project.id === currentId)) return currentId
-    return activeProjects[0]?.id ?? list[0]?.id ?? null
-  }
 
   async function initialize(): Promise<void> {
     loading.value = true
@@ -36,17 +26,11 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     try {
       board.value = await api.globalBoard()
       projects.value = board.value.projects
-      defaultProjectId.value = pickDefaultProjectId(projects.value, defaultProjectId.value)
     } catch (cause) {
       error.value = errorMessage(cause)
     } finally {
       loading.value = false
     }
-  }
-
-  /** 设为默认项目（右键菜单入口）：只改新建卡片/终端的归属兜底，不切换任何视图。 */
-  function setDefaultProject(projectId: string): void {
-    defaultProjectId.value = projectId
   }
 
   async function refresh(): Promise<void> {
@@ -71,7 +55,6 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
       board.value = snapshot
     }
     projects.value = snapshot.projects
-    defaultProjectId.value = pickDefaultProjectId(snapshot.projects, defaultProjectId.value)
     error.value = null
   }
 
@@ -101,7 +84,6 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
       }
       onStage?.('registered')
       await refresh()
-      defaultProjectId.value = project.id
       // 文档位置由后端在建项目时自动挂 `<项目>/docs`，前端不再补挂文档根。
       if (input.startReview) {
         onStage?.('starting-review')
@@ -126,15 +108,15 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
 
   async function createCard(input: {
     repoScope?: string[]
-    projectId?: string
+    projectId?: string | null
+    mode?: BoardMode
     type: Exclude<CardType, 'project'>
     title: string
     body?: string
     acceptanceCriteria?: string
     columnKey?: ColumnKey
-  }): Promise<Card | null> {
-    const projectId = input.projectId ?? defaultProjectId.value
-    if (projectId === null) return null
+  }): Promise<Card> {
+    const projectId = input.projectId ?? null
     error.value = null
     try {
       const card = await api.createCard({ body: '', acceptanceCriteria: '', ...input, projectId })
@@ -155,6 +137,7 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     const snapshot = board.value
     if (snapshot === null) return false
     const card = snapshot.cards.find(item => item.id === cardId)
+    if (card?.reviewFix) return card.columnKey === 'release' && toColumnKey === 'done' && card.phase === 'merged'
     return card !== undefined && canMoveCard(card, toColumnKey)
   }
 
@@ -243,6 +226,17 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     await refresh().catch(() => undefined)
   }
 
+  async function analyzeCard(card: Card, action: BoardAction, adapter?: string) {
+    if (analyzing.value.has(card.id)) throw new Error('这张卡正在处理，请稍候')
+    analyzing.value.set(card.id, action)
+    try {
+      return await api.boardAction(card, action, adapter)
+    } finally {
+      analyzing.value.delete(card.id)
+      await refresh()
+    }
+  }
+
   async function reviewProject(projectId: string, options: AgentRunOptions = {}): Promise<void> {
     const requestKey = `${projectId}:${JSON.stringify(options)}`
     const requestId = reviewRequestIds.get(requestKey) ?? uuid()
@@ -255,17 +249,13 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
     }
   }
 
-  async function setProjectStatus(status: ProjectStatus, projectId?: string): Promise<void> {
-    const target = projectId ?? defaultProjectId.value
-    if (target === null) return
-    const updated = await api.setProjectStatus(target, status)
+  async function setProjectStatus(status: ProjectStatus, projectId: string): Promise<void> {
+    await api.setProjectStatus(projectId, status)
     await refresh()
-    if (projectId === undefined) defaultProjectId.value = updated.id
   }
 
-  async function releaseProject(version?: string): Promise<void> {
-    if (defaultProjectId.value === null) return
-    await api.releaseProject(defaultProjectId.value, version)
+  async function releaseProject(projectId: string, version?: string): Promise<void> {
+    await api.releaseProject(projectId, version)
     await refresh()
   }
 
@@ -277,15 +267,14 @@ const defaultProject = computed(() => projects.value.find(project => project.id 
 
   return {
     projects,
-    defaultProjectId,
-    defaultProject,
     board,
     loading,
     error,
+    analyzing,
+    analyzeCard,
     movingCards,
     initialize,
     refresh,
-    setDefaultProject,
     createProject,
     createCard,
     canMove,

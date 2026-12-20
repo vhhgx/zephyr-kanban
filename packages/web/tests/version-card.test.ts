@@ -57,6 +57,22 @@ function mountVersionCard(members: readonly Card[] = [member]) {
 }
 
 describe('VersionCard', () => {
+  it('hides the member list in compact mode until requested', async () => {
+    const wrapper = mount(VersionCard, {
+      props: { card: versionCard, members: [member], projectName: 'workspace', compact: true },
+    })
+    const toggle = wrapper.get('.version-expand')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.version-card-members').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.member-title').text()).toBe(member.title)
+    await toggle.trigger('click')
+    await wrapper.setProps({compact:false})
+    expect(wrapper.get('.member-title').text()).toBe(member.title)
+    wrapper.unmount()
+  })
+
   it('shows the version number, the member count and the release action', () => {
     const wrapper = mountVersionCard()
 

@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import type { Card, ColumnKey, Project } from '@zephyr-kanban/core'
+import type { BoardMode, Card, ColumnKey, Project } from '@zephyr-kanban/core'
 
 /** 移动端列选中状态的持久化键（跨刷新保留）。 */
 export const MOBILE_COLUMN_KEY = 'zephyr-kanban.mobile-column'
@@ -10,10 +10,23 @@ export const MOBILE_COLUMN_KEY = 'zephyr-kanban.mobile-column'
  * 不带任何数据请求——看板数据仍在 stores/board.ts。
  */
 export const useUiStore = defineStore('ui', () => {
+  function preference<T extends string>(key: string, fallback: T, alternative: T) {
+    const value = ref<T>(fallback)
+    try {
+      if (localStorage.getItem(key) === alternative) value.value = alternative
+    } catch { /* 浏览器禁用存储时保留会话内偏好 */ }
+    watch(value, next => {
+      try { localStorage.setItem(key, String(next)) } catch { /* 仅本次有效 */ }
+    })
+    return value
+  }
+
+  const boardMode = preference<BoardMode>('zephyr-kanban.board-mode', 'development', 'work')
+  const density = preference('zephyr-kanban.card-density', 'standard', 'compact')
   const knowledgeOpen = ref(false)
   const documentReviewOpen = ref(false)
   const initialDocumentReviewId = ref<string | null>(null)
-  const notificationsOpen = ref(false)
+  const notificationView = ref<'all' | 'answer' | 'review' | null>(null)
   const archivedCardsOpen = ref(false)
   const settingsOpen = ref(false)
   const createProjectOpen = ref(false)
@@ -65,10 +78,12 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   return {
+    boardMode,
+    density,
     knowledgeOpen,
     documentReviewOpen,
     initialDocumentReviewId,
-    notificationsOpen,
+    notificationView,
     archivedCardsOpen,
     settingsOpen,
     createProjectOpen,

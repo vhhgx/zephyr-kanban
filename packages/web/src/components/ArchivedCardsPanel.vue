@@ -6,19 +6,21 @@ import { api } from '../api/client.ts'
 import BaseDialog from './BaseDialog.vue'
 import AppSelect from './AppSelect.vue'
 
-const props = defineProps<{ projects: readonly Project[]; defaultProjectId: string | null }>()
+const props = defineProps<{ projects: readonly Project[]; initialProjectId: string | null }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const projectId = ref('')
 const cards = ref<readonly Card[]>([])
 const busyCardId = ref<string | null>(null)
 const error = ref<string | null>(null)
-const visibleCards = computed(() => projectId.value === '' ? cards.value : cards.value.filter(card => card.projectId === projectId.value))
+const visibleCards = computed(() => projectId.value === '' ? cards.value : cards.value.filter(card => (card.projectId ?? 'unassigned') === projectId.value))
 const projectOptions = computed(() => [
   { value: '', label: '全部项目' },
+  { value: 'unassigned', label: '未分配' },
   ...props.projects.map(project => ({ value: project.id, label: `${project.name} · ${project.path}` })),
 ])
 
-function projectName(id: string): string {
+function projectName(id: string | null): string {
+  if (id === null) return '未分配'
   return props.projects.find(project => project.id === id)?.name ?? '未知项目'
 }
 
@@ -41,7 +43,7 @@ async function restore(card: Card): Promise<void> {
 }
 
 onMounted(() => {
-  projectId.value = props.defaultProjectId ?? ''
+  projectId.value = props.initialProjectId ?? ''
   void load()
 })
 </script>

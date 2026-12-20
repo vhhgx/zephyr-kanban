@@ -9,6 +9,34 @@ beforeEach(() => {
 })
 
 describe('useWindowsStore', () => {
+  it('窗口别名独立于会话标题，最小化后保留，清空后恢复自动名称', () => {
+    const windows = useWindowsStore()
+    windows.openAgent('p1', 'card')
+    windows.openAgent('p1')
+    const id = windows.agentWindows[0]!.id
+    windows.rename('agent', id, '  核对接口  ')
+    windows.toggle('agent', id)
+    windows.setAgentTitle(id, '切换任务')
+    windows.toggle('agent', id)
+    expect(windows.agentWindows[0]?.customName).toBeUndefined()
+    expect(windows.agentWindows[1]).toMatchObject({ customName: '核对接口', sessionTitle: '切换任务', initialCardId: 'card' })
+    windows.rename('agent', id, '')
+    expect(windows.agentWindows[1]?.customName).toBe('')
+  })
+
+  it('终端窗口名称随可恢复会话持久化', async () => {
+    const windows = useWindowsStore()
+    windows.openTerminal('p1')
+    const id = windows.terminalWindows[0]!.id
+    windows.setTerminalSession(id, 'session')
+    windows.rename('terminal', id, '前端服务')
+    await nextTick()
+    setActivePinia(createPinia())
+    const restored = useWindowsStore()
+    restored.restoreSavedTerminalWindows(['p1'])
+    expect(restored.terminalWindows[0]).toMatchObject({ customName: '前端服务', sessionId: 'session' })
+  })
+
   it('层级从 TOOL_LAYER_START + 1 起，终端与 Agent 共用一个计数器', () => {
     const windows = useWindowsStore()
 
