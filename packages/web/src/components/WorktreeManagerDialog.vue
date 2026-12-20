@@ -6,6 +6,7 @@ import { api, type ManagedWorktree } from '../api/client.ts'
 import BaseDialog from './BaseDialog.vue'
 import DiffViewerDialog from './DiffViewerDialog.vue'
 
+const props = defineProps<{ projectId?: string | null }>()
 const emit = defineEmits<{ close: []; openCard: [cardId: string]; changed: [] }>()
 const worktrees = ref<readonly ManagedWorktree[]>([])
 const loading = ref(true)
@@ -15,19 +16,22 @@ const notice = ref<string | null>(null)
 const diffItem = ref<ManagedWorktree | null>(null)
 
 const grouped = computed(() => {
-  const map = new Map<string, { projectName: string; items: ManagedWorktree[] }>()
+  const map = new Map<string, { label: string; path: string; items: ManagedWorktree[] }>()
   for (const item of worktrees.value) {
-    const entry = map.get(item.projectId) ?? { projectName: item.projectName, items: [] }
+    const key = JSON.stringify([item.projectId, item.repoId])
+    const label = item.repoName === item.projectName ? item.projectName : [item.projectName, item.repoName].join(' · ')
+    const entry = map.get(key) ?? { label, path: item.projectPath, items: [] }
     entry.items.push(item)
-    map.set(item.projectId, entry)
+    map.set(key, entry)
   }
-  return [...map.entries()].map(([projectId, value]) => ({ projectId, ...value }))
+  return [...map.entries()].map(([key, value]) => ({ key, ...value }))
 })
 
 async function load(): Promise<void> {
   loading.value = true
   try {
-    worktrees.value = await api.worktrees()
+    const result = await api.worktrees()
+    worktrees.value = props.projectId ? result.filter(item => item.projectId === props.projectId) : result
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取工作树列表'
   } finally {
@@ -73,13 +77,13 @@ async function run(item: ManagedWorktree, action: 'merge' | 'remove'): Promise<v
     <template #header-extra>
       <button class="icon-button" type="button" aria-label="刷新" title="刷新" :disabled="loading" @click="load"><RefreshCw :size="17" /></button>
     </template>
-            <p class="git-panel-hint">列出所有项目已开启的工作树。合并会先干跑检查冲突（有冲突则不落地），删除只移除工作树目录、保留分支。</p>
+            <p class="git-panel-hint">按项目与仓库列出卡片关联的工作树。合并会先干跑检查冲突（有冲突则不落地），删除只移除工作树目录、保留分支。</p>
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
             <p v-else-if="notice" class="settings-saved">{{ notice }}</p>
             <p v-if="loading" class="picker-empty">正在读取工作树…</p>
             <p v-else-if="worktrees.length === 0" class="picker-empty">当前没有已开启的工作树。</p>
-            <div v-for="group in grouped" :key="group.projectId" class="worktree-group">
-              <p class="section-kicker">{{ group.projectName }}</p>
+            <div v-for="group in grouped" :key="group.key" class="worktree-group">
+              <p class="section-kicker" :title="group.path">{{ group.label }}</p>
               <ul class="worktree-manage-list">
                 <li v-for="item in group.items" :key="item.cardId">
                   <div class="worktree-manage-main">
@@ -122,7 +126,7 @@ async function run(item: ManagedWorktree, action: 'merge' | 'remove'): Promise<v
   <DiffViewerDialog
     v-if="diffItem !== null"
     :card-id="diffItem.cardId"
-    :title="`工作树变更 · ${diffItem.branch}`"
+    :title="`工作树变更 · ${diffItem.repoName} · ${diffItem.branch}`"
     @close="diffItem = null"
   />
 </template>

@@ -2,10 +2,12 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import {
+  assertGitIdle,
   ATTACHMENTS_SUBDIR,
   attachmentsDirectoryFor,
   DomainError,
   GitService,
+  gitTrees,
   PROJECT_REVIEW_SCOPES,
   PROJECT_STATUSES,
   ZEPHYR_DIR,
@@ -15,7 +17,9 @@ import {
   type ProjectStatus,
 } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
+import { gitTarget, registerGitRoutes } from './git.js'
 import { assertPermissionModeAllowed } from '../permissions.js'
+import { decodeImageUpload } from './session-images.js'
 
 interface ProjectParams {
   id: string
@@ -60,30 +64,35 @@ function reviewAdapters(types: unknown, arbiter: unknown): { adapterTypes?: read
 }
 
 export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore): void {
-  server.get('/api/v1/board', async () => core.projects.globalBoard())
+  server.get('/api/v1/board', async () => ({ ...core.projects.globalBoard(), recentMemos: core.memos.recent() }))
 
   server.get('/api/v1/projects', async () => ({ projects: core.projects.list() }))
 
   // git 探测结果是启动期的环境事实，做 30s 内存缓存避免看板轮询反复 spawn git。
   const git = new GitService()
   const gitInfoCache = new Map<string, { at: number; info: GitInfo }>()
-  server.get<{ Params: ProjectParams }>('/api/v1/projects/:id/git-info', async request => {
-    const project = core.repository.getProject(request.params.id)
-    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+  registerGitRoutes(server, core, path => gitInfoCache.delete(path))
+  server.get<{ Params: ProjectParams; Querystring: { repoId?: string; cardId?: string } }>('/api/v1/projects/:id/git-info', async request => {
+    const project = gitTarget(core, request.params.id, request.query.repoId)
+    const card = request.query.cardId ? core.repository.getCard(request.query.cardId) : null
     const cached = gitInfoCache.get(project.path)
-    if (cached !== undefined && Date.now() - cached.at < 30_000) return cached.info
+    // 启动弹窗需要此刻检出的分支，不能使用上次探测或其他卡片的结果。
+    if (!card && cached && cached.info.devBranch === project.devBranch && Date.now() - cached.at < 30_000) return cached.info
     const isRepo = git.isRepo(project.path)
+    const currentBranch = isRepo ? git.currentBranch(project.path) : null
+    const unborn = currentBranch && !git.branchExists(project.path, currentBranch)
     const info: GitInfo = {
       isRepo,
-      currentBranch: isRepo ? git.currentBranch(project.path) : null,
+      currentBranch,
+      ...(unborn ? { unborn: true } : {}),
       // 项目设定了开发主分支时优先，否则回退自动探测。
-      defaultBase: isRepo ? project.devBranch ?? git.defaultBase(project.path) : null,
+      defaultBase: isRepo && !unborn ? project.devBranch ?? git.defaultBase(project.path) : null,
       devBranch: project.devBranch,
     }
     gitInfoCache.set(project.path, { at: Date.now(), info })
     // 淘汰已不存在项目的条目并限制总量，避免长期运行后缓存只增不减。
     if (gitInfoCache.size > 64) {
-      const live = new Set(core.projects.list().map(item => item.path))
+      const live = new Set(core.projects.list().flatMap(item => [item.path, ...item.moduleOptions?.map(m => m.path) ?? []]))
       for (const key of gitInfoCache.keys()) if (!live.has(key)) gitInfoCache.delete(key)
       while (gitInfoCache.size > 64) {
         const oldest = [...gitInfoCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]?.[0]
@@ -91,6 +100,7 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
         gitInfoCache.delete(oldest)
       }
     }
+    if (card && card.projectId === request.params.id && core.system.plan(card)) return { ...info, systemPlan: true }
     return info
   })
 
@@ -117,7 +127,10 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
   server.put<{ Params: ProjectParams; Body: { devBranch?: unknown } }>('/api/v1/projects/:id/dev-branch', async request => {
     const value = request.body?.devBranch
     if (value !== null && typeof value !== 'string') throw new DomainError('validation', 'devBranch must be a string or null')
+    const existing = core.repository.getProject(request.params.id)
+    if (existing) assertGitIdle(existing.path)
     const project = core.projects.setDevBranch(request.params.id, typeof value === 'string' ? value : null)
+    gitInfoCache.delete(project.path)
     if (project.devBranch !== null && !git.branchExists(project.path, project.devBranch)) {
       // 允许设置尚不存在的分支名（如尚未创建的 release 分支），但提示调用方。
       return { project, warning: `本地不存在分支 ${project.devBranch}` }
@@ -126,20 +139,27 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
   })
 
   // 已开启的工作树清单：供卡片「使用现有工作树」入口复用（按分支去重）。
-  server.get<{ Params: ProjectParams }>('/api/v1/projects/:id/worktrees', async request => {
-    const project = core.repository.getProject(request.params.id)
-    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
-    const seen = new Set<string>()
+  server.get<{ Params: ProjectParams; Querystring: { cardId?: string } }>('/api/v1/projects/:id/worktrees', async request => {
+    const { cardId } = request.query
+    const card = cardId === undefined ? null : core.repository.getCard(cardId)
+    if (cardId !== undefined && card?.projectId !== request.params.id) throw new DomainError('not_found', '找不到项目卡片')
+    const project = card ? core.repository.projectForCard(card) : gitTarget(core, request.params.id)
+    const trees = git.isRepo(project.path) ? await gitTrees(project.path) : []
+    const cards = core.repository.listProjectGitCards(project.id).filter(c => core.repository.projectForCard(c)?.path === project.path)
+    const byBranch = new Map(cards.map(c => [c.gitBranch!, c]))
     const worktrees = []
-    for (const card of core.repository.listProjectGitCards(project.id)) {
-      const branch = card.gitBranch!
-      if (seen.has(branch)) continue
-      seen.add(branch)
+    for (const tree of trees) {
+      if (!tree.managed || !tree.branch) continue
+      const card = byBranch.get(tree.branch)
       worktrees.push({
-        cardId: card.id,
-        cardTitle: card.title,
-        branch,
-        worktreePath: card.worktreePath,
+        cardId: card?.id ?? null, cardTitle: card?.title ?? '项目工作树',
+        branch: tree.branch, worktreePath: tree.path, available: !tree.locked && tree.dirty !== null,
+      })
+      byBranch.delete(tree.branch)
+    }
+    for (const [branch, card] of byBranch) {
+      worktrees.push({
+        cardId: card.id, cardTitle: card.title, branch, worktreePath: card.worktreePath,
         available: card.worktreePath !== null && git.worktreeExists(card.worktreePath),
       })
     }
@@ -149,10 +169,9 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
   // 项目 Diff 查看：支持 working（未提交改动）与 branch（相对开发主分支），传 file 时返回单文件 unified patch。
   server.get<{
     Params: ProjectParams
-    Querystring: { scope?: string; base?: string; file?: string }
+    Querystring: { scope?: string; base?: string; file?: string; repoId?: string }
   }>('/api/v1/projects/:id/git-diff', async request => {
-    const project = core.repository.getProject(request.params.id)
-    if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
+    const project = gitTarget(core, request.params.id, request.query.repoId)
     const scope = request.query.scope === 'branch' ? 'branch' : 'working'
     const base = request.query.base?.trim() || project.devBranch || null
     const file = request.query.file?.trim()
@@ -222,12 +241,6 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
     return { cards: core.workflow.releaseProject(request.params.id, requestId, typeof request.body?.version === 'string' ? request.body.version : undefined) }
   })
 
-  const IMAGE_MIME_EXT: Readonly<Record<string, string>> = {
-    'image/png': '.png',
-    'image/jpeg': '.jpg',
-    'image/webp': '.webp',
-    'image/gif': '.gif',
-  }
   const EXT_IMAGE_MIME: Readonly<Record<string, string>> = {
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
@@ -235,7 +248,6 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
     '.webp': 'image/webp',
     '.gif': 'image/gif',
   }
-  const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
   const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/
 
   function ensureAttachmentsIgnored(projectPath: string): void {
@@ -259,21 +271,7 @@ export function registerProjectRoutes(server: FastifyInstance, core: KanbanCore)
     async (request, reply) => {
       const project = core.repository.getProject(request.params.id)
       if (project === null) throw new DomainError('not_found', 'Project not found', { projectId: request.params.id })
-      const mimeType = requiredText(request.body?.mimeType, 'mimeType').toLowerCase()
-      const ext = IMAGE_MIME_EXT[mimeType]
-      if (ext === undefined) {
-        throw new DomainError('validation', '仅支持 PNG、JPEG、WebP、GIF 图片格式', { mimeType })
-      }
-      const rawBase64 = requiredText(request.body?.dataBase64, 'dataBase64')
-      const cleaned = rawBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '')
-      const buffer = Buffer.from(cleaned, 'base64')
-      if (buffer.length === 0) {
-        throw new DomainError('validation', '图片内容为空')
-      }
-      if (buffer.length > MAX_ATTACHMENT_BYTES) {
-        throw new DomainError('validation', '单张图片不能超过 10MB', { size: buffer.length })
-      }
-      const rawName = typeof request.body?.filename === 'string' ? request.body.filename.trim() : ''
+      const { mimeType, ext, buffer, rawName } = decodeImageUpload(request.body)
       const stem = rawName
         .replace(/\.[^.]+$/, '')
         .replace(/[^A-Za-z0-9_-]+/g, '-')

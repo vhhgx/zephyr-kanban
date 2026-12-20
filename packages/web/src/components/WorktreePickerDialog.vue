@@ -15,7 +15,7 @@ const error = ref<string | null>(null)
 
 onMounted(async () => {
   try {
-    worktrees.value = await api.projectWorktrees(props.projectId)
+    worktrees.value = await api.projectWorktrees(props.projectId, props.card.id)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取工作树列表'
   } finally {
@@ -58,7 +58,7 @@ async function attach(item: ProjectWorktree): Promise<void> {
                 </button>
               </li>
             </ol>
-            <p v-else class="picker-empty">当前项目还没有已开启的工作树，先在任意卡片上发起隔离开发即可创建。</p>
+            <p v-else class="picker-empty">当前项目还没有已开启的工作树，可在项目的「Git 管理」中新建工作树，或在卡片上发起隔离开发。</p>
           </section>
     <template #actions>
       <footer class="dialog-actions">

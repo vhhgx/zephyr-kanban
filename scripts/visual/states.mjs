@@ -216,7 +216,7 @@ export const STATES = [
       await v.untilSelector('.board-column[data-column="project"] .board-card')
       v.ctxmenuSel('.board-column[data-column="project"] .board-card', 120, 120)
       await v.untilSelector('.card-context-menu')
-      v.clickText('.card-context-menu button', 'Git 分支管理')
+      v.clickText('.card-context-menu button', 'Git 管理')
       await v.untilSelector('.project-git-dialog')
       return 'git dialog'
     },

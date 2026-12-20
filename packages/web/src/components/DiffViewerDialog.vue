@@ -10,6 +10,7 @@ const props = defineProps<{
   cardId?: string
   groupId?: string
   projectId?: string
+  repoId?: string | undefined
   initialScope?: GitDiffScope
   initialFile?: string | null
 }>()
@@ -192,7 +193,7 @@ async function fetchDiffSummary(): Promise<void> {
           ...(props.groupId ? { groupId: props.groupId } : {}),
         })
       : props.projectId
-        ? await api.projectGitDiffSummary(props.projectId, { scope: scope.value === 'run' ? 'working' : scope.value })
+        ? await api.projectGitDiffSummary(props.projectId, { repoId: props.repoId, scope: scope.value === 'run' ? 'working' : scope.value })
         : null
     if (res === null) return
     cwd.value = res.cwd
@@ -226,7 +227,7 @@ async function selectFile(path: string): Promise<void> {
     const file = props.cardId
       ? await api.cardGitDiffFile(props.cardId, path, { scope: scope.value })
       : props.projectId
-        ? await api.projectGitDiffFile(props.projectId, path, { scope: scope.value === 'run' ? 'working' : scope.value })
+        ? await api.projectGitDiffFile(props.projectId, path, { repoId: props.repoId, scope: scope.value === 'run' ? 'working' : scope.value })
         : null
     if (file !== null) {
       patchCache.value = { ...patchCache.value, [path]: file }

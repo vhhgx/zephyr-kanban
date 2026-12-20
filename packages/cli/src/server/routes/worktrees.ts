@@ -5,23 +5,50 @@ import type { FastifyInstance } from 'fastify'
 export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore): void {
   const git = new GitService()
 
-  // 所有项目的工作树汇总（按项目 + 分支去重），带可用性与脏状态。
+  function assertBranchIdle(projectId: string, path: string, branch: string) {
+    if (core.workflow.collaboration.isMerging(path))
+      throw new DomainError('conflict', '此仓库正在进行合并验证，请等待完成')
+    const managed = core.repository.overviewCards(projectId).some(c => c.branch === branch && c.target &&
+      c.phase && c.phase !== 'merged' && core.system.repos(projectId).some(r => r.id === c.repoId && r.path === path))
+    if (managed) throw new DomainError('conflict', '请在项目总览按卡片验收或确认合并')
+    const shared = core.repository.listProjectGitCards(projectId)
+      .filter(c => c.gitBranch === branch && core.repository.projectForCard(c).path === path)
+    for (const card of shared) {
+      if (core.workflow.collaboration.store.state(card.id)) {
+        throw new DomainError('conflict', '协同分支必须通过验收后由引擎处理')
+      }
+      if (core.repository.hasActiveExecution(card.id)) {
+        throw new DomainError('conflict', '此分支仍有卡片在执行，请先停止或等待完成')
+      }
+    }
+  }
+
+  // 同一项目的两个仓库可使用同名分支，按仓库和分支去重。
+
   server.get('/api/v1/worktrees', async () => {
     const worktrees = []
     for (const item of core.projects.list()) {
       const seen = new Set<string>()
-      for (const card of core.repository.listProjectGitCards(item.id)) {
+      const names = new Map(core.system.repos(item.id).map(repo => [repo.id, repo.name]))
+      const flows = core.repository.overviewCards(item.id)
+      const bindings = [...core.repository.listProjectGitCards(item.id)]
+        .sort((a, b) => Number(!!b.worktreePath) - Number(!!a.worktreePath))
+      for (const card of bindings) {
         const project = core.repository.projectForCard(card)
         const branch = card.gitBranch!
-        const key = JSON.stringify([project.path,branch])
+        const repoId = project.repoId ?? project.id
+        const key = JSON.stringify([repoId, branch])
         if (seen.has(key) || !git.isRepo(project.path)) continue
         seen.add(key)
-        const target = project.devBranch ?? git.defaultBase(project.path)
+        const target = flows.find(c => c.repoId === repoId && c.branch === branch && c.target && c.phase !== 'merged')?.target
+          ?? project.devBranch ?? git.defaultBase(project.path)
         const status = card.worktreePath === null ? { exists: false, dirty: false } : git.worktreeStatus(card.worktreePath)
         worktrees.push({
           projectId: project.id,
           projectName: project.name,
           projectPath: project.path,
+          repoId,
+          repoName: names.get(repoId) ?? item.name,
           cardId: card.id,
           cardTitle: card.title,
           cardColumn: card.columnKey,
@@ -30,8 +57,8 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
           exists: status.exists,
           dirty: status.dirty,
           target,
-          ahead: card.worktreePath !== null && status.exists && target !== null
-            ? git.aheadCount(card.worktreePath, branch, target)
+          ahead: target !== null && git.branchExists(project.path, branch)
+            ? git.aheadCount(project.path, branch, target)
             : 0,
         })
       }
@@ -45,8 +72,7 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.cardId })
     if (card.gitBranch === null) throw new DomainError('validation', '卡片没有关联分支')
     const project = core.repository.projectForCard(card)
-    if (project === null) throw new DomainError('not_found', 'Project not found')
-    if(core.workflow.collaboration.store.state(card.id))throw new DomainError('conflict','协同卡片必须通过验收后由引擎合并')
+    assertBranchIdle(project.id, project.path, card.gitBranch)
     const target = project.devBranch ?? git.defaultBase(project.path)
     if (target === null) throw new DomainError('conflict', '无法确定开发主分支')
     if (target === card.gitBranch) throw new DomainError('conflict', '分支即开发主分支，无需合并')
@@ -63,12 +89,12 @@ export function registerWorktreeRoutes(server: FastifyInstance, core: KanbanCore
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.cardId })
     if (card.gitBranch === null) throw new DomainError('validation', '卡片没有关联分支')
     const project = core.repository.projectForCard(card)
-    if (project === null) throw new DomainError('not_found', 'Project not found')
+    assertBranchIdle(project.id, project.path, card.gitBranch)
     // 路径未物化（仅加入分支）时无需删目录；已物化时 removeWorktree 内部处理
     // "目录已消失 → prune 注册信息"，脏工作树会抛错，不做清理。
     if (card.worktreePath !== null) git.removeWorktree(project.path, card.worktreePath)
     // 同一分支可能被多张卡片引用（按功能/文档维度或手动加入），一并清除避免悬空引用。
-    const cleared = core.repository.clearCardGitByBranch(project.id, card.gitBranch, Date.now())
+    const cleared = core.repository.clearCardGitByBranch(project.id, card.gitBranch, Date.now(), project.repoId)
     return { removed: true, clearedCards: cleared }
   })
 

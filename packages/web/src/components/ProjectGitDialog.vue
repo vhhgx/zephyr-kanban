@@ -1,126 +1,71 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { Dialog } from '@ark-ui/vue/dialog'
-import { Check, FileDiff, GitBranch, Plus } from '@lucide/vue'
-import type { Project } from '@zephyr-kanban/core'
-import { api, type GitBranch as BranchInfo } from '../api/client.ts'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { FolderGit2, Maximize2, Minimize2, TerminalSquare } from '@lucide/vue'
+import type { Project, ProjectRepository } from '@zephyr-kanban/core'
+import { repositories } from '../api/git.ts'
 import BaseDialog from './BaseDialog.vue'
-import AppSelect from './AppSelect.vue'
-import DiffViewerDialog from './DiffViewerDialog.vue'
+import RepositoryGitDialog from './git/RepositoryGitDialog.vue'
+import type { GitFocus } from './git/useGitManager.ts'
 
-const props = defineProps<{ project: Project }>()
-const emit = defineEmits<{ close: []; changed: [] }>()
-const branches = ref<readonly BranchInfo[]>([])
-const devBranch = ref<string | null>(null)
-const isRepo = ref(true)
-const loading = ref(true)
-const busy = ref(false)
-const error = ref<string | null>(null)
-const newBranch = ref('')
-const newBranchBase = ref('')
-const diffOpen = ref(false)
+const props = defineProps<{ project: Project; focus?: GitFocus | undefined }>()
+const emit = defineEmits<{ close: []; changed: []; openCard: [id: string]; terminal: [projectId: string, cwd: string] }>()
+const manager = ref<InstanceType<typeof RepositoryGitDialog> | null>(null)
+const toolbar = shallowRef<HTMLElement | null>(null)
+const maximized = ref(false)
+function switchRepo(event: Event) {
+  const el = event.target as HTMLSelectElement
+  const next = el.value
+  el.value = selected.value ?? ''
+  if (manager.value?.canClose()) selected.value = next
+}
+const repos = shallowRef<ProjectRepository[]>([])
+const selected = ref(props.project.repoId)
+const error = ref('')
+const controller = new AbortController()
+const target = computed(() => {
+  const repo = repos.value.find(r => r.id === selected.value)
+  return repo && { ...props.project, repoId: repo.id, path: repo.path, devBranch: repo.devBranch }
+})
 
-const baseOptions = computed(() => branches.value.map(branch => ({ value: branch.name, label: branch.name, hint: branch.subject.slice(0, 40) })))
-
-async function load(): Promise<void> {
+async function load() {
+  error.value = ''
   try {
-    const info = await api.gitInfo(props.project.id)
-    isRepo.value = info.isRepo
-    if (!info.isRepo) return
-    const result = await api.projectBranches(props.project.id)
-    branches.value = result.branches
-    devBranch.value = result.devBranch
-    if (newBranchBase.value === '') newBranchBase.value = info.defaultBase ?? result.branches[0]?.name ?? ''
+    repos.value = await repositories(props.project.id, false, controller.signal)
+    selected.value ??= repos.value.find(r => r.isPrimary)?.id ?? props.project.id
+    if (!target.value) error.value = '该仓库已移除，请重新打开项目设置'
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '无法读取分支列表'
-  } finally {
-    loading.value = false
+    error.value = cause instanceof Error ? cause.message : '无法读取项目仓库'
   }
 }
-
 onMounted(load)
-
-async function setDev(branch: string | null): Promise<void> {
-  if (busy.value) return
-  busy.value = true
-  error.value = null
-  try {
-    const project = await api.setDevBranch(props.project.id, branch)
-    devBranch.value = project.devBranch
-    emit('changed')
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '设置开发主分支失败'
-  } finally {
-    busy.value = false
-  }
-}
-
-async function create(): Promise<void> {
-  const name = newBranch.value.trim()
-  if (busy.value || name === '') return
-  busy.value = true
-  error.value = null
-  try {
-    branches.value = await api.createBranch(props.project.id, name, newBranchBase.value || undefined)
-    newBranch.value = ''
-    emit('changed')
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '创建分支失败'
-  } finally {
-    busy.value = false
-  }
-}
+onBeforeUnmount(() => controller.abort())
 </script>
 
 <template>
-  <BaseDialog
-    :open="true"
-    eyebrow="GIT BRANCHES"
-    :title="`${project.name} 的分支`"
-    content-class="project-git-dialog"
-    @close="emit('close')"
-  >
-          <section class="git-panel-body">
-            <p class="git-panel-hint">开发主分支决定工作树从哪个分支拉出、验收通过后合回哪里；未设置时自动探测（origin/HEAD → main → master）。</p>
-            <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-            <p v-else-if="loading" class="picker-empty">正在读取分支…</p>
-            <p v-else-if="!isRepo" class="picker-empty">该项目目录不是 Git 仓库，无法管理分支。</p>
-            <template v-else>
-              <ol class="branch-list">
-                <li v-for="branch in branches" :key="branch.name" :class="{ 'is-dev': branch.name === devBranch }">
-                  <span>
-                    <strong><GitBranch :size="14" /> {{ branch.name }}<em v-if="branch.name === devBranch">开发主分支</em></strong>
-                    <small>{{ branch.subject || '（无提交说明）' }}</small>
-                  </span>
-                  <button
-                    v-if="branch.name !== devBranch"
-                    class="button button-secondary"
-                    type="button"
-                    :disabled="busy"
-                    @click="setDev(branch.name)"
-                  >设为开发主分支</button>
-                  <span v-else class="branch-current"><Check :size="14" /> 已设为基线</span>
-                </li>
-              </ol>
-              <div class="branch-create">
-                <label>基于<AppSelect v-model="newBranchBase" :options="baseOptions" aria-label="基线分支" /></label>
-                <label>新建分支<input v-model="newBranch" placeholder="如 dev_0918" spellcheck="false" /></label>
-                <button class="button button-primary" type="button" :disabled="busy || newBranch.trim() === ''" @click="create"><Plus :size="15" /> 创建</button>
-              </div>
-              <button v-if="devBranch !== null" class="button button-secondary branch-reset" type="button" :disabled="busy" @click="setDev(null)">恢复自动探测</button>
-            </template>
-          </section>
-    <template #actions>
-      <footer class="dialog-actions">
-        <button v-if="isRepo" class="button button-secondary" type="button" @click="diffOpen = true"><FileDiff :size="14" /> 查看代码 Diff</button>
-        <Dialog.CloseTrigger class="button button-secondary">关闭</Dialog.CloseTrigger>
-      </footer>
+  <BaseDialog :open="true" :title="'Git 管理 · ' + project.name" :content-class="'project-git-dialog gm' + (maximized ? ' gm-max' : '')"
+    positioner-class="gm-positioner" :can-close="() => manager?.canClose() ?? true" :close-disabled="!!manager?.busy" @close="emit('close')">
+    <template #header-icon><FolderGit2 class="gm-brand" :size="21" /></template>
+    <template #header-extra>
+      <select v-if="repos.length > 1" aria-label="选择 Git 仓库" class="gm-repo-select" :title="target?.path"
+        :value="selected" :disabled="!manager || !!manager.locked" @change="switchRepo">
+        <option v-for="r in repos" :key="r.id" :value="r.id">{{ r.name }}{{ r.isPrimary ? ' · 主仓库' : '' }}</option>
+      </select>
+      <div ref="toolbar" class="gm-toolbar-slot"></div>
+      <button type="button" class="icon-button gm-header-tool" aria-label="打开项目终端" title="打开项目终端" :disabled="!target || !!manager?.locked" @click="target && manager?.canClose() && emit('terminal', project.id, target.path)"><TerminalSquare :size="17" /></button>
+      <button type="button" class="icon-button" :aria-label="maximized ? '还原窗口' : '最大化'" :title="maximized ? '还原窗口' : '最大化'" @click="maximized = !maximized">
+        <Minimize2 v-if="maximized" :size="16" /><Maximize2 v-else :size="16" />
+      </button>
     </template>
+    <RepositoryGitDialog v-if="target" ref="manager" :toolbar="toolbar" :key="target.repoId" :project="target"
+      :focus="target.repoId === project.repoId ? focus : undefined" @changed="emit('changed')"
+      @open-card="emit('openCard', $event)" @terminal="(id, path) => emit('terminal', id, path)" />
+    <div v-else class="gm-empty">
+      {{ error || '正在读取项目仓库…' }}
+      <button v-if="error" class="button" type="button" @click="load">重新读取</button>
+    </div>
   </BaseDialog>
-  <DiffViewerDialog
-    v-if="diffOpen"
-    :project-id="project.id"
-    :title="`项目变更 · ${project.name}`"
-    @close="diffOpen = false"
-  />
 </template>
+
+<style>
+.gm-repo-select { appearance: auto; cursor: pointer; max-width: min(30vw, 240px); min-width: 80px; height: 30px; border-radius: 7px; padding: 0 6px; font-size: 13px; color: var(--ink); background: var(--canvas); border: 1px solid var(--line-strong); }
+</style>

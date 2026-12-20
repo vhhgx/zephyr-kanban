@@ -1,3 +1,4 @@
+import { assertGitIdle, assertNoLaunch, hasPendingOperation } from './git/runner.js'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -10,6 +11,7 @@ import { parseGitStatusPaths } from './path-scope.js'
 
 export interface GitInfo {
   readonly isRepo: boolean
+  readonly unborn?: boolean
   readonly currentBranch: string | null
   readonly defaultBase: string | null
   readonly devBranch?: string | null
@@ -52,6 +54,15 @@ interface GitResult {
   readonly stderr: string
 }
 
+/** 未跟踪的 `.zephyr/` 是 kanban 私有工作目录（知识库/工作树），不视为用户改动、agent 越界写入或待提交改动。 */
+const ZEPHYR_UNTRACKED = /^\?\? (?:"?\.zephyr(?:\/|"|$))/
+function stripZephyrUntracked(porcelain: string): string {
+  return porcelain
+    .split('\n')
+    .filter(line => line.trim() !== '' && !ZEPHYR_UNTRACKED.test(line))
+    .join('\n')
+}
+
 const GITIGNORE_ENTRY = `${ZEPHYR_DIR}/${WORKTREES_SUBDIR}/`
 /** 旧版目录名遗留的 .gitignore 行 → 现名，用于原地归一化。 */
 const GITIGNORE_RENAMES: Readonly<Record<string, string>> = {
@@ -78,9 +89,10 @@ export class GitService {
   }
 
   currentBranch(path: string): string | null {
-    const result = this.git(['rev-parse', '--abbrev-ref', 'HEAD'], path)
-    const branch = result.stdout.trim()
-    return result.status === 0 && branch !== '' && branch !== 'HEAD' ? branch : null
+    // 首次提交前 HEAD 已指向分支，rev-parse 尚不能解析提交。
+    const result = this.git(['symbolic-ref', '--quiet', 'HEAD'], path)
+    const ref = result.stdout.trim()
+    return result.status === 0 && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null
   }
 
   /** 基线分支：origin/HEAD 指向 > main > master > 当前分支。 */
@@ -111,6 +123,7 @@ export class GitService {
 
   /** 基于指定基线创建本地分支（不切换当前工作区）。 */
   createBranch(repoPath: string, branch: string, base?: string): void {
+    assertGitIdle(repoPath)
     const trimmed = branch.trim()
     this.assertValidBranch(trimmed)
     // 基线同样要过格式校验：它会作为 argv 直接交给 git，`-` 开头的值会被当成选项解析。
@@ -143,8 +156,9 @@ export class GitService {
     return result.status !== 0 || /^0{40}/m.test(result.stdout.split(/\r?\n/)[0] ?? '')
   }
 
-  /** 把分支以 --no-ff 合并进目标分支（要求已跟踪文件无未提交改动）。 */
-  mergeBranch(repoPath: string, branch: string, target: string): void {
+  /** 目标与已验证提交必须仍和验收时一致。旧流程沿用 --no-ff。 */
+  mergeBranch(repoPath: string, branch: string, target: string, choice?: import('./git/delivery.js').MergeChoice): void {
+    assertGitIdle(repoPath)
     this.assertValidBranch(branch)
     this.assertValidBranch(target)
     // -uno：未跟踪文件（如 .zephyr/knowledge/ 知识文档）不影响合并，不应阻塞自动合并。
@@ -157,23 +171,44 @@ export class GitService {
     }
     const current = this.currentBranch(repoPath)
     if (current === null) throw new DomainError('conflict', '项目仓库处于游离 HEAD，无法自动合并', { path: repoPath })
-    const checkout = current === target ? null : this.git(['checkout', target], repoPath)
+    const dir = this.git(['rev-parse', '--absolute-git-dir'], repoPath)
+    if (dir.status !== 0 || hasPendingOperation(dir.stdout.trim())) {
+      throw new DomainError('conflict', '请先完成主目录中进行的 Git 操作，再确认合并')
+    }
+    const checkRefs = () => {
+      if (!choice) return
+      const oid = (name: string) => this.git(['rev-parse', '--verify', 'refs/heads/' + name], repoPath).stdout.trim()
+      if (choice.source !== branch || choice.target !== target || oid(branch) !== choice.sourceOid || oid(target) !== choice.targetOid)
+        throw new DomainError('conflict', '分支在验证期间更新，请刷新后重新确认合并')
+    }
+    checkRefs()
+    const switchTo = (name: string) => this.git(['switch', '--no-overwrite-ignore', '--no-guess', name], repoPath)
+    const checkout = current === target ? null : switchTo(target)
     if (checkout !== null && checkout.status !== 0) {
       throw new DomainError('conflict', `切换目标分支失败：${checkout.stderr.trim()}`, { target })
     }
     try {
-      const merge = this.git(['merge', '--no-ff', '--no-edit', branch], repoPath)
+      checkRefs()
+      if (this.currentBranch(repoPath) !== target) throw new DomainError('conflict', '当前分支已变化，请重新确认合并')
+      const mode = choice?.method === 'ff-only' ? '--ff-only' : '--no-ff'
+      const merge = this.git(['merge', mode, '--no-edit', '--no-autostash', '--no-overwrite-ignore', choice?.sourceOid ?? 'refs/heads/' + branch], repoPath)
       if (merge.status !== 0) {
-        this.git(['merge', '--abort'], repoPath)
+        const mergeHead = this.git(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], repoPath).stdout.trim()
+        const source = choice?.sourceOid ?? this.git(['rev-parse', '--verify', 'refs/heads/' + branch], repoPath).stdout.trim()
+        if (mergeHead && mergeHead === source) this.git(['merge', '--abort'], repoPath)
         throw new DomainError('conflict', `合并冲突：${merge.stderr.trim() || merge.stdout.trim()}`, { branch, target })
       }
     } finally {
-      if (current !== target) this.git(['checkout', current], repoPath)
+      if (current !== target && (this.currentBranch(repoPath) !== target || switchTo(current).status !== 0)) {
+        throw new DomainError('conflict', '未能恢复原分支 ' + current + '，请检查合并结果和工作区后再确认')
+      }
     }
   }
 
   /** 删除工作树目录（有未提交改动时拒绝）。 */
   removeWorktree(repoPath: string, worktreePath: string): void {
+    assertGitIdle(repoPath)
+    assertNoLaunch(worktreePath)
     // 目录已被外部删除：清理 git 的注册信息即可（否则 git worktree list 一直留着悬空条目）。
     if (!this.worktreeExists(worktreePath)) {
       this.git(['worktree', 'prune'], repoPath)
@@ -226,6 +261,7 @@ export class GitService {
    * 否则从 base（缺省 defaultBase/HEAD）新建分支。
    */
   createWorktree(repoPath: string, branch: string, base?: string): string {
+    assertGitIdle(repoPath)
     const trimmed = branch.trim()
     this.assertValidBranch(trimmed)
     // 基线同样过格式校验（会被当成 argv 交给 git），显式基线优先于自动探测。
@@ -278,11 +314,11 @@ export class GitService {
   /** 工作区是否有可提交的改动（含未跟踪文件——agent 新增的实现文件也要入提交）。 */
   hasChanges(path: string): boolean {
     const result = this.git(['status', '--porcelain'], path)
-    return result.status === 0 && result.stdout.trim() !== ''
+    return result.status === 0 && stripZephyrUntracked(result.stdout).trim() !== ''
   }
 
   /** 工作树路径是否位于项目 `.zephyr/worktrees/` 目录下。 */
-  private isWorktreeInRepo(repoPath: string, worktreePath: string): boolean {
+  isWorktreeInRepo(repoPath: string, worktreePath: string): boolean {
     const root = resolve(worktreesDirectoryFor(repoPath))
     const target = resolve(worktreePath)
     const rel = relative(root, target)
@@ -305,7 +341,7 @@ export class GitService {
     if (!this.isRepo(path)) return null
     const result = this.git(['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'], path)
     if (result.status !== 0) return null
-    return parseGitStatusPaths(result.stdout)
+    return parseGitStatusPaths(stripZephyrUntracked(result.stdout))
   }
 
   /**
@@ -314,8 +350,15 @@ export class GitService {
    * 调用方负责保证 cwd 是该次执行的工作目录（工作树或项目根）。
    */
   commitAll(path: string, message: string): boolean {
+    assertGitIdle(path)
     if (!this.hasChanges(path)) return false
-    const add = this.git(['add', '-A'], path)
+    // 已跟踪文件（含已跟踪的 .zephyr 文件）照常暂存；未跟踪的 .zephyr/ 是 kanban 私有区，
+    // 不随执行一起提交，否则切换分支时会把知识库文档从工作区带走。
+    const tracked = this.git(['add', '-u'], path)
+    if (tracked.status !== 0) {
+      throw new DomainError('unavailable', `暂存改动失败：${tracked.stderr.trim() || tracked.stdout.trim()}`, { path })
+    }
+    const add = this.git(['add', '-A', '--', '.', `:(exclude)${ZEPHYR_DIR}`], path)
     if (add.status !== 0) {
       throw new DomainError('unavailable', `暂存改动失败：${add.stderr.trim() || add.stdout.trim()}`, { path })
     }
@@ -328,14 +371,14 @@ export class GitService {
 
   /** 工作树目录被移动后修复 git 注册（best-effort，失败不影响调用方）。 */
   repairWorktree(repoPath: string, worktreePath: string): boolean {
+    assertGitIdle(repoPath)
     if (!this.isWorktreeInRepo(repoPath, worktreePath)) return false
     return this.git(['worktree', 'repair', worktreePath], repoPath).status === 0
   }
 
   /** 对脏文件做内容指纹，避免同一毫秒内的等长修改漏过范围核对。 */
-  snapshotDirtyFingerprints(cwd: string): ReadonlyMap<string, string> {
+  snapshotDirtyFingerprints(cwd: string, paths = this.changedPaths(cwd)): ReadonlyMap<string, string> {
     const map = new Map<string, string>()
-    const paths = this.changedPaths(cwd)
     if (paths === null) return map
     for (const filePath of paths) {
       const abs = resolve(cwd, filePath)
