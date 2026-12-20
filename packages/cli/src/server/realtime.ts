@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import { statSync } from 'node:fs'
 import { pendingApprovals } from './routes/notifications.js'
+import { sessionVisibility } from './session-visibility.js'
 
 interface TerminalQuery {
   projectId?: string
@@ -170,7 +171,9 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
       }
     }
     send()
-    const unsubscribe = core.workflow.subscribe(send)
+    const unsubscribe = core.workflow.subscribe(event => {
+      if (event.type !== 'session') send()
+    })
     socket.on('close', unsubscribe)
   })
 
@@ -181,14 +184,18 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
         socket.close(1008, 'Session not found')
         return
       }
+      const view = sessionVisibility(request)
+      const turn = view.snapshot(core.workflow.sessionSnapshot(sessionId))
       socket.send(JSON.stringify({
         type: 'session_snapshot',
         sessionId,
-        running: core.workflow.isSessionRunning(sessionId),
+        running: turn !== null,
+        turn,
+        lastMessageId: turn?.userMessage.id ?? core.repository.lastRequirementSessionMessageId(sessionId),
       }))
       const unsubscribe = core.workflow.subscribe(event => {
         if (event.type === 'session' && event.sessionId === sessionId && socket.readyState === socket.OPEN) {
-          socket.send(JSON.stringify(event))
+          socket.send(JSON.stringify({ ...event, payload: view.payload(event.payload) }))
         }
       })
       socket.on('close', unsubscribe)
@@ -205,7 +212,7 @@ export async function registerRealtime(server: FastifyInstance, core: KanbanCore
       executions: core.workflow.projectExecutions(projectId),
     }))
     const unsubscribe = core.workflow.subscribe(event => {
-      if (event.projectId === projectId && socket.readyState === socket.OPEN) {
+      if (event.type !== 'session' && event.projectId === projectId && socket.readyState === socket.OPEN) {
         socket.send(JSON.stringify(event))
       }
     })

@@ -6,6 +6,8 @@ import { dirname, basename, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentContext, AgentEvent, AgentTask } from '@zephyr-kanban/core'
 import { AgyAdapter } from '../src/agents/agy-adapter.js'
+import { activityFromFrame, createActivityReader } from '../src/agents/activity.js'
+import { commandPreview } from '../src/agents/command-preview.js'
 import { ClaudeCodeAdapter } from '../src/agents/claude-adapter.js'
 import { CodeBuddyAdapter } from '../src/agents/codebuddy-adapter.js'
 import { CodexAdapter, detectCodexSandbox } from '../src/agents/codex-adapter.js'
@@ -107,6 +109,7 @@ const context: AgentContext = { prompt: 'stable prompt', frozenContext: 'stable'
 describe('CLI Agent adapters', () => {
   it('runs and resumes Codex with sandbox passthrough and session discovery', async () => {
     const fixture = executable()
+    mkdirSync(join(fixture.directory, '.git'))
     const adapter = new CodexAdapter({ executable: fixture.filename, sandbox: 'workspace-write' })
     const events: AgentEvent[] = []
 
@@ -133,6 +136,75 @@ describe('CLI Agent adapters', () => {
     await isolated.stopAll()
   })
 
+  it('supports plain HTML folders on run and resume without changing the sandbox or trusting the project', async () => {
+    const fixture = executable()
+    const cwd = join(fixture.directory, 'html')
+    mkdirSync(cwd)
+    const adapter = new CodexAdapter({ executable: fixture.filename })
+    for (const permissionMode of ['read-only', 'workspace-write']) {
+      const turn = { ...task, permissionMode, cardId: 'session:example' }
+      const run = await adapter.run(turn, cwd, context, () => {})
+      const resume = await adapter.resume('existing', turn, cwd, context, () => {})
+      expect(JSON.parse((await run.completed).summary)).toEqual([
+        'exec', '--json', '--sandbox', permissionMode, '--skip-git-repo-check', context.prompt,
+      ])
+      expect(JSON.parse((await resume.completed).summary)).toEqual([
+        'exec', '--sandbox', permissionMode, '--skip-git-repo-check', 'resume', '--json', 'existing', context.prompt,
+      ])
+    }
+    expect(existsSync(join(cwd, '.git'))).toBe(false)
+    // A linked worktree or a nested folder must keep the default repository checks.
+    writeFileSync(join(fixture.directory, '.git'), 'gitdir: /elsewhere')
+    const inTree = await adapter.resume('existing', task, cwd, context, () => {})
+    expect(JSON.parse((await inTree.completed).summary)).not.toContain('--skip-git-repo-check')
+    await adapter.stopAll()
+  })
+
+  it('sends only this turn’s resolved chat images to Codex for both a new and a resumed thread', async () => {
+    const fixture = executable()
+    mkdirSync(join(fixture.directory, '.git'))
+    const adapter = new CodexAdapter({ executable: fixture.filename, sandbox: 'read-only' })
+    const images = [join(fixture.directory, 'global image.png'), join(fixture.directory, '截图.jpg')]
+    const historical = join(fixture.directory, '.zephyr', 'attachments')
+    mkdirSync(historical, { recursive: true })
+    const prompt = join(historical, 'old.png')
+    writeFileSync(prompt, 'old')
+    const turn = { ...task, imagePaths: images }
+    const run = await adapter.run(turn, fixture.directory, { ...context, prompt }, () => {})
+    expect(JSON.parse((await run.completed).summary)).toEqual([
+      'exec', '--json', '--sandbox', 'read-only', '-i', images[0], '-i', images[1], prompt,
+    ])
+    const resumed = await adapter.resume('session', turn, fixture.directory, context, () => {})
+    expect(JSON.parse((await resumed.completed).summary)).toEqual([
+      'exec', '--sandbox', 'read-only', 'resume', '--json', '-i', images[0], '-i', images[1], 'session', context.prompt,
+    ])
+    const text = await adapter.resume('session', { ...task, imagePaths: [] }, fixture.directory, { ...context, prompt }, () => {})
+    expect(JSON.parse((await text.completed).summary)).not.toContain('-i')
+    await adapter.stopAll()
+  })
+
+  it('keeps one-shot work analysis tool-free and allows read-only inspection for a single defect', async () => {
+    const fixture = executable()
+    const adapter = new CodexAdapter({ executable: fixture.filename, sandbox: 'workspace-write' })
+    const images = join(fixture.directory, '.zephyr', 'attachments')
+    mkdirSync(images, { recursive: true })
+    const prompt = join(images, 'private.png')
+    writeFileSync(prompt, 'do not attach')
+    for (const analysis of ['work', 'recheck'] as const) {
+      const run = await adapter.run({
+        ...task,
+        boardAnalysis: analysis,
+        permissionMode: 'read-only',
+        selfCheck: analysis === 'work' ? 'none' : 'light',
+      }, fixture.directory, { ...context, prompt }, () => {})
+      expect(JSON.parse((await run.completed).summary)).toEqual([
+        'exec', '--json', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check',
+        ...(analysis === 'work' ? ['--disable', 'shell_tool'] : []), prompt,
+      ])
+    }
+    await adapter.stopAll()
+  })
+
   it('passes the prompt to the codex CLI via stdin with an argv placeholder', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-agent-codex-'))
     directories.push(directory)
@@ -153,13 +225,13 @@ describe('CLI Agent adapters', () => {
 
     const run = await adapter.run(task, directory, context, () => {})
     expect(JSON.parse((await run.completed).summary)).toEqual({
-      argv: ['exec', '--json', '--sandbox', 'workspace-write', '-'],
+      argv: ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'],
       stdin: 'stable prompt',
     })
 
     const resumed = await adapter.resume('existing-session', task, directory, context, () => {})
     expect(JSON.parse((await resumed.completed).summary)).toEqual({
-      argv: ['exec', '--sandbox', 'workspace-write', 'resume', '--json', 'existing-session', '-'],
+      argv: ['exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', 'resume', '--json', 'existing-session', '-'],
       stdin: 'stable prompt',
     })
     await adapter.stopAll()
@@ -433,6 +505,120 @@ describe('CLI Agent adapters', () => {
     ])
     await adapter.stopAll()
     await bypass.stopAll()
+  })
+
+  it('separates tool progress from streamed text and retains an agy result after an interim message', async () => {
+    const { directory } = executable()
+    const file = join(directory, 'steps.mjs')
+    const frames = [
+      { event: 'step_update', step_update: { step_type: 'user_input', state: 'DONE' } },
+      { event: 'step_update', step_update: { step_type: 'tool_call', state: 'ACTIVE', tool_name: 'view_file',
+        tool_info: { AbsolutePath: join(directory, 'src', 'Dialog.vue'), contents: 'private data' } } },
+      { event: 'step_update', step_update: { step_type: 'replace_file_content', state: 'DONE',
+        tool_info: { TargetFile: 'src/Dialog.vue', ReplacementContent: 'private data' } } },
+      { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 3, text_delta: '正在验证。' } },
+      { event: 'step_update', step_update: { step_type: 'tool_call', state: 'ACTIVE', tool_name: 'run_command',
+        tool_info: { CommandLine: 'pnpm test --token=private' } } },
+      { event: 'result', result: { status: 'SUCCESS', response: '修改完成。' } },
+    ]
+    writeFileSync(file, '#!/usr/bin/env node\nfor (const frame of ' + JSON.stringify(frames) + ') console.log(JSON.stringify(frame))\n')
+    const adapter = new AgyAdapter({ executable: spawnable(file) })
+    const events: AgentEvent[] = []
+    const handle = await adapter.run({ ...task, cardId: 'session:live' }, directory, { ...context, streamActivity: true }, e => events.push(e))
+    const result = await handle.completed
+    expect(events.filter(e => e.type === 'activity').map(e => e.activity)).toEqual([
+      { action: 'read', state: 'running', file: 'src/Dialog.vue' },
+      { action: 'edit', state: 'done', file: 'src/Dialog.vue' },
+      { action: 'test', state: 'running', command: 'pnpm test （已隐藏敏感内容）' },
+    ])
+    expect(events.map(e => e.type === 'stdout' ? e.text : '').join('')).toBe('正在验证。\n\n修改完成。')
+    expect(result.summary).toBe('正在验证。\n\n修改完成。')
+    expect(JSON.stringify(events)).not.toContain('private')
+    const cardEvents: AgentEvent[] = []
+    const cardRun = await adapter.run(task, directory, context, e => cardEvents.push(e))
+    await cardRun.completed
+    expect(cardEvents.some(event => event.type === 'activity')).toBe(false)
+  })
+
+  it('decodes public activity without leaking credentials, tool JSON or unrelated file paths', () => {
+    const cwd = tmpdir()
+    const parse = (frame: object) => activityFromFrame({ ...frame }, cwd)
+    expect(parse({ type: 'item.started', item: { type: 'file_change', changes: [{ path: 'src/page.ts' }] } }))
+      .toEqual({ action: 'edit', state: 'running', file: 'src/page.ts' })
+    expect(parse({ type: 'item.completed', item: { type: 'command_execution', exit_code: 1, command: 'pnpm build --password=secret' } }))
+      .toEqual({ action: 'build', state: 'failed', exitCode: 1, command: 'pnpm build （已隐藏敏感内容）' })
+    expect(parse({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '../private' } }] } }))
+      .toEqual({ action: 'read', state: 'running' })
+    expect(parse({ event: 'step_update', step_update: { step_type: 'user_input' } })).toBeUndefined()
+    expect(parse({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'reply' } })).toBeUndefined()
+  })
+
+  it('streams command ids, outputs and exit codes in order while keeping terminal text out of the answer', async () => {
+    const { directory } = executable()
+    const script = join(directory, 'codex-activity.mjs')
+    const frames = [
+      { type: 'item.completed', item: { type: 'agent_message', text: '正在检查。' } },
+      { type: 'item.started', item: { id: 'first', type: 'command_execution', command: "/usr/bin/zsh -lc 'pnpm test'" } },
+      { type: 'item.started', item: { id: 'second', type: 'command_execution', command: 'git status --short' } },
+      { type: 'item.updated', item: { id: 'second', type: 'command_execution', aggregated_output: ' M readme.md' } },
+      { type: 'item.completed', item: { id: 'second', type: 'command_execution', aggregated_output: ' M readme.md', exit_code: 0 } },
+      { type: 'item.completed', item: { id: 'first', type: 'command_execution', aggregated_output: '\u001b[31mTest failed\u001b[0m\nline 2', exit_code: 2 } },
+      { type: 'item.completed', item: { type: 'agent_message', text: '需要重试。' } },
+    ]
+    writeFileSync(script, '#!/usr/bin/env node\nfor (const frame of ' + JSON.stringify(frames) + ') console.log(JSON.stringify(frame))\n')
+    const adapter = new CodexAdapter({ executable: spawnable(script) })
+    const events: AgentEvent[] = []
+    const handle = await adapter.run({ ...task, cardId: 'session:commands' }, directory, { ...context, streamActivity: true }, event => events.push(event))
+    const result = await handle.completed
+    expect(events.filter(e => e.type === 'activity').map(e => e.activity)).toEqual([
+      { id: 'first', action: 'test', state: 'running', command: 'pnpm test' },
+      { id: 'second', action: 'command', state: 'running', command: 'git status --short' },
+      { id: 'second', action: 'command', state: 'running', command: 'git status --short', output: 'M readme.md' },
+      { id: 'second', action: 'command', state: 'done', command: 'git status --short', output: 'M readme.md', exitCode: 0 },
+      { id: 'first', action: 'test', state: 'failed', command: 'pnpm test', output: 'Test failed\nline 2', exitCode: 2 },
+    ])
+    expect(result.summary).toBe('正在检查。\n\n需要重试。')
+    expect(events.map(e => e.type === 'stdout' ? e.text : '').join('')).toBe(result.summary)
+    await adapter.stopAll()
+  })
+
+  it('matches concurrent Claude and Pi shell results only to their own call and hides non-shell content', () => {
+    const parse = createActivityReader(tmpdir())
+    parse({ type: 'assistant', message: { content: [
+      { type: 'tool_use', name: 'Bash', id: 'one', input: { command: 'npm run lint' } },
+      { type: 'tool_use', name: 'Read', id: 'two', input: { file_path: 'src/one.ts' } },
+    ] } })
+    parse({ type: 'tool_execution_start', toolCallId: 'three', toolName: 'bash', args: { command: 'pnpm build' } })
+    expect(parse({ type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: 'two', content: 'private file' },
+      { type: 'tool_result', tool_use_id: 'missing', content: 'wrong call' },
+      { type: 'tool_result', tool_use_id: 'one', content: 'lint failed', is_error: true },
+    ] } })).toEqual([
+      { id: 'two', action: 'read', file: 'src/one.ts', state: 'done' },
+      { id: 'one', action: 'command', command: 'npm run lint', state: 'failed', output: 'lint failed' },
+    ])
+    expect(parse({ type: 'tool_execution_end', toolCallId: 'three', result: {
+      content: [{ type: 'text', text: 'built' }, { type: 'image', data: 'private file' }], exitCode: 0,
+    } })).toEqual([{ id: 'three', action: 'build', state: 'done', command: 'pnpm build', output: 'built', exitCode: 0 }])
+  })
+
+  it('bounds and redacts sensitive shell previews before publishing them', () => {
+    for (const command of [
+      'curl -u alice:private http://localhost', 'cat .env.local', 'printenv ACCESS_TOKEN',
+      'echo $OPENAI_API_KEY', 'git clone https://me:private@my.test/site', 'npm run build --password=private',
+      'node -p process.env', 'cat ~/.ssh/id_rsa', 'cat ~/.codex/auth.json',
+    ]) {
+      const row = commandPreview(command, 'private output')
+      expect(JSON.stringify(row), command).not.toContain('private')
+      expect(row.output, command).toContain('已隐藏')
+    }
+    for (const output of ['start\nAuthorization: Bearer private\nend', 'PASSWORD=\nprivate', '-----BEGIN PRIVATE KEY-----\nprivate']) {
+      expect(commandPreview('node server.js', output).output).toContain('已隐藏')
+    }
+    const result = commandPreview('pnpm test', 'start\n' + '界'.repeat(5000) + '\nend')
+    expect(result).toMatchObject({ command: 'pnpm test', truncated: true })
+    expect(result.output).toMatch(/^start\n[\s\S]*\nend$/)
+    expect(result.output!.length).toBeLessThanOrEqual(2400)
   })
 
   it('parses tab-separated agy models output', () => {

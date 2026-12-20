@@ -7,6 +7,10 @@ export const PROJECT_REVIEW_SCOPES = ['architecture', 'bugs', 'dependencies', 't
 export type ProjectReviewScope = (typeof PROJECT_REVIEW_SCOPES)[number]
 
 export interface AgentTask {
+  /** Server-resolved files for this turn only. Never infer these from chat history. */
+  readonly imagePaths?: readonly string[]
+  /** One-shot analysis never resumes a coding session or automatically attaches files. */
+  readonly boardAnalysis?: 'work' | 'recheck' | 'session-review' | 'memo'
   readonly selfCheck?: 'none' | 'light' | 'full'
   readonly cardId: string
   readonly type: CardType
@@ -27,7 +31,7 @@ export interface AgentRunOptions {
   /** 项目审查自定义提示词（可选；为空时使用系统默认审查提示词）。 */
   readonly customReviewInstruction?: string
   readonly conversationOnly?: boolean
-  /** 'worktree' = 在新 Git 工作树中隔离执行；省略或 'none' = 项目目录直接执行。 */
+  /** none 在当前分支执行，worktree 使用隔离工作树。省略时沿用已有绑定和协同配置。 */
   readonly gitIsolation?: 'none' | 'worktree'
   readonly gitBranch?: string
   readonly gitBase?: string
@@ -39,12 +43,29 @@ export interface AgentRunOptions {
 }
 
 export interface AgentContext {
+  /** Server-calculated budget for a single interactive assistant turn, including its children. */
+  readonly assistantMemoryLimitMB?: number
   readonly prompt: string
   readonly frozenContext: string
+  /** Only interactive chats subscribe to transient tool activity. */
+  readonly streamActivity?: boolean
+}
+
+/** Typed, public tool metadata. Command previews are bounded and filtered by the adapter. */
+export interface AgentActivity {
+  readonly action: 'read' | 'search' | 'edit' | 'command' | 'test' | 'build' | 'tool' | 'workspace'
+  readonly state: 'running' | 'done' | 'failed' | 'waiting'
+  readonly id?: string
+  readonly file?: string
+  readonly command?: string
+  readonly output?: string
+  readonly exitCode?: number
+  readonly truncated?: boolean
 }
 
 export type AgentEvent =
   | { readonly type: 'session'; readonly sessionId: string }
+  | { readonly type: 'activity'; readonly activity: AgentActivity }
   | { readonly type: 'stdout' | 'stderr'; readonly text: string; readonly stream?: AgentStreamKind }
   | { readonly type: 'status'; readonly status: 'running' | 'completed' | 'failed' | 'cancelled' }
   | {
@@ -108,6 +129,8 @@ export function capabilitiesOf(adapter: AgentAdapter): AdapterCapabilities {
 }
 
 export interface AgentAdapter {
+  /** Local CLI only. Reserved memory excludes resident bytes already charged to the OS. */
+  assistantMemory?(): { availableMB: number; reservedMB: number }
   readonly type: AgentAdapterType
   readonly capabilities?: AdapterCapabilities
   readonly permissionModes?: readonly string[]

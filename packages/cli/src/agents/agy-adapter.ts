@@ -63,7 +63,9 @@ export class AgyAdapter extends ProcessAgentAdapter {
   }
 
   protected override createStdoutLineParser(): (line: string) => readonly AgentOutputFragment[] | null {
-    let sawDelta = false
+    let streamed = ''
+    let lastStep: unknown
+    let lastResponse = ''
     return (line: string): readonly AgentOutputFragment[] | null => {
       let value: Record<string, unknown>
       try {
@@ -89,19 +91,27 @@ export class AgyAdapter extends ProcessAgentAdapter {
           fragments.push({ text: reasoningDelta, stream: 'reasoning', granularity: 'delta' })
         }
         if (typeof step.text_delta === 'string' && step.text_delta !== '') {
-          sawDelta = true
-          fragments.push({ text: step.text_delta, granularity: 'delta' })
+          const separate = lastStep !== undefined && step.step_index !== undefined && step.step_index !== lastStep
+          const text = separate && !streamed.endsWith('\n') && !step.text_delta.startsWith('\n')
+            ? '\n\n' + step.text_delta : step.text_delta
+          lastResponse = (separate ? '' : lastResponse) + step.text_delta
+          lastStep = step.step_index
+          streamed += text
+          fragments.push({ text, granularity: 'delta' })
         }
         return fragments
       }
       if (value.event === 'result') {
-        // 已经通过 step_update.text_delta 流式输出正文时，跳过 result.response 回显，避免重复。
-        if (sawDelta) return []
+        // A tool turn may stream a progress message but deliver the actual answer only in result.
         const result = typeof value.result === 'object' && value.result !== null
           ? value.result as Record<string, unknown>
           : null
         if (typeof result?.response === 'string' && result.response.trim() !== '') {
-          return [{ text: result.response }]
+          const full = result.response.trim()
+          if (!streamed.trim()) return [{ text: result.response }]
+          const previous = [streamed.trim(), lastResponse.trim()].find(part => part && full.startsWith(part))
+          if (previous === full || streamed.trimEnd().endsWith(full)) return []
+          return [{ text: previous ? full.slice(previous.length) : '\n\n' + full, granularity: 'delta' }]
         }
         return []
       }

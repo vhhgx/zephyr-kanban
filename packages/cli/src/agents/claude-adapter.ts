@@ -108,7 +108,9 @@ export class ClaudeCodeAdapter extends ProcessAgentAdapter {
       '--verbose',
       // 不打开这个开关时 Claude 只按整条 assistant 消息输出，前端只能一块块跳。
       '--include-partial-messages',
-      ...(permissionMode === 'read-only'
+      ...(task.boardAnalysis === 'work' || task.boardAnalysis === 'session-review' || task.boardAnalysis === 'memo'
+        ? ['--tools', '', '--strict-mcp-config', '--permission-mode', 'dontAsk']
+        : permissionMode === 'read-only'
         ? ['--tools', 'Read,Glob,Grep', '--allowedTools', 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', 'dontAsk']
         : permissionMode === undefined ? [] : ['--permission-mode', permissionMode]),
       ...(task.selfCheck === 'none' && permissionMode !== 'read-only' ? ['--tools','Read,Glob,Grep,Write,Edit','--strict-mcp-config'] : []),

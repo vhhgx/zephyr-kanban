@@ -1,8 +1,24 @@
 import type { AgentContext, AgentTask } from '@zephyr-kanban/core'
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { basename } from 'node:path'
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { jsonSessionId, ProcessAgentAdapter } from './process-adapter.js'
+
+// Codex exec refuses plain folders by default. Check the actual launch directory
+// and its parents, including worktree .git files. Never treat an access error,
+// malformed repository or failed Git command as evidence that it is a plain folder.
+function plainDirectory(cwd: string): boolean {
+  try {
+    let dir = realpathSync(cwd)
+    if (!statSync(dir).isDirectory()) return false
+    while (true) {
+      if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) return false
+      const parent = dirname(dir)
+      if (parent === dir) return true
+      dir = parent
+    }
+  } catch { return false }
+}
 
 const ATTACHMENT_IMAGE_RE = /(?:[A-Za-z]:\\|\/)[^\r\n"'<>|*?]+?\.zephyr[\\/]+attachments[\\/]+[A-Za-z0-9._-]+\.(?:png|jpe?g|webp|gif)/gi
 
@@ -76,24 +92,44 @@ export class CodexAdapter extends ProcessAgentAdapter {
     this.ignoreUserConfig = options.ignoreUserConfig ?? false
   }
 
-  protected runInvocation(task: AgentTask, context: AgentContext) {
+  private repoArgs(task: AgentTask, cwd: string): string[] {
+    if (this.extraArgs.includes('--skip-git-repo-check')) return []
+    return task.boardAnalysis || plainDirectory(cwd) ? ['--skip-git-repo-check'] : []
+  }
+
+  protected runInvocation(task: AgentTask, context: AgentContext, cwd: string) {
     const stdinPrompt = this.usesStdinPrompt()
-    const imageArgs = extractAttachmentImagePaths(context.prompt).flatMap(file => ['-i', file])
+    const imageArgs = this.imageArgs(task, context)
     return {
       command: this.executable,
-      args: ['exec', '--json', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...(task.selfCheck === 'none' ? ['--disable', 'shell_tool'] : []), ...this.modelArgs(task), ...imageArgs, ...this.extraArgs, ...(stdinPrompt ? ['-'] : [context.prompt])],
+      args: [
+        'exec', '--json', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []),
+        ...this.permissionArgs(task),
+        ...(task.boardAnalysis ? ['--ephemeral'] : []), ...this.repoArgs(task, cwd),
+        ...(task.selfCheck === 'none' ? ['--disable', 'shell_tool'] : []),
+        ...this.modelArgs(task), ...imageArgs, ...this.extraArgs, ...(stdinPrompt ? ['-'] : [context.prompt]),
+      ],
       ...(stdinPrompt ? { stdin: context.prompt } : {}),
     }
   }
 
-  protected resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext) {
+  protected resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext, cwd: string) {
     const stdinPrompt = this.usesStdinPrompt()
-    const imageArgs = extractAttachmentImagePaths(context.prompt).flatMap(file => ['-i', file])
+    const imageArgs = this.imageArgs(task, context)
     return {
       command: this.executable,
-      args: ['exec', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task), ...(task.selfCheck === 'none' ? ['--disable', 'shell_tool'] : []), ...this.modelArgs(task), ...this.extraArgs, 'resume', '--json', ...imageArgs, sessionId, ...(stdinPrompt ? ['-'] : [context.prompt])],
+      args: [
+        'exec', ...(this.ignoreUserConfig ? ['--ignore-user-config'] : []), ...this.permissionArgs(task),
+        ...this.repoArgs(task, cwd), ...(task.selfCheck === 'none' ? ['--disable', 'shell_tool'] : []),
+        ...this.modelArgs(task), ...this.extraArgs, 'resume', '--json', ...imageArgs, sessionId, ...(stdinPrompt ? ['-'] : [context.prompt]),
+      ],
       ...(stdinPrompt ? { stdin: context.prompt } : {}),
     }
+  }
+
+  private imageArgs(task: AgentTask, context: AgentContext): string[] {
+    if (task.boardAnalysis) return []
+    return (task.imagePaths ?? extractAttachmentImagePaths(context.prompt)).flatMap(file => ['-i', file])
   }
 
   protected parseSessionId(line: string): string | null {

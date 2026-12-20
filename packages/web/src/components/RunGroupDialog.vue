@@ -1,23 +1,26 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { BookMarked, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, FileCode2, FileDiff, Loader2, Square, X, XCircle } from '@lucide/vue'
-import type { Execution } from '@zephyr-kanban/core'
+import { Activity, AlertTriangle, ArrowRight, Clock3, FileText, Terminal, BookMarked, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, FileCode2, FileDiff, Loader2, Square, X, XCircle } from '@lucide/vue'
+import type { Card, Execution } from '@zephyr-kanban/core'
 import MarkdownRender from 'markstream-vue'
 import { api, type RunGroupDetail } from '../api/client.ts'
 import { MARKSTREAM_CUSTOM_ID } from '../markstream.ts'
 import { computeTokenMetrics, executionTokenMetrics } from '../token-metrics.ts'
+import { adapterName } from '../agent-options.ts'
+import { cardCode } from '../card-code.ts'
+import { splitRunOutput, formatRunReports, extractMemoryWrites } from '../run-output.ts'
 import { showToast } from '../toast.ts'
 import DiffViewerDialog from './DiffViewerDialog.vue'
 
-const props = defineProps<{ groupId: string; cardId?: string }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{ groupId: string; card?: Card; pending?: 'answer' | 'plan' | null }>()
+const emit = defineEmits<{ close: []; resolve: [section: 'answer' | 'plan'] }>()
 
 const detail = ref<RunGroupDetail | null>(null)
 const diffOpen = ref(false)
 const diffInitialFile = ref<string | null>(null)
 const thoughtOpen = ref<Record<string, boolean>>({})
-const resolvedCardId = computed(() => props.cardId ?? detail.value?.executions[0]?.cardId ?? null)
+const resolvedCardId = computed(() => props.card?.id ?? detail.value?.executions[0]?.cardId ?? null)
 
 function openDiff(file: string | null = null): void {
   diffInitialFile.value = file
@@ -36,14 +39,15 @@ function toggleThought(executionId: string, hasBody: boolean, running: boolean):
 }
 const loading = ref(false)
 const stopping = ref(false)
+const loadFailed = ref(false)
 const error = ref<string | null>(null)
 watch(error, value => { if (value) { showToast(value, 'error'); error.value = null } })
 
 /** 当前选中的步骤 key（用户手动点选优先；否则自动跟随正在执行的步骤）。 */
 const selectedStepKey = ref<string | null>(null)
 const userPinnedStep = ref(false)
-/** 每个步骤当前查看的页签：输出与结论 / 下发指令。 */
-const activeTab = ref<Record<string, 'output' | 'prompt'>>({})
+type RunTab = 'output' | 'prompt' | 'log'
+const activeTab = ref<Record<string, RunTab>>({})
 /** 已加载的完整输出（api.executionOutput）。 */
 const outputs = ref<Record<string, string>>({})
 const outputLoading = ref<Record<string, boolean>>({})
@@ -71,7 +75,7 @@ function liveStepTokenLine(execution: Execution): string {
   const persisted = executionTokenMetrics(execution)
   if (persisted.hasTokens) return persisted.compactLine
   if (execution.status !== 'running') return ''
-  const liveOutput = outputs.value[execution.id] ?? execution.resultSummary ?? ''
+  const liveOutput = currentExecView.value?.cleanOutput ?? ''
   const estOut = Math.ceil(liveOutput.length / 4)
   const estIn = Math.ceil(execution.promptSnapshot.length / 4)
   if (estIn === 0 && estOut === 0) return ''
@@ -85,17 +89,10 @@ function liveStepTokenLine(execution: Execution): string {
   }).compactLine
 }
 
-const progressStats = computed(() => {
-  const raw = detail.value?.progress ?? { total: 0, completed: 0 }
-  const workersCount = plan.value?.workers.length ?? 0
-  const plannedTotal = workersCount > 0 ? 1 + workersCount + (workersCount > 1 ? 1 : 0) : 0
-  const total = Math.max(raw.total, plannedTotal)
-  const completed = Math.min(raw.completed, total)
-  return { completed, total }
-})
+// 后端已将实际拆解、工作步骤和汇总纳入进度。自动生成的计划没有拆解执行。
+const progressStats = computed(() => detail.value?.progress ?? { total: 0, completed: 0 })
 
 const percent = computed(() => {
-  if (isPlanningOnly.value) return 12
   const { completed, total } = progressStats.value
   if (total === 0) return 0
   return Math.round((completed / total) * 100)
@@ -160,7 +157,7 @@ const steps = computed<readonly StepNode[]>(() => {
   const synthExec = [...executions].reverse().find(e => e.runRole === 'synth') ?? null
   const nodes: StepNode[] = []
 
-  if (masterExec !== null || plan.value !== null || executions.length === 0) {
+  if (masterExec !== null || (!plan.value?.workers.length && executions.length === 0)) {
     nodes.push({
       key: 'master',
       index: 1,
@@ -181,13 +178,13 @@ const steps = computed<readonly StepNode[]>(() => {
         index: nodes.length + 1,
         kind: 'worker',
         shortLabel: worker.key,
-        title: worker.title,
+        title: worker.title === 'solo' ? '子 Agent' : worker.title,
         status: exec?.status ?? 'pending',
         execution: exec,
         worker,
       })
     }
-    if (plan.value.workers.length > 1 || synthExec !== null) {
+    if ((active.value && plan.value.workers.length > 1) || synthExec !== null) {
       nodes.push({
         key: 'synth',
         index: nodes.length + 1,
@@ -206,11 +203,11 @@ const steps = computed<readonly StepNode[]>(() => {
       if (exec.runRole === 'master') continue
       const isSynth = exec.runRole === 'synth'
       nodes.push({
-        key: isSynth ? 'synth' : `w${idx}`,
+        key: exec.id,
         index: nodes.length + 1,
         kind: isSynth ? 'synth' : 'worker',
-        shortLabel: isSynth ? '汇总验收' : `w${idx}`,
-        title: isSynth ? '主 Agent · 汇总与质检评判' : `子 Agent #${idx}`,
+        shortLabel: isSynth ? '主 Agent' : `子 Agent ${idx}`,
+        title: isSynth ? '主 Agent' : `子 Agent ${idx}`,
         status: exec.status,
         execution: exec,
         worker: null,
@@ -281,24 +278,6 @@ function stripVerdictBlock(text: string): string {
   return text.replace(VERDICT_BLOCK_PATTERN, '').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-const MEMORY_WRITE_PATTERN = /<<<MEMORY_WRITE>>>([\s\S]*?)<<<END_MEMORY_WRITE>>>/g
-
-function extractMemoryWrites(text: string): { targets: readonly string[]; body: string } {
-  const targets: string[] = []
-  for (const match of text.matchAll(MEMORY_WRITE_PATTERN)) {
-    try {
-      const parsed = JSON.parse(match[1] ?? '') as { target_file?: unknown }
-      targets.push(typeof parsed.target_file === 'string' ? parsed.target_file : '项目记忆')
-    } catch {
-      targets.push('项目记忆')
-    }
-  }
-  const body = targets.length > 0
-    ? text.replace(MEMORY_WRITE_PATTERN, '').replace(/\n{3,}/g, '\n\n').trim()
-    : text
-  return { targets, body }
-}
-
 const THOUGHT_BLOCK_PATTERN = /<<<THOUGHT>>>([\s\S]*?)(?:<<<END_THOUGHT>>>|$)/g
 const RUN_PLAN_BLOCK_PATTERN = /(?:```[a-zA-Z0-9_-]*[ \t]*\r?\n)?[ \t]*<<<RUN_PLAN>>>[\s\S]*?<<<END_RUN_PLAN>>>(?:[ \t]*\r?\n```)?/gi
 
@@ -331,6 +310,9 @@ function parseOutputSegments(text: string): OutputSegment[] {
 }
 
 interface ExecView {
+  readonly raw: string
+  readonly cleanOutput: string
+  readonly notices: readonly string[]
   readonly segments: readonly OutputSegment[]
   readonly rawPlanJson: string | null
   readonly memoryTargets: readonly string[]
@@ -341,8 +323,10 @@ interface ExecView {
 function buildExecView(execution: Execution, loaded: string | undefined, hasStructuredPlan: boolean): ExecView {
   const usingFullOutput = loaded !== undefined && loaded.trim() !== ''
   const full = usingFullOutput ? loaded : (execution.resultSummary ?? '')
-  let body = full
-  if (execution.runRole === 'synth' && full !== '') body = stripVerdictBlock(full)
+  const clean = splitRunOutput(full)
+  let body = clean.body
+  if (!body && execution.resultSummary && usingFullOutput) body = splitRunOutput(execution.resultSummary).body
+  if (execution.runRole === 'synth') body = stripVerdictBlock(body)
   let rawPlanJson: string | null = null
   if (execution.runRole === 'master' && hasStructuredPlan) {
     const planMatch = /<<<RUN_PLAN>>>([\s\S]*?)<<<END_RUN_PLAN>>>/i.exec(body)
@@ -352,8 +336,11 @@ function buildExecView(execution: Execution, loaded: string | undefined, hasStru
     }
   }
   const mem = extractMemoryWrites(body)
-  const segments = parseOutputSegments(mem.body)
+  const segments = parseOutputSegments(formatRunReports(mem.body))
   return {
+    raw: full,
+    cleanOutput: clean.body,
+    notices: clean.notices,
     segments,
     rawPlanJson,
     memoryTargets: mem.targets,
@@ -375,11 +362,25 @@ const currentVerdict = computed<RunGroupDetail['verdict']>(() => {
   return detail.value?.verdict ?? null
 })
 
-function currentTab(key: string): 'output' | 'prompt' {
+const multiple = computed(() => steps.value.length > 1)
+const currentAgent = computed(() => {
+  const step = currentStep.value
+  const adapter = step?.execution?.adapterType ?? step?.worker?.adapter
+  return adapter ? adapterName(adapter) : ''
+})
+const stepTokens = computed(() => currentStep.value?.execution ? liveStepTokenLine(currentStep.value.execution) : '')
+const groupLabel = computed(() => {
+  if (props.pending === 'answer') return '待回答'
+  if (props.pending === 'plan') return '计划待审批'
+  if (isPlanningOnly.value) return '拆解中'
+  return detail.value ? STATUS_LABEL[detail.value.status] ?? detail.value.status : ''
+})
+
+function currentTab(key: string): RunTab {
   return activeTab.value[key] ?? 'output'
 }
 
-function selectTab(key: string, tab: 'output' | 'prompt'): void {
+function selectTab(key: string, tab: RunTab): void {
   activeTab.value = { ...activeTab.value, [key]: tab }
 }
 
@@ -412,11 +413,14 @@ async function load(): Promise<void> {
   try {
     const next = await api.runGroup(props.groupId)
     if (disposed) return
+    loadFailed.value = false
     detail.value = next
     syncAutoSelectedStep()
     if (!active.value) stopPolling()
+    else if (!timer) timer = setInterval(() => { void load() }, 2000)
   } catch (cause) {
     if (disposed) return
+    loadFailed.value = true
     error.value = cause instanceof Error ? cause.message : '加载运行组失败'
     stopPolling()
   } finally {
@@ -446,12 +450,7 @@ function formatDuration(execution: { startedAt: number; endedAt: number | null }
   return Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'
 }
 
-onMounted(async () => {
-  await load()
-  if (!disposed && active.value && error.value === null) {
-    timer = setInterval(() => { void load() }, 2000)
-  }
-})
+onMounted(() => { void load() })
 
 onBeforeUnmount(() => {
   disposed = true
@@ -468,13 +467,14 @@ onBeforeUnmount(() => {
         <Dialog.Content class="dialog-content run-group-content">
           <header class="run-group-header">
             <div class="run-group-header-title">
-              <Dialog.Title class="run-group-title">编排运行组</Dialog.Title>
-              <span v-if="detail !== null" class="run-status" :class="statusClass(detail.status)">
-                {{ STATUS_LABEL[detail.status] ?? detail.status }}
+              <Activity :size="17" aria-hidden="true" />
+              <Dialog.Title class="run-group-title">运行详情</Dialog.Title>
+              <span v-if="card" class="run-card-code">{{ cardCode(card) }}</span>
+              <span v-if="detail" class="run-status" :class="pending ? 'run-status-attention' : statusClass(detail.status)">
+                <Loader2 v-if="active && !pending" class="spin" :size="12" />{{ groupLabel }}
               </span>
-              <span v-if="detail !== null" class="run-header-progress">
-                <template v-if="isPlanningOnly">正在拆解任务…</template>
-                <template v-else-if="progressStats.total > 0">{{ progressStats.completed }} / {{ progressStats.total }} 步骤</template>
+              <span v-if="multiple && progressStats.total" class="run-header-progress">
+                {{ progressStats.completed }} / {{ progressStats.total }} 步
               </span>
             </div>
             <Dialog.CloseTrigger as-child>
@@ -485,9 +485,17 @@ onBeforeUnmount(() => {
           <div class="dialog-body run-group-body">
             <div v-if="loading && detail === null" class="run-empty">加载中…</div>
 
-            <template v-else-if="detail !== null">
+            <div v-if="loadFailed" class="run-error" role="alert">运行记录加载失败
+              <button class="button button-secondary" type="button" :disabled="loading" @click="load">重新加载</button>
+            </div>
+            <template v-if="detail">
+              <h3 v-if="card" class="run-card-title">{{ card.title }}</h3>
+              <button v-if="pending" type="button" class="run-action" @click="emit('resolve', pending)">
+                {{ pending === 'answer' ? '这张卡有问题需要回答' : '这张卡有计划需要审批' }}
+                <strong>{{ pending === 'answer' ? '去回答' : '去审批' }}<ArrowRight :size="14" /></strong>
+              </button>
               <!-- 横向步骤条 -->
-              <nav class="run-stepper" aria-label="编排执行步骤">
+              <nav v-if="multiple" class="run-stepper" aria-label="编排执行步骤">
                 <template v-for="(step, idx) in steps" :key="step.key">
                   <div
                     v-if="idx > 0"
@@ -500,6 +508,7 @@ onBeforeUnmount(() => {
                     class="stepper-node"
                     :class="{ active: currentStep?.key === step.key }"
                     :data-status="step.status"
+                    :aria-pressed="currentStep?.key === step.key"
                     @click="selectStep(step)"
                   >
                     <span class="stepper-circle" :data-status="step.status">
@@ -512,7 +521,7 @@ onBeforeUnmount(() => {
                       <span v-else>{{ step.index }}</span>
                     </span>
                     <span class="stepper-labels">
-                      <strong>{{ step.shortLabel }}</strong>
+                      <strong :title="step.title">{{ step.worker ? step.title : step.shortLabel }}</strong>
                       <small>
                         {{ STATUS_LABEL[step.status] ?? step.status }}
                         <template v-if="step.execution">· {{ formatDuration(step.execution) }}</template>
@@ -522,45 +531,22 @@ onBeforeUnmount(() => {
                 </template>
               </nav>
 
-              <div class="run-progress-track" role="progressbar" :aria-valuenow="percent" aria-valuemin="0" aria-valuemax="100">
-                <div class="run-progress-fill" :class="{ 'is-indeterminate': isPlanningOnly }" :style="{ width: percent + '%' }" />
+              <div v-if="multiple && progressStats.total" class="run-progress-track" aria-label="运行进度" role="progressbar" :aria-valuenow="percent" aria-valuemin="0" aria-valuemax="100">
+                <div class="run-progress-fill" :style="{ width: percent + '%' }" />
               </div>
 
               <!-- 当前选中步骤的详情工作区 -->
               <section v-if="currentStep !== null" class="step-detail-card">
                 <header class="step-detail-head">
-                  <div class="step-detail-title-row">
-                    <span v-if="currentStep.worker" class="run-plan-key">{{ currentStep.worker.key }}</span>
-                    <h3 class="step-detail-title">{{ currentStep.title }}</h3>
-                  </div>
+                  <h4 v-if="(currentStep.worker && currentStep.worker.title !== 'solo') || currentStep.kind === 'master'" class="step-detail-title">{{ currentStep.title }}</h4>
                   <div class="step-detail-meta">
-                    <span class="run-status" :class="statusClass(currentStep.status)">
-                      {{ STATUS_LABEL[currentStep.status] ?? currentStep.status }}
-                    </span>
-                    <span v-if="currentStep.execution" class="step-meta-item">
-                      {{ currentStep.execution.adapterType }}
-                    </span>
-                    <span v-else-if="currentStep.worker" class="step-meta-item">
-                      {{ currentStep.worker.adapter }}
-                    </span>
-                    <span v-if="currentStep.execution?.model || currentStep.worker?.model" class="step-meta-item">
-                      {{ currentStep.execution?.model || currentStep.worker?.model }}
-                    </span>
-                    <span v-if="writeClassLabel(currentStep.worker?.writeClass)" class="step-meta-item">
-                      {{ writeClassLabel(currentStep.worker?.writeClass) }}
-                    </span>
-                    <span v-if="currentStep.worker && currentStep.worker.dependsOn.length > 0" class="step-meta-item">
-                      依赖 {{ currentStep.worker.dependsOn.join('、') }}
-                    </span>
-                    <span v-if="currentStep.execution" class="step-meta-item">
-                      耗时 {{ formatDuration(currentStep.execution) }}
-                    </span>
-                    <span
-                      v-if="currentStep.execution && liveStepTokenLine(currentStep.execution)"
-                      class="step-meta-tokens"
-                    >
-                      {{ liveStepTokenLine(currentStep.execution) }}
-                    </span>
+                    <strong v-if="currentAgent">{{ currentAgent }}</strong>
+                    <span v-if="(!currentStep.worker || currentStep.worker.title === 'solo') && currentStep.kind !== 'master'">{{ multiple ? currentStep.title : currentStep.kind === 'worker' ? '子 Agent' : '主 Agent' }}</span>
+                    <span v-if="currentStep.execution?.model || currentStep.worker?.model">{{ currentStep.execution?.model || currentStep.worker?.model }}</span>
+                    <span v-if="currentStep.worker?.writeClass">{{ writeClassLabel(currentStep.worker.writeClass) }}</span>
+                    <span v-if="currentStep.worker?.dependsOn.length">依赖 {{ currentStep.worker.dependsOn.join('、') }}</span>
+                    <span v-if="currentStep.execution" class="step-duration"><Clock3 :size="12" />{{ formatDuration(currentStep.execution) }}</span>
+                    <span v-if="stepTokens" class="step-meta-tokens">{{ stepTokens }}</span>
                   </div>
                 </header>
 
@@ -577,14 +563,15 @@ onBeforeUnmount(() => {
                 </div>
 
                 <!-- 子步骤：展示该步的验收要求与范围 -->
-                <div v-if="currentStep.worker && (currentStep.worker.acceptanceCriteria || (currentStep.worker.scope && currentStep.worker.scope.length > 0))" class="step-worker-brief">
+                <details v-if="currentStep.worker && (currentStep.worker.acceptanceCriteria || currentStep.worker.scope?.length)" :key="currentStep.key" class="step-worker-brief">
+                  <summary>执行时的计划范围与验收标准</summary>
                   <p v-if="currentStep.worker.scope && currentStep.worker.scope.length > 0" class="run-plan-line">
                     <span class="run-plan-line-label">范围</span>{{ currentStep.worker.scope.join('、') }}
                   </p>
                   <p v-if="currentStep.worker.acceptanceCriteria" class="run-plan-line">
                     <span class="run-plan-line-label">验收</span>{{ currentStep.worker.acceptanceCriteria }}
                   </p>
-                </div>
+                </details>
 
                 <!-- 尚未开始的步骤 -->
                 <div v-if="currentStep.execution === null" class="step-waiting">
@@ -639,7 +626,7 @@ onBeforeUnmount(() => {
                         :class="{ active: currentTab(currentStep.key) === 'output' }"
                         :aria-selected="currentTab(currentStep.key) === 'output'"
                         @click="selectTab(currentStep.key, 'output')"
-                      >输出与结论</button>
+                      ><Activity :size="14" />执行输出</button>
                       <button
                         v-if="currentExecView.hasPrompt || currentStep.worker?.instruction"
                         type="button"
@@ -648,14 +635,26 @@ onBeforeUnmount(() => {
                         :class="{ active: currentTab(currentStep.key) === 'prompt' }"
                         :aria-selected="currentTab(currentStep.key) === 'prompt'"
                         @click="selectTab(currentStep.key, 'prompt')"
-                      >下发指令</button>
+                      ><FileText :size="14" />下发指令</button>
+                      <button type="button" role="tab" class="run-tab"
+                        :aria-selected="currentTab(currentStep.key) === 'log'"
+                        :class="{ active: currentTab(currentStep.key) === 'log' }"
+                        @click="selectTab(currentStep.key, 'log')">
+                        <Terminal :size="14" />运行日志
+                        <span v-if="currentExecView.notices.length" class="notice-dot" aria-label="有告警" />
+                      </button>
                     </div>
 
                     <div v-if="currentTab(currentStep.key) === 'output'" class="run-output">
-                      <p v-if="outputLoading[currentStep.execution.id] && !currentExecView.usingFullOutput" class="run-exec-pending">正在加载完整输出…</p>
-                      <p v-else-if="currentExecView.segments.length === 0 && currentExecView.memoryTargets.length === 0 && currentExecView.rawPlanJson === null" class="run-exec-pending">
-                        {{ currentStep.execution.status === 'running' ? '正在执行中，等待输出…' : '暂无输出。' }}
-                      </p>
+                      <div v-if="!currentExecView.segments.length && !currentExecView.memoryTargets.length && !currentExecView.rawPlanJson && !currentVerdict" class="run-exec-pending" role="status">
+                        <template v-if="currentStep.execution.status === 'failed'">
+                          <XCircle :size="16" />执行失败，请查看运行日志
+                        </template>
+                        <template v-else-if="currentStep.execution.status === 'running'">
+                          <Loader2 :size="16" class="spin" />正在等待 {{ currentAgent }} 输出…
+                        </template>
+                        <template v-else>{{ outputLoading[currentStep.execution.id] ? '加载输出中…' : '此步骤没有正文输出' }}</template>
+                      </div>
                       <div v-else class="run-output-body">
                         <template v-for="(seg, idx) in currentExecView.segments" :key="`${currentStep.execution.id}-${seg.key}`">
                           <!-- 按原始时间顺序交错渲染：思考 → 输出 → 思考 → 输出 -->
@@ -701,22 +700,28 @@ onBeforeUnmount(() => {
                           />
                         </template>
                         <details v-if="currentExecView.rawPlanJson !== null" class="run-raw-plan">
-                          <summary>查看原始拆解计划 JSON（已解析至上方卡片与步骤条）</summary>
+                          <summary>查看原始拆解计划 JSON</summary>
                           <pre class="run-thought-body">{{ currentExecView.rawPlanJson }}</pre>
                         </details>
-                        <div v-if="currentExecView.memoryTargets.length > 0" class="run-memory-chips">
-                          <span v-for="(target, idx) in currentExecView.memoryTargets" :key="`${target}-${idx}`" class="run-memory-chip">
-                            <BookMarked :size="12" /> 已提交知识变更 → {{ target }}
-                          </span>
+                        <div v-if="currentExecView.memoryTargets.length > 0" class="memory-chips">
+                          <BookMarked :size="13" />项目记忆
+                          <code v-for="target in currentExecView.memoryTargets" :key="target">{{ target }}</code>
                         </div>
                       </div>
+                      <button v-if="currentExecView.notices.length" type="button" class="notice-summary"
+                        @click="selectTab(currentStep.key, 'log')">
+                        <AlertTriangle :size="14" /><span>{{ currentExecView.notices.join(' · ') }}</span><ChevronRight :size="14" />
+                      </button>
                       <p v-if="outputFailed[currentStep.execution.id] && !currentExecView.usingFullOutput" class="run-exec-note">
                         未取到输出文件，已回退展示执行摘要。
                       </p>
                     </div>
 
+                    <div v-else-if="currentTab(currentStep.key) === 'log'" class="run-log">
+                      <pre class="run-pre">{{ currentExecView.raw || '暂无日志' }}</pre>
+                    </div>
                     <div v-else class="run-prompt">
-                      <pre class="run-pre">{{ currentStep.worker?.instruction || currentStep.execution.promptSnapshot }}</pre>
+                      <pre class="run-pre">{{ currentStep.execution.promptSnapshot || currentStep.worker?.instruction }}</pre>
                     </div>
                   </template>
                 </template>
@@ -724,7 +729,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
-          <footer class="dialog-footer run-group-footer">
+          <footer v-if="active || resolvedCardId" class="dialog-footer run-group-footer">
             <button
               v-if="active"
               type="button"
@@ -732,7 +737,7 @@ onBeforeUnmount(() => {
               :disabled="stopping"
               @click="stop"
             >
-              <Square :size="14" /> {{ stopping ? '正在停止…' : '停止整个运行组' }}
+              <Square :size="14" /> {{ stopping ? '正在停止…' : '停止运行组' }}
             </button>
             <span class="run-footer-spacer" />
             <button
@@ -741,9 +746,8 @@ onBeforeUnmount(() => {
               class="button button-secondary"
               @click="openDiff(null)"
             >
-              <FileDiff :size="14" /> 查看代码 Diff
+              <FileDiff :size="14" /> 查看变更
             </button>
-            <button type="button" class="button button-secondary" @click="emit('close')">关闭</button>
           </footer>
         </Dialog.Content>
       </Dialog.Positioner>
@@ -768,18 +772,35 @@ onBeforeUnmount(() => {
 .run-status-idle { background: rgb(15 23 42 / 5%); color: var(--ink-ter); }
 .run-header-progress { font: 500 12px/1 var(--font-mono); color: var(--ink-muted); }
 
-/* 横向步骤条 */
-.run-stepper {
-  flex: none;
+.run-status-attention { color: #915306; background: #fff3d9; }
+.run-status { gap: 5px; }
+.run-card-code { font: 12px var(--font-mono); color: var(--ink-muted); }
+.run-card-title { margin: 0; font: 600 17px/1.45 var(--font-puhuiti); overflow-wrap: anywhere; }
+.run-action, .notice-summary, .run-error {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #fff8e9;
+  color: #885004;
+  text-align: left;
+  font-size: 12px;
+}
+.run-action, .notice-summary { width: 100%; cursor: pointer; }
+.run-action strong { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.notice-summary { margin-top: 10px; line-height: 1.6; padding-block: 8px; }
+.notice-summary svg { flex: none; }
+.notice-summary svg:last-child { margin-left: auto; }
+.notice-summary:hover, .run-action:hover { background: #fff1ce; }
+.notice-dot { width: 6px; height: 6px; border-radius: 50%; background: #d48821; }
+.run-stepper {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
   overflow-x: auto;
-  overflow-y: hidden;
-  border: 1px solid rgb(15 23 42 / 7%);
-  border-radius: 12px;
-  background: #f8f9fb;
 }
 .stepper-connector {
   flex: 1 0 18px;
@@ -805,7 +826,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
 }
-.stepper-node:hover { background: rgb(255 255 255 / 75%); }
+.stepper-node:hover { background: var(--wash); }
 .stepper-node.active {
   border-color: rgb(15 23 42 / 12%);
   background: #ffffff;
@@ -832,55 +853,24 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 2px;
 }
-.stepper-labels strong { font-size: 12.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.stepper-labels strong { max-width: 160px; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
 .stepper-labels small { font-size: 11px; color: var(--ink-ter); line-height: 1.2; white-space: nowrap; }
 
 .run-progress-track { flex: none; height: 4px; border-radius: 999px; background: rgb(15 23 42 / 7%); overflow: hidden; }
 .run-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 240ms ease; }
-.run-progress-fill.is-indeterminate { background: var(--info); }
 
-/* 选中步骤详情卡片：固定在弹窗主区内部，由 .run-output / .run-prompt 独立滚动，防止展开思考后内容撑破卡片底边。 */
-.step-detail-card {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-  overflow: hidden;
-  padding: 14px 16px;
-  border: 1px solid rgb(15 23 42 / 8%);
-  border-radius: 12px;
-  background: #ffffff;
-}
-.step-detail-head {
-  flex: none;
-  display: grid;
-  gap: 8px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgb(15 23 42 / 6%);
-}
-.step-detail-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.step-detail-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); line-height: 1.4; }
-.step-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-muted); }
-.step-meta-item {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: #f4f5f7;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-muted);
-}
-.step-meta-tokens {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ink-ter);
-}
 
-.step-plan-overview,
-.step-worker-brief { display: grid; gap: 8px; }
+.step-detail-card { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.step-detail-head { display: grid; gap: 6px; }
+.step-detail-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.step-detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 12px; color: var(--ink-muted); }
+.step-detail-meta strong { color: var(--ink); font-weight: 600; }
+.step-duration { display: inline-flex; gap: 4px; align-items: center; font-variant-numeric: tabular-nums; }
+.step-meta-tokens { margin-left: auto; font: 11px/1.6 var(--font-mono); overflow-wrap: anywhere; }
+
+.step-plan-overview { display: grid; gap: 8px; }
+.step-worker-brief summary { cursor: pointer; font-size: 12px; color: var(--ink-muted); }
+.step-worker-brief p { margin-top: 6px; }
 .run-plan-block { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid rgb(15 23 42 / 7%); border-radius: 9px; background: #fafbfc; }
 .run-plan-label { font-size: 11.5px; font-weight: 600; color: var(--ink-ter); }
 .run-plan-text { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -898,19 +888,20 @@ onBeforeUnmount(() => {
   white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0;
 }
 
-.run-tabs { flex: none; display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.run-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); }
 .run-tab {
-  padding: 5px 10px; border: none; border-bottom: 2px solid transparent; background: none;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 0; border: none; border-bottom: 2px solid transparent; background: none;
   cursor: pointer; font-size: 12px; color: var(--ink-muted);
 }
 .run-tab.active { border-bottom-color: var(--accent); color: var(--ink); font-weight: 600; }
-.run-output, .run-prompt {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 4px;
-}
+.run-output, .run-prompt, .run-log { min-width: 0; }
+.run-log .run-pre, .run-prompt .run-pre { max-height: 42dvh; padding: 13px 15px; line-height: 1.75; }
+.run-tab:hover { color: var(--ink); }
+.run-output-body :deep(.markstream-vue) { font-size: 13px; line-height: 1.75; }
+.run-output-body :deep(p:first-child) { margin-top: 0; }
+.run-output-body :deep(p:last-child) { margin-bottom: 0; }
+
 .run-output-body { min-width: 0; max-width: 100%; overflow-x: auto; font-size: 12.5px; color: var(--ink); }
 .step-changed-files {
   display: grid;
@@ -973,15 +964,15 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.run-exec-pending { margin: 4px 0 0; font-size: 12px; color: var(--ink-ter); }
-.run-exec-note { margin: 6px 0 0; font-size: 11.5px; color: var(--ink-ter); }
-.run-memory-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.run-memory-chip {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
-  border: 1px solid rgba(var(--rgb-fea), .24); border-radius: 6px;
-  background: var(--accent-soft); color: var(--accent-dark); font-size: 11.5px; font-weight: 500;
+.run-exec-pending {
+  display: flex; align-items: center; justify-content: center; min-height: 92px;
+  gap: 8px; font-size: 13px; color: var(--ink-muted);
 }
-
+.run-exec-pending .spin { color: var(--info); }
+.spin { animation: run-turn 1.2s linear infinite; }
+@keyframes run-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.run-exec-note { margin: 6px 0 0; font-size: 11.5px; color: var(--ink-ter); }
 .run-verdict { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f8f9fb; }
 .run-verdict.is-pass { border-color: var(--accent); }
 .run-verdict.is-rework { border-color: var(--danger); }
@@ -1002,9 +993,8 @@ onBeforeUnmount(() => {
 .run-group-content {
   display: flex;
   flex-direction: column;
-  width: 92vw;
-  max-width: 900px;
-  max-height: 85vh;
+  width: min(740px, 94vw);
+  max-height: min(85dvh, 860px);
   overflow: hidden;
   border: 1px solid rgb(15 23 42 / 12%);
   border-radius: 14px;
@@ -1012,13 +1002,13 @@ onBeforeUnmount(() => {
   box-shadow: 0 24px 64px -12px rgb(15 23 42 / 24%), 0 6px 20px -4px rgb(15 23 42 / 10%);
 }
 .run-group-body {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-  padding: 14px 18px;
-  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  padding: 18px 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .run-group-header {
   flex: none;
@@ -1032,6 +1022,7 @@ onBeforeUnmount(() => {
 }
 .run-group-header-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -1059,6 +1050,7 @@ onBeforeUnmount(() => {
   user-select: none;
 }
 .run-raw-plan summary:hover { color: var(--ink); }
+.run-group-footer .button { min-height: 32px; font-size: 12px; }
 .run-group-footer {
   flex: none;
   display: flex;
@@ -1077,11 +1069,14 @@ onBeforeUnmount(() => {
   .run-group-content {
     width: 100vw;
     max-width: 100vw;
-    height: 92dvh;
     max-height: 92dvh;
     border: 0;
     border-radius: 14px 14px 0 0;
   }
+  .run-tabs { gap: 16px; }
+  .run-tab { gap: 4px; }
+  .step-meta-tokens { width: 100%; margin-left: 0; }
+  .run-group-header-title { gap: 6px; }
   .run-group-header {
     padding: 10px 14px;
   }

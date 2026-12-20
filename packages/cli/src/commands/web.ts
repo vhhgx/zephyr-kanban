@@ -76,5 +76,10 @@ export async function startWeb(options: WebOptions): Promise<void> {
   })
   if (codex.note !== null) server.log.warn(codex.note)
   const address = await server.listen({ host: options.host, port })
+  // Detached development servers have a separate process group. Give onClose
+  // a chance to stop them when the CLI itself receives a shutdown signal.
+  const shutdown = () => { void server.close().catch(() => { process.exitCode = 1 }) }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
   server.log.info(`zephyr-kanban ready at ${address}`)
 }

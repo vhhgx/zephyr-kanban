@@ -2,6 +2,8 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createActivityReader } from './activity.js'
+import { assistantMemoryHeadroom, assistantScope, releaseAssistantScope, stopAssistantScope } from './assistant-memory.js'
 import type {
   AgentAdapter,
   AgentContext,
@@ -186,6 +188,7 @@ export interface AgentOutputFragment {
 
 export abstract class ProcessAgentAdapter implements AgentAdapter {
   abstract readonly type: string
+  readonly assistantMemory = assistantMemoryHeadroom
   private readonly processes = new Map<string, ChildProcess>()
   /**
    * 静默看门狗：后台执行长时间无任何输出，通常意味着 CLI 卡在权限询问或
@@ -199,8 +202,8 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
    */
   protected silenceTimeoutMs = readSilenceTimeout()
 
-  protected abstract runInvocation(task: AgentTask, context: AgentContext): CommandInvocation
-  protected abstract resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext): CommandInvocation
+  protected abstract runInvocation(task: AgentTask, context: AgentContext, cwd: string): CommandInvocation
+  protected abstract resumeInvocation(sessionId: string, task: AgentTask, context: AgentContext, cwd: string): CommandInvocation
   protected abstract parseSessionId(line: string): string | null
 
   /** 执行前准备钩子（如注入 CLI 权限白名单）；子类可选实现。 */
@@ -226,7 +229,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     context: AgentContext,
     onEvent: AgentEventHandler,
   ): Promise<AgentSessionHandle> {
-    return this.launch(this.runInvocation(task, context), cwd, context, onEvent)
+    return this.launch(this.runInvocation(task, context, cwd), cwd, context, onEvent)
   }
 
   async resume(
@@ -236,7 +239,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     context: AgentContext,
     onEvent: AgentEventHandler,
   ): Promise<AgentSessionHandle> {
-    return this.launch(this.resumeInvocation(sessionId, task, context), cwd, context, onEvent, sessionId)
+    return this.launch(this.resumeInvocation(sessionId, task, context, cwd), cwd, context, onEvent, sessionId)
   }
 
   async stop(sessionId: string): Promise<void> {
@@ -255,6 +258,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
    * 先 SIGTERM/taskkill，宽限期内没退出再 SIGKILL，再等一段；无论如何都要返回。
    */
   private async terminateAndWait(child: ChildProcess): Promise<void> {
+    stopAssistantScope(child)
     if (hasExited(child)) return
     terminateChild(child)
     if (await exitedWithin(child, 3_000)) return
@@ -275,7 +279,8 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     // Windows 上 npm 全局 CLI 的可执行体是 .cmd 批处理：shell:false 无法直接执行
     // （ENOENT），shell:true 又只拼接不转义。这里解析出真实可执行体／shim 的 node
     // 入口后直接 spawn（零 shell 零转义），详见 resolveWindowsInvocation。
-    const shelled = process.platform === 'win32' ? resolveWindowsInvocation(invocation) : invocation
+    const scope = assistantScope(invocation, context.assistantMemoryLimitMB)
+    const shelled = process.platform === 'win32' ? resolveWindowsInvocation(invocation) : scope?.invocation ?? invocation
     const child = spawn(shelled.command, [...shelled.args], {
       cwd,
       env: { ...process.env, NO_COLOR: '1', ...invocation.env },
@@ -286,6 +291,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       windowsHide: true,
       ...(shelled.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
     })
+    scope?.track(child)
     if (invocation.stdin !== undefined) child.stdin?.end(invocation.stdin)
     else child.stdin?.end()
     this.processes.set(fallbackSessionId, child)
@@ -304,6 +310,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
     let silenceTimer: ReturnType<typeof setTimeout> | undefined
     const readFiles = new Set<string>()
     const parseStdoutLine = this.createStdoutLineParser()
+    const readActivity = context.streamActivity ? createActivityReader(cwd) : undefined
     const armSilenceWatchdog = (): void => {
       if (silenceTimer !== undefined) clearTimeout(silenceTimer)
       silenceTimer = setTimeout(() => {
@@ -315,6 +322,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
               + '常见原因：CLI 在等待人工输入，或某个工具调用（构建/测试/大仓库检索）耗时过长。'
               + '确属长任务时可用环境变量 ZEPHYR_AGENT_SILENCE_TIMEOUT_MS 调大超时。\n',
           })
+          stopAssistantScope(child)
           terminateChild(child)
           const killTimer = setTimeout(() => {
             if (child.exitCode === null) child.kill('SIGKILL')
@@ -337,7 +345,9 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       const discovered = this.parseSessionId(line)
       if (discovered === null || discovered === currentSessionId) return
       currentSessionId = discovered
-      this.processes.set(discovered, child)
+      // close flushes a final unterminated line after removing process handles.
+      // Still publish its session id for resume, but never retain the dead child.
+      if (!hasExited(child)) this.processes.set(discovered, child)
       onEvent({ type: 'session', sessionId: discovered })
     }
     let firstTokenAt: number | null = null
@@ -361,8 +371,12 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
         onEvent({ type: 'stdout', text: fragment.text, stream: 'reasoning' })
         return
       }
-      answerText = capText(joinAnswer(answerText, fragment.text, fragment.granularity ?? 'message'))
-      onEvent({ type: 'stdout', text: fragment.text })
+      const granularity = fragment.granularity ?? 'message'
+      const separate = readActivity && granularity === 'message' && answerText && !answerText.endsWith('\n') &&
+        !fragment.text.startsWith('\n')
+      const text = separate ? '\n\n' + fragment.text : fragment.text
+      answerText = capText(readActivity ? answerText + text : joinAnswer(answerText, fragment.text, granularity))
+      onEvent({ type: 'stdout', text })
     }
     const publishStdoutLine = (line: string): void => {
       const parsed = parseStdoutLine(line)
@@ -397,6 +411,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
         // a never-ending stdin/worker lifecycle.
         try {
           const event = JSON.parse(line) as { type?: unknown; message?: { content?: unknown }; toolName?: unknown; args?: {path?: unknown} }
+          if (readActivity) for (const activity of readActivity(event)) onEvent({ type: 'activity', activity })
           if (event.toolName === 'read' && typeof event.args?.path === 'string') readFiles.add(event.args.path)
           if (Array.isArray(event.message?.content)) {
             for (const item of event.message.content) {
@@ -435,6 +450,7 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
 
     const completed = new Promise<AgentResult>((resolve, reject) => {
       child.once('error', error => {
+        releaseAssistantScope(child)
         if (silenceTimer !== undefined) clearTimeout(silenceTimer)
         for (const [key, value] of this.processes) if (value === child) this.processes.delete(key)
         reject(error)
@@ -442,6 +458,12 @@ export abstract class ProcessAgentAdapter implements AgentAdapter {
       child.once('close', (code, signal) => {
         if (silenceTimer !== undefined) clearTimeout(silenceTimer)
         for (const [key, value] of this.processes) if (value === child) this.processes.delete(key)
+        const memoryError = releaseAssistantScope(child, signal)
+        if (memoryError) {
+          onEvent({ type: 'status', status: 'failed' })
+          reject(memoryError)
+          return
+        }
         if (lineBuffer !== '') publishStdoutLine(lineBuffer)
         if (stderrLineBuffer !== '') discoverSession(stderrLineBuffer)
         const output = (answerText.trim() !== ''
@@ -585,7 +607,7 @@ export function jsonTextFragments(line: string): readonly string[] | null {
         const delta = record.delta ?? record.text ?? record.output_text
         return typeof delta === 'string' && delta.length > 0 ? [delta] : []
       }
-      if (type === 'item.started' || type === 'item.completed') {
+      if (type === 'item.started' || type === 'item.updated' || type === 'item.completed') {
         const item = typeof record.item === 'object' && record.item !== null
           ? record.item as Record<string, unknown>
           : null
