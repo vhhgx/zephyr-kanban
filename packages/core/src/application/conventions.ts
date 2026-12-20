@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import { spawnSync } from 'node:child_process'
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -621,7 +622,7 @@ export function conventionReview(core: KanbanCore, card: Card, approved: boolean
       'conflict',
       '提案已修改，请重新试运行',
     )
-    const mod = moduleById(core, card.projectId, p.moduleId)
+    const mod = moduleById(core, cardProjectId(card), p.moduleId)
     const root = repoRoot(mod)
     validate(root, p.policy)
     const trial = scanConventions(root, p.policy)

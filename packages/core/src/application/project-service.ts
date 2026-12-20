@@ -161,6 +161,8 @@ export class ProjectService {
     const cards = this.repository.listGlobalCards()
     return {
       projects,
+      pendingAnswers: this.repository.listPendingAnswers(),
+      pendingPlans: this.repository.listPendingPlans(),
       columns: DEFAULT_COLUMNS.filter(column => column.key !== 'archive').map(column => ({
         id: `global:${column.key}`,
         projectId: 'global',
@@ -172,8 +174,8 @@ export class ProjectService {
       })),
       cards,
       allowedTransitions: transitionMatrix(),
-      cardActivity: this.cardActivity(cards),
-      revision: projects.reduce((sum, project) => sum + project.revision, 0),
+      cardActivity: this.cardActivity(cards.flatMap(card => [card, ...card.reviewFix?.members ?? []])),
+      revision: projects.reduce((sum, project) => sum + project.revision, Number(this.repository.getSetting('board:revision') ?? 0)),
     }
   }
 
@@ -196,7 +198,7 @@ export class ProjectService {
     const perProject = new Map<string, number>()
     for (const trigger of this.repository.listPendingTriggers()) {
       const projectId = projectByCard.get(trigger.cardId)
-      if (projectId === undefined) continue
+      if (projectId == null) continue
       const next = (perProject.get(projectId) ?? 0) + 1
       perProject.set(projectId, next)
       queuePosition.set(trigger.cardId, next)

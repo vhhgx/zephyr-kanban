@@ -34,7 +34,11 @@ export interface CardActivity {
 }
 
 export interface GlobalBoardSnapshot {
+  readonly recentMemos?: readonly import('../domain/memo.js').MemoNotice[]
   readonly projects: readonly Project[]
+  /** 包含未单独展示在看板上的子任务。 */
+  readonly pendingAnswers?: readonly Card[]
+  readonly pendingPlans?: readonly Card[]
   readonly columns: readonly Column[]
   readonly cards: readonly Card[]
   readonly allowedTransitions: Readonly<Record<ColumnKey, readonly ColumnKey[]>>

@@ -3,6 +3,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createKanbanCore, DomainError } from '../src/index.js'
+import { REVIEWS_AND_HISTORY_MIGRATION } from '../src/storage/migrations/006-reviews-and-history.js'
+import { rebuildBoardCards } from '../src/storage/migrations/035-board-cards.js'
+import { SYSTEM_CARDS_MIGRATION } from '../src/storage/migrations/034-system.js'
 
 const temporaryDirectories: string[] = []
 
@@ -30,7 +33,9 @@ describe('SQLite storage', () => {
       'comments',
       'executions',
       'knowledge_entries',
+      'memos',
       'projects',
+      'review_fixes',
       'schema_migrations',
       'settings',
       'tokens',
@@ -40,7 +45,7 @@ describe('SQLite storage', () => {
     // 增量迁移也会补记版本号，因此最大版本反映完整迁移历史
     // （含 016 卡片 Git、018 审查批次、025 版本容器卡、026 触发器 Git 基线、
     //   027 执行组与模型、028 路由决策表、029 触发器写入类别、030 会话 CLI 绑定、031 Token 与速度指标、032 执行改动文件清单、033 多 Agent 协同、034 多仓库）。
-    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 34 })
+    expect(core.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 39 })
     core.close()
   })
 
@@ -55,6 +60,90 @@ describe('SQLite storage', () => {
 
     expect(core.projects.globalBoard().revision).toBe(2)
     core.close()
+  })
+
+  it('upgrades v34 cards with intact references and history, and persists an explicitly removed project', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-legacy-board-'))
+    temporaryDirectories.push(directory)
+    const file = join(directory, 'board.db')
+    const before = createKanbanCore(file)
+    const projectId = before.projects.create({ name: 'App', path: join(directory, 'app') }).id
+    const requirement = before.cards.create({ projectId, type: 'requirement', title: 'Global intake', body: 'Keep this' })
+    const feature = before.cards.create({ projectId, type: 'feature', title: 'Parent' })
+    const task = before.cards.create({ projectId, type: 'task', title: 'Child', parentCardId: feature.id })
+    before.comments.add(requirement.id, 'original comment')
+    before.cards.addChecklistItem(task.id, 'test')
+    const db = before.database
+    // Recreate the real v34 NOT NULL tables, including all dependent rows.
+    db.pragma('foreign_keys = OFF')
+    db.exec(SYSTEM_CARDS_MIGRATION)
+    db.prepare('UPDATE cards SET repo_scope=? WHERE id=?').run(JSON.stringify([projectId]), feature.id)
+    db.exec('ALTER TABLE card_changes RENAME TO previous_changes; DROP INDEX card_changes_card_time')
+    db.exec(REVIEWS_AND_HISTORY_MIGRATION.split('CREATE TABLE document_roots')[0]!)
+    db.exec('INSERT INTO card_changes SELECT * FROM previous_changes; DROP TABLE previous_changes; DELETE FROM schema_migrations WHERE version>=35')
+    before.close()
+
+    const migrated = createKanbanCore(file)
+    expect(migrated.database.pragma('foreign_key_check')).toEqual([])
+    expect(migrated.database.pragma('foreign_keys', { simple: true })).toBe(1)
+    expect(migrated.repository.getCard(feature.id)?.repoScope).toEqual([projectId])
+    expect(migrated.cards.tree(feature.id).subtasks[0]?.id).toBe(task.id)
+    expect(migrated.cards.checklist(task.id)[0]?.title).toBe('test')
+    expect(migrated.repository.getCard(requirement.id)).toEqual(requirement)
+    migrated.cards.assign(requirement.id, null, requirement.updatedAt)
+    migrated.close()
+
+    const after = createKanbanCore(file)
+    expect(after.repository.getCard(requirement.id)).toMatchObject({
+      projectId: null, mode: 'development', cardNumber: requirement.cardNumber, body: requirement.body,
+    })
+    expect(after.repository.listCardChanges(requirement.id).map(c => c.action)).toContain('card.assigned')
+    expect(after.comments.list(requirement.id)[0]?.body).toBe('original comment')
+    expect(after.projects.board(projectId).cards.some(c => c.id === requirement.id)).toBe(false)
+    expect(after.projects.globalBoard().cards.some(c => c.id === requirement.id)).toBe(true)
+    expect(after.database.pragma('integrity_check', { simple: true })).toBe('ok')
+    after.close()
+  })
+
+  it('upgrades v35 without losing work mode, preserves history and supports manual testing without a project', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-standalone-test-'))
+    temporaryDirectories.push(directory)
+    const file = join(directory, 'board.db')
+    const before = createKanbanCore(file)
+    const goal = before.cards.create({ projectId: null, type: 'requirement', mode: 'work', title: '工作计划' })
+    const req = before.cards.create({ projectId: null, type: 'requirement', title: '外部完成的工作' })
+    const task = before.cards.create({ projectId: null, type: 'task', title: '不得跳过开发' })
+    before.comments.add(req.id, '初始说明')
+    before.cards.addChecklistItem(req.id, '检查交付结果')
+    const db = before.database
+    db.pragma('foreign_keys = OFF')
+    db.exec(rebuildBoardCards(true, false))
+    db.exec('DELETE FROM schema_migrations WHERE version=36')
+    expect(() => db.prepare("UPDATE cards SET column_key='test' WHERE id=?").run(req.id)).toThrow()
+    before.close()
+
+    const core = createKanbanCore(file)
+    expect(core.repository.getCard(goal.id)).toEqual(goal)
+    const request = { requestId: 'manual-finish', toColumnKey: 'test', triggeredBy: 'manual' } as const
+    await expect(core.workflow.move(task.id, request)).rejects.toThrow()
+    const result = await core.workflow.move(req.id, request)
+    expect(result.card).toMatchObject({ projectId: null, columnKey: 'test', cardNumber: req.cardNumber })
+    expect(result.trigger).toBeNull()
+    expect((await core.workflow.move(req.id, request)).replayed).toBe(true)
+    expect(core.repository.findCardsBySource(req.id)).toHaveLength(0)
+    expect(core.comments.list(req.id)[0]?.body).toBe('初始说明')
+    expect(core.cards.checklist(req.id)[0]?.title).toBe('检查交付结果')
+    expect(core.database.pragma('foreign_key_check')).toEqual([])
+    await expect(core.workflow.move(req.id, {requestId:'publish',toColumnKey:'release'})).rejects.toThrow()
+    expect(() => core.cards.create({ projectId: null, type: 'requirement', title: '非法建卡', columnKey: 'test' })).toThrow()
+    core.close()
+
+    const after = createKanbanCore(file)
+    expect(after.repository.getCard(req.id)?.columnKey).toBe('test')
+    const returned = await after.workflow.move(req.id, {requestId:'return',toColumnKey:'backlog'})
+    expect(after.cards.canAssign(returned.card)).toBe(true)
+    expect(after.repository.getCard(goal.id)).toEqual(goal)
+    after.close()
   })
 
   it('persists a complete project board across restart', () => {
@@ -251,7 +340,11 @@ describe('SQLite storage', () => {
     // 编排/路由/写入类别的默认值（文档 §8、§11）。三处全量断言共用，
     // 避免以后新增配置字段时漏改某一行。
     const defaults = {
+      branchMerge: { timing: 'on-acceptance', method: 'rebase-merge', cleanup: 'keep' },
+      acceptancePolicy: 'guided',
+      assistantMemory: { enabled: true, reserveMB: expect.any(Number), maxMB: 6144 },
       orchestrationEnabled: true,
+      orchestrationAllowDangerousPermissionModes: false,
       masterAdapter: null,
       masterModel: null,
       orchestrationMaxWorkers: 3,
@@ -286,6 +379,7 @@ describe('SQLite storage', () => {
     expect(() => core.settings.update({ defaultPermissionModes: { codex: 'danger-full-access' } })).toThrow('仅限本机或管理员令牌使用')
 
     core.settings.update({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {} }, { allowDangerousPermissionModes: true })
+    defaults.branchMerge.cleanup = 'delete'
     expect(core.settings.get()).toEqual({ codexSandbox: 'danger-full-access', defaultAdapter: 'kimi', gitSplitGranularity: 'document', gitGuideDismissed: true, worktreeRetention: 'merge-and-delete', defaultPermissionModes: {}, preferredFont: null, gitAutoCommitNonWorktree: false, gitCommitTemplate: '{type}({scope}): {title}', terminalFontFamily: null, terminalFontSize: null, terminalLineHeight: null, terminalCursorStyle: null, terminalCursorBlink: null, ...defaults })
 
     core.settings.update({ codexSandbox: null, defaultAdapter: null })
@@ -295,9 +389,24 @@ describe('SQLite storage', () => {
     core.settings.update({ defaultPermissionModes: { codex: 'workspace-write' } })
     expect(core.settings.get().defaultPermissionModes).toEqual({ codex: 'workspace-write' })
 
+    // 编排允许危险权限档默认关闭，打开同样只允许回环或管理员令牌。
+    expect(core.settings.get().orchestrationAllowDangerousPermissionModes).toBe(false)
+    expect(() => core.settings.update({ orchestrationAllowDangerousPermissionModes: true }))
+      .toThrow('仅限本机或管理员令牌使用')
+    expect(core.settings.update({ orchestrationAllowDangerousPermissionModes: true }, { allowDangerousPermissionModes: true })
+      .orchestrationAllowDangerousPermissionModes).toBe(true)
+    expect(core.settings.update({ orchestrationAllowDangerousPermissionModes: false })
+      .orchestrationAllowDangerousPermissionModes).toBe(false)
+    expect(() => core.settings.update({ orchestrationAllowDangerousPermissionModes: 'yes' as never }))
+      .toThrow('orchestrationAllowDangerousPermissionModes 必须是布尔值')
+
     expect(() => core.settings.update({ codexSandbox: 'bogus' as never })).toThrow('Codex 沙箱模式必须是')
     expect(() => core.settings.update({ gitSplitGranularity: 'bogus' as never })).toThrow('工作树拆分维度必须是')
     expect(() => core.settings.update({ worktreeRetention: 'bogus' as never })).toThrow('工作树留存策略必须是')
+    expect(() => core.settings.update({ branchMerge: { method: 'force' } as never })).toThrow()
+    core.settings.update({ branchMerge: { timing: 'manual', method: 'ff-only', cleanup: 'keep' } })
+    expect(core.settings.get().branchMerge).toEqual({ timing: 'manual', method: 'ff-only', cleanup: 'keep' })
+    expect(core.settings.get().worktreeRetention).toBe('merge-and-delete')
     core.close()
   })
 
@@ -458,7 +567,7 @@ describe('SQLite storage', () => {
     expect(after.repository.getCard(task.id)).toMatchObject({ title: 'Legacy task', columnKey: 'ready', versionCardId: null })
     const version = after.cards.create({ projectId: project.id, type: 'version', title: 'v2.0' })
     expect(version).toMatchObject({ title: '2.0.0', columnKey: 'release' })
-    expect(after.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 34 })
+    expect(after.database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 39 })
     after.close()
   })
 })

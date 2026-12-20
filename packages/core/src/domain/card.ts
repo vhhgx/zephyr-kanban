@@ -7,11 +7,49 @@ export type ReviewKind = 'knowledge_change' | 'document'
 export const CARD_PRIORITIES = ['none', 'low', 'medium', 'high'] as const
 export type CardPriority = (typeof CARD_PRIORITIES)[number]
 
+export type BoardMode = 'development' | 'work'
+
+export type BoardAction = 'draft' | 'split' | 'checklist' | 'recheck'
+
+export interface BoardActionResult {
+  readonly card: Card
+  readonly message: string
+  readonly todos?: readonly Card[]
+}
+
+export type ReviewFixMode = 'direct' | 'shared' | 'independent'
+
+export interface ReviewRevision {
+  branch: string | null
+  head: string | null
+  dirty: boolean
+}
+
+export interface ReviewFixRequest {
+  readonly startFrom?: 'target' | 'review'
+  readonly requestId: string
+  readonly members: readonly { id: string; updatedAt: number }[]
+  readonly mode: ReviewFixMode
+  readonly adapterType: string
+  readonly permissionMode?: string
+  readonly currentBranch?: string
+  readonly gitBase?: string
+}
+
+export interface ReviewFixBatch {
+  readonly mode: ReviewFixMode
+  readonly memberIds: readonly string[]
+}
+
 export interface Card {
-  readonly modules?: readonly {id:string;name:string;role:string;repo:string;owners:string[]}[]
+  readonly reviewFix?: { mode: ReviewFixMode; members: readonly Card[] }
+  /** 待开发审查缺陷的批量修复预检，提交时仍须在事务中复查。 */
+  readonly reviewFixCheck?: { readonly subtaskCount: number; readonly reason?: string; readonly review?: ReviewRevision }
+  readonly mode?: BoardMode
+  readonly modules?: readonly {id:string;name:string;role:string;repoId:string;repo:string;owners:string[]}[]
   readonly repoScope?: readonly string[]
   readonly id: string
-  readonly projectId: string
+  readonly projectId: string | null
   readonly type: CardType
   readonly title: string
   readonly body: string
@@ -23,6 +61,8 @@ export interface Card {
   readonly contextSnapshot: string | null
   readonly reviewKind: ReviewKind | null
   readonly sourceCardId: string | null
+  /** 关联来源已离开待测试，仅用于展示历史验收卡，不写回数据库。 */
+  readonly inactiveAcceptance?: true
   readonly parentCardId: string | null
   readonly priority: CardPriority
   readonly tags: readonly string[]
@@ -40,14 +80,32 @@ export interface Card {
   readonly versionCardId: string | null
   readonly createdAt: number
   readonly updatedAt: number
+  readonly phaseNote?: string
+  readonly manualChecks?: boolean
+  /** This run used the named branch directly and has no separate branch to merge. */
+  readonly directBranch?: string
+  readonly canRecheckBlocked?: boolean
   readonly phase?: import('../application/collaboration-store.js').Phase
   readonly dependencyNumbers?: readonly number[]
   readonly taskProgress?: { readonly total: number; readonly completed: number; readonly testing: number; readonly percent: number }
 }
 
+export type DevelopmentCard = Card & { readonly projectId: string }
+
+export function requireDevelopmentCard(card: Card): asserts card is DevelopmentCard {
+  invariant(card.mode !== 'work', 'validation', '工作卡不执行开发操作')
+  invariant(card.projectId !== null, 'validation', '请先为卡片指定项目')
+}
+
+export function cardProjectId(card: Card): string {
+  requireDevelopmentCard(card)
+  return card.projectId
+}
+
 export interface CreateCardInput {
+  readonly mode?: BoardMode
   readonly repoScope?: readonly string[]
-  readonly projectId: string
+  readonly projectId: string | null
   readonly type: Exclude<CardType, 'project'>
   readonly title: string
   readonly body?: string
@@ -97,7 +155,7 @@ export type CardChangeActor = 'human' | 'agent' | 'system'
 
 export interface CardChange {
   readonly id: string
-  readonly projectId: string
+  readonly projectId: string | null
   readonly cardId: string
   readonly actor: CardChangeActor
   readonly action: string

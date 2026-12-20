@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import type { Card } from '../domain/card.js'
 import type { WorkflowAction } from './workflow-engine.js'
 import type { Difficulty, Purpose, RoutingCandidate, RoutingDecision, RoutingMode, WriteClass } from '../domain/routing.js'
@@ -184,7 +185,7 @@ export class RoutingService {
 
     const latencyMs = this.now() - startedAt
     const decisionId = this.recordDecision({
-      projectId: input.card.projectId,
+      projectId: cardProjectId(input.card),
       cardId: input.card.id,
       triggerId: input.triggerId,
       purpose,
@@ -346,7 +347,7 @@ export class RoutingService {
   }): string {
     const purpose: Purpose = input.role === 'synth' ? 'orchestration-synth' : 'orchestration'
     return this.recordDecision({
-      projectId: input.card.projectId,
+      projectId: cardProjectId(input.card),
       cardId: input.card.id,
       triggerId: null,
       purpose,

@@ -42,8 +42,37 @@ export function allowedTargets(from: ColumnKey): readonly ColumnKey[] {
   return PUBLIC_TRANSITIONS[from]
 }
 
-export function canMoveCard(card: Pick<Card, 'type' | 'columnKey'>, to: ColumnKey): boolean {
+type MoveSource = Pick<Card, 'type' | 'columnKey'> & Partial<Pick<Card, 'mode' | 'projectId'>>
+
+const WORK_TRANSITIONS: Readonly<Record<ColumnKey, readonly ColumnKey[]>> = {
+  project: [], backlog: ['review'], review: ['backlog'], ready: ['dev'],
+  dev: ['ready', 'test'], test: ['dev', 'release'], release: ['test', 'done'], done: ['dev'], archive: [],
+}
+
+// Project review creates a top-level bug linked directly to its project card.
+// Ordinary bugs and regressions filed against another card keep the normal flow.
+export function canRecheckFinding(card: Card, source?: Card | null): boolean {
+  return card.type === 'bug' && card.mode !== 'work' && !!card.projectId
+    && (!card.phase || (card.columnKey === 'dev' && card.canRecheckBlocked === true && card.phase === 'blocked'))
+    && !card.parentCardId && !card.archivedAt && (card.columnKey === 'ready' || card.columnKey === 'dev')
+    && source?.type === 'project' && source.id === card.sourceCardId && source.projectId === card.projectId
+    && !source.archivedAt
+}
+
+export function canMoveCard(card: MoveSource, to: ColumnKey): boolean {
   if (card.type === 'project') return false
+  if (card.mode === 'work') {
+    if (card.type === 'memo') return false
+    if (card.type === 'requirement' && to === 'ready') return false
+    return WORK_TRANSITIONS[card.columnKey].includes(to)
+  }
+  if (card.projectId === null) {
+    // Standalone requirements can be implemented outside a registered project.
+    // They never start an Agent or enter project release and version workflows.
+    if (card.columnKey === 'test') return card.type === 'requirement' && to === 'backlog'
+    if (to === 'test') return card.type === 'requirement' && ['backlog', 'ready'].includes(card.columnKey)
+    if (to !== 'backlog' && to !== 'ready') return false
+  }
   return PUBLIC_TRANSITIONS[card.columnKey].includes(to)
 }
 
@@ -61,8 +90,9 @@ export function assertCanMoveCard(card: Pick<Card, 'id' | 'type' | 'columnKey'>,
 }
 
 /** 该迁移是否属于「只能由审批动作执行」的待审阅出口。 */
-export function isApprovalExit(card: Pick<Card, 'type' | 'columnKey'>, to: ColumnKey): boolean {
+export function isApprovalExit(card: MoveSource, to: ColumnKey): boolean {
   if (card.type === 'project') return false
+  if (card.mode === 'work') return card.type === 'requirement' && card.columnKey === 'review' && to === 'dev'
   return APPROVAL_EXITS[card.columnKey].includes(to)
 }
 

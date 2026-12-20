@@ -3,8 +3,23 @@ import { invariant } from './errors.js'
 export const PROJECT_STATUSES = ['active', 'paused', 'archived'] as const
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number]
 
+export interface ProjectModuleOption {
+  readonly id: string
+  readonly repoId: string
+  readonly repo: string
+  readonly path: string
+  readonly devBranch: string | null
+  readonly name: string
+  readonly role: string
+  readonly subPath: string
+}
+
 export interface Project {
+  readonly lastReviewedAt?: number
+  readonly moduleOptions?: readonly ProjectModuleOption[]
   readonly repoId?:string
+  readonly repoCount?: number
+  readonly moduleCount?: number
   readonly id: string
   readonly name: string
   readonly path: string
@@ -15,6 +30,16 @@ export interface Project {
   readonly devBranch: string | null
   readonly createdAt: number
   readonly updatedAt: number
+}
+
+export interface ProjectRepository {
+  readonly id: string
+  readonly name: string
+  readonly path: string
+  readonly isPrimary: boolean
+  readonly devBranch: string | null
+  readonly modules: number
+  readonly status?: { branch: string | null; changes: number; truncated: boolean } | null
 }
 
 export interface CreateProjectInput {

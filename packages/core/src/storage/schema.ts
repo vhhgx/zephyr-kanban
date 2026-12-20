@@ -32,9 +32,10 @@ export interface ColumnRow {
 }
 
 export interface CardRow {
+  board_mode?: Card['mode']
   repo_scope?:string
   id: string
-  project_id: string
+  project_id: string | null
   type: Card['type']
   title: string
   body: string
@@ -76,7 +77,7 @@ export interface ChecklistItemRow {
 
 export interface CardChangeRow {
   id: string
-  project_id: string
+  project_id: string | null
   card_id: string
   actor: CardChangeActor
   action: string
@@ -178,6 +179,7 @@ export interface TriggerRow {
   permission_mode: string | null
   review_scope_json: string
   git_base: string | null
+  git_isolation: 'none' | 'worktree' | null
   resolved_adapter: string | null
   resolved_model: string | null
   routing_state: string
@@ -275,6 +277,7 @@ export function toColumn(row: ColumnRow): Column {
 
 export function toCard(row: CardRow): Card {
   return {
+    mode: row.board_mode ?? 'development',
     repoScope: JSON.parse(row.repo_scope ?? "[]") as string[],
     id: row.id,
     projectId: row.project_id,
@@ -430,6 +433,7 @@ export function toTrigger(row: TriggerRow): WorkflowTrigger {
     permissionMode: row.permission_mode,
     reviewScope: safeJsonParse<ProjectReviewScope[]>(row.review_scope_json, []),
     gitBase: row.git_base ?? null,
+    gitIsolation: row.git_isolation ?? null,
     reviewAdapters: safeJsonParse<{ adapterTypes: string[]; arbiterAdapter: string | null } | null>(row.review_adapters_json, null),
     resolvedAdapter: row.resolved_adapter ?? null,
     resolvedModel: row.resolved_model ?? null,

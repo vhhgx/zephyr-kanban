@@ -1,6 +1,10 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
+import { manualAcceptanceMigration } from './migrations/036-manual-acceptance.js'
+import { REVIEW_FIXES_MIGRATION } from './migrations/038-review-fixes.js'
+import { MEMOS_MIGRATION } from './migrations/039-memos.js'
+import { TRIGGER_GIT_ISOLATION_MIGRATION } from './migrations/037-trigger-git-isolation.js'
 import { SYSTEM_CARDS_MIGRATION, SYSTEM_MIGRATION } from './migrations/034-system.js'
 import { INITIAL_MIGRATION } from './migrations/001-initial.js'
 import { PROJECT_REVISION_MIGRATION } from './migrations/002-project-revision.js'
@@ -147,8 +151,10 @@ export function migrateDatabase(database: KanbanDatabase): void {
   ensureColumns('document_reviews', ['source_url'], REVIEW_SOURCE_URL_MIGRATION)
   ensureColumns('document_annotations', ['context_before', 'context_after'], ANNOTATION_CONTEXT_MIGRATION)
   ensureColumns('requirement_session_messages', ['channel'], REQUIREMENT_MESSAGE_CHANNEL_MIGRATION)
+  ensureColumns('requirement_session_messages', ['images_json'], 'ALTER TABLE requirement_session_messages ADD COLUMN images_json TEXT')
   // 触发器 Git 基线列：per-trigger 持久化，排队/恢复执行不再丢失显式基线。
   ensureColumns('triggers', ['git_base'], TRIGGER_GIT_BASE_MIGRATION)
+  ensureColumns('triggers', ['git_isolation'], TRIGGER_GIT_ISOLATION_MIGRATION)
   // 执行组与模型：补齐 run_group_id/run_role/model 以及 triggers 的路由字段。
   ensureColumns('executions', ['run_group_id', 'run_role', 'model'], RUN_GROUPS_AND_MODEL_MIGRATION)
   ensureColumns('triggers', ['resolved_adapter', 'resolved_model', 'routing_state', 'decision_id', 'run_plan_json'], RUN_GROUPS_AND_MODEL_MIGRATION)
@@ -182,6 +188,21 @@ export function migrateDatabase(database: KanbanDatabase): void {
   }
   ensureColumns('executions', ['repo_id','module_id'], 'ALTER TABLE executions ADD COLUMN repo_id TEXT; ALTER TABLE executions ADD COLUMN module_id TEXT;')
   database.transaction(() => database.exec(SYSTEM_MIGRATION))()
+  const hasBoardMode = hasColumn('cards', 'board_mode')
+  if (!hasBoardMode || !applied.has(36)) {
+    database.pragma('foreign_keys = OFF')
+    try {
+      database.transaction(() => {
+        database.exec(manualAcceptanceMigration(hasBoardMode))
+        database.prepare("INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (36, 'manual-acceptance', ?)").run(Date.now())
+        if (database.prepare('PRAGMA foreign_key_check').get()) throw new Error('看板迁移发现失效的外键，已回滚')
+      })()
+    } finally {
+      database.pragma('foreign_keys = ON')
+    }
+  }
+  database.exec(REVIEW_FIXES_MIGRATION)
+  if (!applied.has(39)) apply({ version: 39, name: 'memos', sql: MEMOS_MIGRATION })
   // 增量迁移按列存在性执行，版本号未进 MIGRATIONS 数组；这里补记 schema_migrations，
   // 让表里能还原完整迁移历史（审计 AUD-08）。
   const record = database.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
@@ -212,6 +233,9 @@ const ADDITIVE_MIGRATIONS: readonly (readonly [number, string])[] = [
   [32, 'execution-changed-files'],
   [33, 'collaboration'],
   [34, 'system'],
+  [35, 'board-cards'],
+  [37, 'trigger-git-isolation'],
+  [38, 'review-fixes'],
 ]
 
 export function openDatabase(filename: string): KanbanDatabase {

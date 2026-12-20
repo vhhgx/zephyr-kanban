@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { MoveCardRequest, ReorderCardRequest, Transition } from '../contracts/board.js'
+import { isColumnKey } from '../domain/column.js'
 import { CARD_PRIORITIES, validateCardInput, type Card, type CardChangeActor, type CardTreeNode, type CardType, type ChecklistItem, type CreateCardInput, type UpdateCardInput } from '../domain/card.js'
 import { DomainError, invariant } from '../domain/errors.js'
-import { assertCanMoveCard, assertCanMoveCardByApproval, canMoveCard } from '../domain/state-machine.js'
+import { assertCanMoveCard, assertCanMoveCardByApproval, canMoveCard, canRecheckFinding } from '../domain/state-machine.js'
 import { assertVersionCardColumn, normalizeVersion } from '../domain/version.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { ServiceDependencies } from './project-service.js'
@@ -29,13 +30,17 @@ export class CardService {
     validateCardInput(input)
     const now = this.now()
     return this.repository.transaction(() => {
-      if (this.repository.getProject(input.projectId) === null) {
+      const mode = input.mode ?? 'development'
+      invariant(mode === 'development' || mode === 'work', 'validation', '无效的看板模式')
+      if (input.projectId !== null && this.repository.getProject(input.projectId) === null) {
         throw new DomainError('not_found', 'Project not found', { projectId: input.projectId })
       }
       if (input.parentCardId !== undefined) {
         const parent = this.repository.getCard(input.parentCardId)
         if (parent === null) throw new DomainError('not_found', 'Parent card not found', { parentCardId: input.parentCardId })
-        invariant(parent.projectId === input.projectId, 'validation', 'Parent card must belong to the same project')
+        invariant((parent.mode ?? 'development') === mode && parent.projectId === input.projectId, 'validation', 'Parent card must belong to the same project')
+        invariant(actor !== 'human' || (!this.repository.reviewFix(parent.id) &&
+          !(parent.parentCardId && this.repository.reviewFix(parent.parentCardId))), 'conflict', '修复批次开始后不能追加子任务')
         invariant(parent.type !== 'project', 'validation', 'Project cards cannot contain subtasks')
         // A task tree is intentionally capped at three levels: card, child, grandchild.
         // Checklist items remain flat and are never treated as nested tasks.
@@ -57,10 +62,21 @@ export class CardService {
       if (input.sourceCardId !== undefined && input.sourceCardId !== null) {
         const source = this.repository.getCard(input.sourceCardId)
         if (source === null) throw new DomainError('not_found', 'Source card not found', { sourceCardId: input.sourceCardId })
-        invariant(source.projectId === input.projectId, 'validation', 'Source card must belong to the same project')
+        invariant((source.mode ?? 'development') === mode && source.projectId === input.projectId, 'validation', 'Source card must belong to the same project')
       }
       const columnKey = input.columnKey ?? (input.type === 'requirement' || input.type === 'refactor' ? 'backlog' : input.type === 'acceptance' ? 'test' : input.type === 'version' ? 'release' : 'ready')
-      if (columnKey === 'project' || this.repository.getColumn(input.projectId, columnKey) === null) {
+      if (input.projectId === null || mode === 'work') {
+        invariant(!input.repoScope?.length && !input.versionCardId && !input.reviewKind && !input.reviewBatchId &&
+          !input.sessionId && !input.sessionAdapterType, 'validation', '此卡片不能绑定开发资源')
+        if (mode === 'work') {
+          invariant((input.type === 'task' && columnKey === 'ready') ||
+            (['requirement', 'memo'].includes(input.type) && columnKey === 'backlog'), 'validation', '工作目标和备忘放入工作池，Todo 放入待办')
+        } else {
+          invariant(['requirement', 'memo', 'task', 'feature', 'bug'].includes(input.type) &&
+            ['backlog', 'ready'].includes(columnKey), 'validation', '此操作需要先选择项目')
+        }
+      }
+      if (!isColumnKey(columnKey) || columnKey === 'project' || (input.projectId !== null && this.repository.getColumn(input.projectId, columnKey) === null)) {
         throw new DomainError('validation', 'Card target column is invalid', { columnKey })
       }
       // 版本容器卡：标题即版本号，服务端再归一化一次（去 v 前缀、补全三段），只能创建在待发布列。
@@ -72,6 +88,7 @@ export class CardService {
       const repoScope = input.repoScope ?? parent?.repoScope ?? (source && ['acceptance','bug'].includes(input.type) ? source.repoScope : []) ?? []
       if (parent) invariant(JSON.stringify(repoScope)===JSON.stringify(parent.repoScope ?? []),'validation','子任务必须与父卡使用相同模块，跨仓库请使用系统拆卡')
       const card = this.repository.insertCard({
+        mode,
         repoScope,
         id: this.id(),
         projectId: input.projectId,
@@ -105,6 +122,43 @@ export class CardService {
     })
   }
 
+  canSetScope(card: Card): boolean {
+    if (card.archivedAt !== null || !card.projectId || card.mode === 'work' ||
+        !['requirement', 'task', 'feature', 'bug'].includes(card.type) ||
+        !['backlog', 'ready'].includes(card.columnKey) || card.parentCardId || card.sessionId ||
+        card.gitBranch || card.worktreePath || this.repository.hasCardBindings(card.id)) return false
+    const plans = JSON.parse(this.repository.getSetting('system.plans:' + card.projectId) ?? '[]') as import('../domain/system.js').SystemPlan[]
+    return !plans.some(plan => plan.featureId === card.id || plan.cardIds.includes(card.id))
+  }
+
+  canAssign(card: Card): boolean {
+    return card.archivedAt === null && ['requirement', 'memo', 'task', 'bug', 'feature'].includes(card.type)
+        && ['backlog', 'ready'].includes(card.columnKey) && !card.parentCardId && !card.sourceCardId
+        && !card.sessionId && !card.reviewKind && !card.versionCardId && !card.gitBranch && !card.worktreePath
+        && !card.repoScope?.length && !this.repository.hasCardBindings(card.id)
+  }
+
+  assign(cardId: string, projectId: string | null, expectedUpdatedAt: number): Card {
+    return this.repository.transaction(() => {
+      const card = this.requireCard(cardId)
+      invariant(card.updatedAt === expectedUpdatedAt, 'conflict', '卡片已变更，请刷新后重新分配')
+      if (card.projectId === projectId) return card
+      if (projectId !== null) {
+        invariant(this.repository.getProject(projectId)?.status === 'active', 'validation', '请选择活跃项目')
+      }
+      invariant(this.canAssign(card),
+        'conflict', '仅未进入执行且没有关联任务、会话或开发资源的卡片可更改归属')
+      const now = Math.max(this.now(), card.updatedAt + 1)
+      const updated = this.repository.assignCard(cardId, projectId, now)
+      this.repository.touchProject(card.projectId, now)
+      this.repository.touchProject(projectId, now)
+      this.recordChange(updated, 'human', 'card.assigned',
+        { projectId: card.projectId, cardNumber: card.cardNumber },
+        { projectId, cardNumber: updated.cardNumber }, now)
+      return updated
+    })
+  }
+
   update(cardId: string, input: UpdateCardInput, actor: CardChangeActor = 'human'): Card {
     return this.repository.transaction(() => {
       const card = this.repository.getCard(cardId)
@@ -129,8 +183,12 @@ export class CardService {
       const versionCardId = input.versionCardId === undefined
         ? undefined
         : this.resolveVersionLink(card.projectId, card.type, card.columnKey, input.versionCardId)
-      const now = this.now()
+      const now = Math.max(this.now(), card.updatedAt + 1)
+      if (card.mode === 'work' || card.projectId === null) {
+        invariant(!input.repoScope?.length && !input.versionCardId, 'validation', '此卡片不能绑定开发资源')
+      }
       if (input.repoScope !== undefined) {
+        invariant(!this.repository.hasActiveExecution(card.id), 'conflict', '执行期间不能更改模块')
         const planned = JSON.parse(this.repository.getSetting('system.plans:'+card.projectId)??'[]') as import('../domain/system.js').SystemPlan[]
         invariant(!planned.some(plan=>plan.featureId===card.id || plan.cardIds.includes(card.id)),'conflict','已拆分功能的模块范围已锁定')
         invariant(!card.parentCardId && !card.gitBranch && !card.sessionId && (['ready','backlog'].includes(card.columnKey) || (card.type==='refactor' && card.columnKey==='review')) &&
@@ -154,6 +212,7 @@ export class CardService {
         priority: card.priority,
         tags: card.tags,
         dueAt: card.dueAt,
+        ...(input.repoScope === undefined ? {} : { repoScope: card.repoScope ?? [] }),
         ...(versionCardId === undefined ? {} : { versionCardId: card.versionCardId }),
       }, {
         title: updated.title,
@@ -162,6 +221,7 @@ export class CardService {
         priority: updated.priority,
         tags: updated.tags,
         dueAt: updated.dueAt,
+        ...(input.repoScope === undefined ? {} : { repoScope: updated.repoScope ?? [] }),
         ...(versionCardId === undefined ? {} : { versionCardId: updated.versionCardId }),
       }, now)
       return updated
@@ -277,7 +337,7 @@ export class CardService {
    * T-02: `options.afterMove` 允许在同一事务中执行 trigger 创建等后置操作，
    * 确保卡片迁移与 trigger 创建的原子性。
    */
-  move(cardId: string, request: MoveCardRequest, options: { approvalExit?: boolean; afterMove?: (result: MoveCardResult) => void } = {}): MoveCardResult {
+  move(cardId: string, request: MoveCardRequest, options: { approvalExit?: boolean; reviewedFix?: boolean; afterMove?: (result: MoveCardResult) => void } = {}): MoveCardResult {
     if (request.requestId.trim().length === 0) {
       throw new DomainError('validation', 'A request id is required')
     }
@@ -304,10 +364,17 @@ export class CardService {
       if (card.type === 'version') {
         invariant(request.toColumnKey === 'done', 'validation', '版本卡只能通过「发布」进入已上线列', { cardId: card.id })
       }
-      if (this.repository.getColumn(card.projectId, request.toColumnKey) === null) {
+      if (!isColumnKey(request.toColumnKey) || (card.projectId !== null && this.repository.getColumn(card.projectId, request.toColumnKey) === null)) {
         throw new DomainError('validation', 'Target column does not exist', { to: request.toColumnKey })
       }
-      if (options.approvalExit === true) assertCanMoveCardByApproval(card, request.toColumnKey)
+      if (!card.projectId && card.mode !== 'work' && request.toColumnKey === 'test') {
+        invariant(this.canAssign(card), 'conflict', '仅独立且未绑定执行资源的需求可手动送测')
+      }
+      if (options.reviewedFix) {
+        const source = card.sourceCardId ? this.repository.getCard(card.sourceCardId) : null
+        invariant(canRecheckFinding(card, source) && request.toColumnKey === 'test',
+          'invalid_transition', '只有经复查确认已修复的审查缺陷可直接送测')
+      } else if (options.approvalExit === true) assertCanMoveCardByApproval(card, request.toColumnKey)
       else assertCanMoveCard(card, request.toColumnKey)
       const now = this.now()
       const moved = this.repository.updateCardColumn(
@@ -373,6 +440,8 @@ export class CardService {
       const card = this.requireCard(cardId)
       invariant(card.type !== 'project', 'validation', 'Project cards are archived through project status')
       if (card.archivedAt !== null) return card
+      invariant(!card.parentCardId || !this.repository.reviewFix(card.parentCardId), 'conflict', '批次成员请随收纳卡一起归档')
+      invariant(card.columnKey === 'done' || !this.repository.reviewFix(card.id), 'conflict', '请先完成整批修复和发布')
       // 用专用查询判断活跃执行：listExecutions 有 20 条上限，会漏检更早的执行。
       invariant(!this.repository.hasActiveExecution(card.id), 'conflict', 'Stop the active Agent execution before archiving the card')
       const now = this.now()
@@ -419,7 +488,7 @@ export class CardService {
     const ordered = [...siblings]
     ordered.splice(insertAt, 0, card)
     let placed = card
-    const touchedProjects = new Set<string>()
+    const touchedProjects = new Set<string | null>()
     for (const [index, item] of ordered.entries()) {
       const position = (index + 1) * 1024
       if (item.position === position) continue
@@ -447,7 +516,7 @@ export class CardService {
    * 传 null / undefined 表示不归属（创建时）或移出容器（更新时）。
    */
   private resolveVersionLink(
-    projectId: string,
+    projectId: string | null,
     cardType: CardType,
     columnKey: Card['columnKey'],
     versionCardId: string | null | undefined,
