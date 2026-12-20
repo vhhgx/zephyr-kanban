@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowUp,
   AtSign,
   Bot,
+  Bug,
   ChevronRight,
   FileText,
   ImagePlus,
+  Layers,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
@@ -17,35 +19,47 @@ import {
   Trash2,
   X,
 } from '@lucide/vue'
-import type { Card, DocumentFile, Project, RequirementSession, RequirementSessionMessage } from '@zephyr-kanban/core'
+import type { BoardMode, Card, DocumentFile, Project, RequirementSession, RequirementSessionMessage, SessionFeatureLink, SessionProgress, SessionSnapshot } from '@zephyr-kanban/core'
 import MarkdownRender from 'markstream-vue'
-import { api, type ProjectAttachment, type RuntimeInfo } from '../api/client.ts'
+import { api, type RuntimeInfo } from '../api/client.ts'
+import { fromConversation } from '../api/memos.ts'
+import { uuid } from '../uuid.ts'
 import { preferredPermissionMode } from '../agent-options.ts'
 import { useAgentSelection } from '../agent-selection.ts'
 import { MARKSTREAM_CUSTOM_ID } from '../markstream.ts'
 import { loadRuntime } from '../runtime-cache.ts'
 import AppSelect from './AppSelect.vue'
+import ReplyProjectSelect from './ReplyProjectSelect.vue'
+import SessionFeatureDialog from './SessionFeatureDialog.vue'
+import SessionActivity from './SessionActivity.vue'
+import { sessionTimeline } from './sessionTimeline.ts'
+import { useConversationLayout } from './useConversationLayout.ts'
+import { MAX_ATTACHED_IMAGES, useConversationImages } from './useConversationImages.ts'
 
 const props = defineProps<{
   open: boolean
   projects: readonly Project[]
   cards: readonly Card[]
-  defaultProjectId: string | null
+  mode?: BoardMode
 }>()
 
 const emit = defineEmits<{
   close: []
-  changed: []
+  changed: [card: Card]
+  openCard: [id: string]
+  openMemo: [id: string]
+  memoSaved: []
   toast: [message: string]
 }>()
 
 interface ChatItem {
   readonly id: string
   readonly role: 'user' | 'assistant' | 'system'
-  readonly channel: 'answer' | 'reasoning'
+  readonly channel: NonNullable<RequirementSessionMessage['channel']>
   readonly content: string
   readonly streaming?: boolean
-  readonly images?: readonly ProjectAttachment[]
+  readonly progress?: SessionProgress
+  readonly images?: readonly { filename: string; originalName: string; url: string }[]
 }
 
 const sessions = ref<readonly RequirementSession[]>([])
@@ -53,14 +67,21 @@ const activeSessionId = ref<string | null>(null)
 const messages = ref<readonly ChatItem[]>([])
 const streamingAnswer = ref('')
 const streamingReasoning = ref('')
-const running = ref(false)
+const progress = shallowRef<SessionProgress | null>(null)
+const running = computed(() => progress.value !== null)
+const reconnecting = ref(false)
+let turnId: string | undefined
 const loadingSessions = ref(false)
 const sending = ref(false)
+const selecting = ref(false)
+let selectionGeneration = 0
 const error = ref<string | null>(null)
 
-const expanded = ref(false)
-const sidebarOpen = ref(false)
-const drawerWidth = ref(560)
+const {
+  expanded, sidebarOpen, mobile, overlay, resizing, shellStyle, width, minWidth, maxWidth,
+  startResizeDrawer, adjustWidth, resetWidth,
+  inputHeight, minInputHeight, maxInputHeight, startResizeInput, adjustInputHeight, resetInputHeight, finishResize,
+} = useConversationLayout()
 const sessionQuery = ref('')
 
 /** 作用域：'' 表示全局（全看板只读），否则为具体项目 ID。 */
@@ -71,7 +92,7 @@ const { adapterType, permissionMode, adapterOptions, permissionOptions } = useAg
 
 const attachedCardIds = ref<string[]>([])
 const attachedDocumentPaths = ref<string[]>([])
-const attachedImages = ref<readonly ProjectAttachment[]>([])
+const { attachedImages, addImages, removeImage, clearImages, uploadImages } = useConversationImages()
 const uploadingImages = ref(false)
 const dragOver = ref(false)
 const imageFileInput = ref<HTMLInputElement | null>(null)
@@ -91,6 +112,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 let scrollRaf: number | null = null
 let stickToBottom = true
 let disposed = false
+let finishedTurns = 0
 
 const activeSession = computed(() => sessions.value.find(item => item.id === activeSessionId.value) ?? null)
 const scopeProject = computed(() => props.projects.find(item => item.id === scopeProjectId.value) ?? null)
@@ -142,12 +164,13 @@ const displayItems = computed<readonly ChatItem[]>(() => {
       streaming: true,
     })
   }
-  if (streamingAnswer.value !== '') {
+  if (streamingAnswer.value !== '' || progress.value) {
     list.push({
       id: '__stream_answer__',
       role: 'assistant',
       channel: 'answer',
       content: streamingAnswer.value,
+      ...(progress.value ? { progress: progress.value } : {}),
       streaming: true,
     })
   }
@@ -168,9 +191,35 @@ function mapStoredMessage(msg: RequirementSessionMessage): ChatItem {
   return {
     id: msg.id,
     role: msg.role,
-    channel: msg.channel === 'reasoning' ? 'reasoning' : 'answer',
+    channel: msg.channel ?? 'answer',
     content: msg.content,
+    ...(msg.progress ? { progress: msg.progress } : {}),
+    ...(msg.images?.length ? {
+      images: msg.images.map(({ projectId, filename, originalName }) => {
+        const scope = projectId === null
+          ? `requirement-sessions/${encodeURIComponent(msg.sessionId)}`
+          : `projects/${encodeURIComponent(projectId)}`
+        return { filename, originalName, url: `/api/v1/${scope}/attachments/${encodeURIComponent(filename)}` }
+      }),
+    } : {}),
   }
+}
+
+function openChatCard(event: MouseEvent): void {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return
+  const link = event.target instanceof Element ? event.target.closest('a') : null
+  const href = link?.getAttribute('href')
+  if (!href?.startsWith('?card=')) return
+  const id = new URLSearchParams(href).get('card')
+  if (!id || !/^[\w-]{1,128}$/.test(id)) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('openCard', id)
+}
+
+function failedDirectoryCheck(item: ChatItem): boolean {
+  return item.role === 'assistant' && !item.streaming &&
+    item.content.trim() === 'Not inside a trusted directory and --skip-git-repo-check was not specified.'
 }
 
 function onStreamScroll(): void {
@@ -205,6 +254,7 @@ function handleInputKeydown(event: KeyboardEvent): void {
 
 function closeSocket(): void {
   socketGeneration += 1
+  reconnecting.value = false
   if (reconnectTimer !== undefined) {
     clearTimeout(reconnectTimer)
     reconnectTimer = undefined
@@ -213,63 +263,121 @@ function closeSocket(): void {
   socket = null
 }
 
+function clearTurn(): void {
+  turnId = undefined
+  progress.value = null
+  streamingAnswer.value = ''
+  streamingReasoning.value = ''
+}
+
+function beginTurn(message: RequirementSessionMessage | undefined, adapter: string, at = message?.createdAt ?? Date.now(), reviewing = false): void {
+  clearTurn()
+  if (message) appendUserMessage(message)
+  turnId = message?.id
+  progress.value = { adapterType: adapter, startedAt: at, lastUpdateAt: at, activities: [], reviewing }
+}
+
+function restoreTurn(snapshot: SessionSnapshot): void {
+  const { userMessage, answer, reasoning, ...status } = snapshot
+  appendUserMessage(userMessage)
+  turnId = userMessage.id
+  progress.value = status
+  streamingAnswer.value = answer
+  streamingReasoning.value = reasoning
+  scheduleScrollToBottom()
+}
+
+// A turn can finish after the history request but before the socket subscribes,
+// or while the connection is down. Reconcile only that session's missing reply.
+async function restoreFinishedMessages(sessionId: string, generation: number): Promise<void> {
+  const finished = finishedTurns
+  try {
+    const detail = await api.getRequirementSession(sessionId)
+    if (generation !== socketGeneration || finished !== finishedTurns || running.value) return
+    messages.value = detail.messages.map(mapStoredMessage)
+    if (detail.turn) restoreTurn(detail.turn)
+    void scrollToBottom()
+  } catch {
+    if (generation === socketGeneration && !running.value) error.value = '未能恢复最新消息，请重新打开对话'
+  }
+}
+
 function connectSessionSocket(sessionId: string): void {
+  const wasReconnecting = reconnecting.value
   closeSocket()
+  reconnecting.value = wasReconnecting
   const generation = ++socketGeneration
   const ws = api.sessionEventSocket(sessionId)
   socket = ws
   ws.addEventListener('message', event => {
     if (generation !== socketGeneration) return
-    let parsed: { type?: string; running?: boolean; payload?: any }
+    let parsed: { type?: string; running?: boolean; turn?: SessionSnapshot | null; lastMessageId?: string | null; payload?: any }
     try {
       parsed = JSON.parse(String(event.data))
     } catch {
       return
     }
     if (parsed.type === 'session_snapshot') {
-      running.value = parsed.running === true
+      reconnecting.value = false
+      if (parsed.turn) restoreTurn(parsed.turn)
+      else if (parsed.running) {
+        if (!running.value) beginTurn(undefined, adapterType.value)
+      } else {
+        const missed = parsed.lastMessageId && parsed.lastMessageId !== messages.value.at(-1)?.id
+        const legacyReconnect = parsed.lastMessageId === undefined && running.value
+        // Mark a terminal snapshot before refetching. The delayed /run response
+        // must not restart the spinner while the saved answer is in flight.
+        if (missed || running.value) finishedTurns++
+        clearTurn()
+        if (missed || legacyReconnect) void restoreFinishedMessages(sessionId, generation)
+      }
       return
     }
     if (parsed.type !== 'session' || parsed.payload === undefined) return
     const payload = parsed.payload
+    if (payload.kind !== 'started' && payload.turnId && turnId && payload.turnId !== turnId) return
+    if (['completed', 'stopped', 'error'].includes(payload.kind)) finishedTurns++
     if (payload.kind === 'started') {
-      running.value = true
-      streamingAnswer.value = ''
-      streamingReasoning.value = ''
+      beginTurn(payload.userMessage, payload.adapterType ?? adapterType.value, payload.startedAt, payload.reviewing)
       error.value = null
+    } else if (payload.kind === 'activity' && progress.value && Array.isArray(payload.activities)) {
+      progress.value = { ...progress.value, lastUpdateAt: payload.at, activities: payload.activities, omitted: payload.omitted ?? 0 }
+      scheduleScrollToBottom()
     } else if (payload.kind === 'delta' && typeof payload.text === 'string') {
+      if (progress.value) progress.value = { ...progress.value, lastUpdateAt: payload.at ?? Date.now() }
       if (payload.channel === 'reasoning') streamingReasoning.value += payload.text
       else streamingAnswer.value += payload.text
       scheduleScrollToBottom()
     } else if (payload.kind === 'completed') {
-      running.value = false
       const appended: ChatItem[] = []
       if (payload.reasoningMessage) appended.push(mapStoredMessage(payload.reasoningMessage))
-      if (payload.assistantMessage) appended.push(mapStoredMessage(payload.assistantMessage))
+      if (payload.assistantMessage) {
+        const item = mapStoredMessage(payload.assistantMessage)
+        const status = progress.value
+        appended.push(!item.progress && status?.activities.length && item.content === streamingAnswer.value
+          ? { ...item, progress: status } : item)
+      }
       if (appended.length > 0) messages.value = [...messages.value, ...appended]
-      streamingAnswer.value = ''
-      streamingReasoning.value = ''
+      clearTurn()
       void refreshSessionsList()
       void scrollToBottom()
     } else if (payload.kind === 'stopped') {
-      running.value = false
-      if (streamingAnswer.value.trim() !== '') {
+      if (streamingAnswer.value.trim() !== '' || progress.value?.activities.length) {
         messages.value = [
           ...messages.value,
-          { id: `stopped-${Date.now()}`, role: 'assistant', channel: 'answer', content: `${streamingAnswer.value}\n\n*（已手动停止）*` },
+          { id: `stopped-${Date.now()}`, role: 'assistant', channel: 'answer', content: `${streamingAnswer.value}\n\n*（已手动停止）*`,
+            ...(progress.value ? { progress: progress.value } : {}) },
         ]
       }
-      streamingAnswer.value = ''
-      streamingReasoning.value = ''
+      clearTurn()
     } else if (payload.kind === 'error') {
-      running.value = false
-      streamingAnswer.value = ''
-      streamingReasoning.value = ''
+      clearTurn()
       error.value = typeof payload.message === 'string' ? payload.message : 'Agent 执行失败'
     }
   })
   ws.addEventListener('close', () => {
     if (disposed || generation !== socketGeneration || !props.open || activeSessionId.value !== sessionId) return
+    reconnecting.value = true
     reconnectTimer = setTimeout(() => {
       if (!disposed && generation === socketGeneration && props.open && activeSessionId.value === sessionId) {
         connectSessionSocket(sessionId)
@@ -287,15 +395,30 @@ async function refreshSessionsList(): Promise<void> {
 }
 
 async function selectSession(sessionId: string): Promise<void> {
-  if (typeof window !== 'undefined' && window.innerWidth <= 620) sidebarOpen.value = false
+  if (sending.value) return
+  const generation = ++selectionGeneration
+  selecting.value = true
+  if (overlay.value) sidebarOpen.value = false
   error.value = null
-  streamingAnswer.value = ''
-  streamingReasoning.value = ''
+  clearTurn()
+  const switching = activeSessionId.value !== sessionId
+  if (switching) {
+    instruction.value = ''
+    clearImages()
+    attachedCardIds.value = []
+    attachedDocumentPaths.value = []
+    scopeProjectId.value = ''
+  }
   activeSessionId.value = sessionId
+  // Previous messages and their project must never be actionable during a session switch.
+  messages.value = []
+  closeSocket()
   try {
     const detail = await api.getRequirementSession(sessionId)
+    if (generation !== selectionGeneration || !props.open) return
     messages.value = detail.messages.map(mapStoredMessage)
-    running.value = detail.running === true
+    if (detail.turn) restoreTurn(detail.turn)
+    else if (detail.running) beginTurn(detail.messages.findLast(msg => msg.role === 'user'), detail.session.adapterType ?? adapterType.value)
     scopeProjectId.value = detail.session.projectId ?? ''
     if (detail.session.adapterType) {
       const matched = runtime.value?.adapters.find(item => item.type === detail.session.adapterType && item.available)
@@ -307,18 +430,26 @@ async function selectSession(sessionId: string): Promise<void> {
     connectSessionSocket(sessionId)
     void scrollToBottom()
   } catch (cause) {
+    if (generation !== selectionGeneration) return
+    activeSessionId.value = null
     error.value = cause instanceof Error ? cause.message : '无法加载会话'
+  } finally {
+    if (generation === selectionGeneration) selecting.value = false
   }
 }
 
 function startNewSession(): void {
-  if (typeof window !== 'undefined' && window.innerWidth <= 620) sidebarOpen.value = false
+  if (sending.value) return
+  selectionGeneration += 1
+  selecting.value = false
+  if (overlay.value) sidebarOpen.value = false
   closeSocket()
   activeSessionId.value = null
+  instruction.value = ''
+  scopeProjectId.value = ''
+  clearImages()
   messages.value = []
-  streamingAnswer.value = ''
-  streamingReasoning.value = ''
-  running.value = false
+  clearTurn()
   error.value = null
   attachedCardIds.value = []
   attachedDocumentPaths.value = []
@@ -326,6 +457,7 @@ function startNewSession(): void {
 }
 
 async function removeSession(sessionId: string): Promise<void> {
+  if (sending.value) return
   try {
     await api.deleteRequirementSession(sessionId)
     sessions.value = sessions.value.filter(item => item.id !== sessionId)
@@ -361,57 +493,9 @@ async function ensureInitialized(): Promise<void> {
   }
 }
 
-const MAX_ATTACHED_IMAGES = 4
-const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : ''
-      const idx = result.indexOf(',')
-      resolve(idx >= 0 ? result.slice(idx + 1) : result)
-    }
-    reader.onerror = () => reject(new Error(`无法读取图片：${file.name}`))
-    reader.readAsDataURL(file)
-  })
-}
-
-async function addImageFiles(files: readonly File[]): Promise<void> {
-  const projectId = targetProjectForCard()
-  if (projectId === null) {
-    error.value = '请先注册至少一个项目，再上传图片'
-    return
-  }
-  const imageFiles = files.filter(file => ALLOWED_IMAGE_MIMES.has(file.type.toLowerCase()))
-  if (imageFiles.length === 0) {
-    error.value = '仅支持 PNG、JPEG、WebP、GIF 图片'
-    return
-  }
-  const remaining = MAX_ATTACHED_IMAGES - attachedImages.value.length
-  if (remaining <= 0) {
-    error.value = `单次最多附加 ${MAX_ATTACHED_IMAGES} 张图片`
-    return
-  }
-  uploadingImages.value = true
-  error.value = null
-  try {
-    const uploaded: ProjectAttachment[] = []
-    for (const file of imageFiles.slice(0, remaining)) {
-      const dataBase64 = await readFileAsBase64(file)
-      const attachment = await api.uploadAttachment(projectId, {
-        filename: file.name || `paste-${Date.now()}.png`,
-        mimeType: file.type.toLowerCase(),
-        dataBase64,
-      })
-      uploaded.push(attachment)
-    }
-    attachedImages.value = [...attachedImages.value, ...uploaded]
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '图片上传失败'
-  } finally {
-    uploadingImages.value = false
-  }
+function addImageFiles(files: readonly File[]): void {
+  if (sending.value || selecting.value) return
+  error.value = addImages(files)
 }
 
 function openImagePicker(): void {
@@ -422,7 +506,7 @@ function handleImageInputChange(event: Event): void {
   const input = event.target as HTMLInputElement
   const files = input.files ? Array.from(input.files) : []
   input.value = ''
-  if (files.length > 0) void addImageFiles(files)
+  if (files.length > 0) addImageFiles(files)
 }
 
 function handlePaste(event: ClipboardEvent): void {
@@ -437,7 +521,7 @@ function handlePaste(event: ClipboardEvent): void {
   }
   if (files.length > 0) {
     event.preventDefault()
-    void addImageFiles(files)
+    addImageFiles(files)
   }
 }
 
@@ -445,62 +529,64 @@ function handleDrop(event: DragEvent): void {
   dragOver.value = false
   const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
   const images = files.filter(file => file.type.startsWith('image/'))
-  if (images.length > 0) void addImageFiles(images)
+  if (images.length > 0) addImageFiles(images)
 }
 
-function removeAttachedImage(filename: string): void {
-  attachedImages.value = attachedImages.value.filter(item => item.filename !== filename)
+function appendUserMessage(message: RequirementSessionMessage): void {
+  if (messages.value.some(item => item.id === message.id)) return
+  messages.value = [...messages.value, mapStoredMessage(message)]
+  void scrollToBottom(true)
 }
 
-function buildContentWithImages(rawText: string, images: readonly ProjectAttachment[]): string {
-  if (images.length === 0) return rawText
-  const header = rawText !== '' ? `${rawText}\n\n` : '请查看附件图片并结合内容回复：\n\n'
-  const list = images.map(img => `- ${img.path}`).join('\n')
-  return `${header}[附件图片] 请使用文件/看图工具读取以下本地图片文件：\n${list}`
-}
-
-async function send(): Promise<void> {
-  const rawText = instruction.value.trim()
-  const images = [...attachedImages.value]
-  if ((rawText === '' && images.length === 0) || sending.value || uploadingImages.value || running.value) return
-  const text = buildContentWithImages(rawText, images)
+async function send(reviewMessageId?: string): Promise<void> {
+  const rawText = reviewMessageId ? '将这条审计回复中未解决的问题逐项生成待开发审查卡，跳过已有卡片。' : instruction.value.trim()
+  if ((!rawText && !attachedImages.value.length) || selecting.value || sending.value || running.value) return
+  const projectId = (reviewMessageId ? destination(reviewMessageId) : scopeProjectId.value) || null
+  if (reviewMessageId && (!projectId || !props.projects.some(p => p.id === projectId) || !activeSessionId.value)) {
+    error.value = '请先在对话顶部选择项目，或在本条回复下选择审查卡的归属项目。'
+    return
+  }
   sending.value = true
   error.value = null
   try {
     let sessionId = activeSessionId.value
     if (sessionId === null) {
-      const created = await api.createRequirementSession(scopeProjectId.value === '' ? null : scopeProjectId.value, '')
+      const created = await api.createRequirementSession(projectId, '')
       sessionId = created.id
       activeSessionId.value = sessionId
       sessions.value = [created, ...sessions.value]
-      connectSessionSocket(sessionId)
+      if (props.open && !disposed) connectSessionSocket(sessionId)
     }
-    instruction.value = ''
+    uploadingImages.value = !reviewMessageId && attachedImages.value.length > 0
+    const images = reviewMessageId ? [] : await uploadImages(sessionId, projectId)
+    uploadingImages.value = false
     streamingAnswer.value = ''
     streamingReasoning.value = ''
+    const finishedBeforeSend = finishedTurns
     const result = await api.runRequirementSession(sessionId, {
-      content: text,
+      content: rawText,
+      images,
+      ...(reviewMessageId ? { reviewMessageId } : {}),
+      ...(props.mode === 'work' ? { boardMode: 'work' } : {}),
       ...(adapterType.value === '' ? {} : { adapterType: adapterType.value }),
-      ...(scopeProjectId.value !== '' && permissionMode.value !== '' ? { permissionMode: permissionMode.value } : {}),
-      projectId: scopeProjectId.value === '' ? null : scopeProjectId.value,
-      ...(attachedCardIds.value.length > 0 ? { attachedCardIds: [...attachedCardIds.value] } : {}),
-      ...(attachedDocumentPaths.value.length > 0 ? { attachedDocumentPaths: [...attachedDocumentPaths.value] } : {}),
+      ...(!reviewMessageId && projectId !== null && permissionMode.value !== '' ? { permissionMode: permissionMode.value } : {}),
+      projectId,
+      ...(!reviewMessageId && attachedCardIds.value.length > 0 ? { attachedCardIds: [...attachedCardIds.value] } : {}),
+      ...(!reviewMessageId && attachedDocumentPaths.value.length > 0 ? { attachedDocumentPaths: [...attachedDocumentPaths.value] } : {}),
     })
-    const stored = mapStoredMessage(result.userMessage)
-    messages.value = [...messages.value, {
-      ...stored,
-      ...(images.length > 0 ? { content: rawText || `（发送了 ${images.length} 张图片）`, images } : {}),
-    }]
-    running.value = true
-    attachedCardIds.value = []
-    attachedDocumentPaths.value = []
-    attachedImages.value = []
+    appendUserMessage(result.userMessage)
+    if (finishedBeforeSend === finishedTurns && !running.value) beginTurn(result.userMessage, result.adapterType, undefined, !!reviewMessageId)
+    if (!reviewMessageId) {
+      instruction.value = ''
+      attachedCardIds.value = []
+      attachedDocumentPaths.value = []
+      clearImages()
+    }
     sessions.value = [result.session, ...sessions.value.filter(item => item.id !== result.session.id)]
-    void scrollToBottom(true)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '发送失败'
-    instruction.value = rawText
   } finally {
+    uploadingImages.value = false
     sending.value = false
   }
 }
@@ -552,9 +638,33 @@ function toggleAttachDoc(path: string): void {
   attachMenuMode.value = null
 }
 
-function targetProjectForCard(): string | null {
-  if (scopeProjectId.value !== '') return scopeProjectId.value
-  return props.defaultProjectId ?? props.projects[0]?.id ?? null
+// A reply's destination is independent from the next turn's working directory.
+const destinations = ref(new Map<string, string>())
+const featureMessage = ref<string | null>(null)
+const featureReceipts = ref(new Map<string, readonly SessionFeatureLink[]>())
+function destination(messageId: string): string {
+  return destinations.value.get(messageId) ?? scopeProjectId.value
+}
+function destinationName(messageId: string): string {
+  return props.projects.find(project => project.id === destination(messageId))?.name ?? '未分配'
+}
+function featureCount(messageId: string): number {
+  const projectId = destination(messageId) || null
+  return featureReceipts.value.get(messageId)?.filter(item =>
+    item.projectId === projectId || item.originalProjectId === projectId).length ?? 0
+}
+function featuresCreated(projectId: string, cards: readonly Card[], links: readonly SessionFeatureLink[]) {
+  const messageId = featureMessage.value
+  if (messageId === null) return
+  destinations.value.set(messageId, projectId)
+  featureReceipts.value.set(messageId, links)
+  featureMessage.value = null
+  if (cards[0]) emit('changed', cards[0])
+  emit('toast', cards.length ? '已创建 ' + cards.length + ' 张功能卡 · ' + destinationName(messageId) + ' · 待开发' : '所选功能已建卡')
+}
+function openFeature(id: string) {
+  featureMessage.value = null
+  emit('openCard', id)
 }
 
 function summarizeCardTitle(content: string, fallback?: string | null): string {
@@ -579,54 +689,59 @@ function summarizeCardTitle(content: string, fallback?: string | null): string {
   return `${candidate.slice(0, 25)}…`
 }
 
-async function convertMessageToCard(item: ChatItem, kind: 'requirement' | 'memo'): Promise<void> {
-  const projectId = targetProjectForCard()
-  if (projectId === null) {
-    error.value = '请先注册至少一个项目，再将对话转为卡片'
-    return
+const bookmarks = ref(new Map<string, { request: string; id?: string; saving: boolean }>())
+function bookmark(item: ChatItem) {
+  return bookmarks.value.get([activeSessionId.value, destination(item.id), item.id].join('/'))
+}
+async function saveMemo(item: ChatItem) {
+  const projectId = destination(item.id) || null
+  const key = [activeSessionId.value, projectId, item.id].join('/')
+  const prev = bookmarks.value.get(key)
+  if (prev?.id) return emit('openMemo', prev.id)
+  if (prev?.saving) return
+  const request = prev?.request ?? uuid()
+  bookmarks.value.set(key, { request, saving: true })
+  try {
+    const note = await fromConversation(projectId, summarizeCardTitle(item.content, activeSession.value?.title), item.content, request)
+    bookmarks.value.set(key, { request, id: note.id, saving: false })
+    emit('memoSaved')
+    emit('toast', '已存入备忘 · ' + note.title)
+  } catch (cause) {
+    bookmarks.value.set(key, { request, saving: false })
+    error.value = cause instanceof Error ? cause.message : '记为备忘失败'
   }
+}
+async function convertMessageToCard(item: ChatItem): Promise<void> {
+  const projectId = destination(item.id) || null
+  const target = destinationName(item.id)
   const title = summarizeCardTitle(item.content, activeSession.value?.title)
   try {
-    await api.createCard({
+    const card = await api.createCard({
       projectId,
-      type: kind,
+      mode: props.mode ?? 'development',
+      type: 'requirement',
       title,
       body: item.content,
       columnKey: 'backlog',
     })
-    const label = kind === 'requirement' ? '需求卡' : '备忘卡'
-    emit('changed')
-    emit('toast', `已创建${label}：${title}`)
+    const label = props.mode === 'work' ? '工作目标' : '需求卡'
+    emit('changed', card)
+    emit('toast', `已创建${label} · ${target} · ${title}`)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '创建卡片失败'
   }
 }
 
-function startResizeDrawer(event: PointerEvent): void {
-  if (expanded.value) return
-  const startX = event.clientX
-  const startWidth = drawerWidth.value
-  const move = (ev: PointerEvent): void => {
-    const next = Math.round(startWidth + (startX - ev.clientX))
-    drawerWidth.value = Math.min(Math.max(next, 420), Math.min(920, window.innerWidth - 48))
-  }
-  const up = (): void => {
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', up)
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', up)
-}
-
 function handleKeydown(event: KeyboardEvent): void {
-  if (!props.open || event.key !== 'Escape') return
+  if (!props.open || event.key !== 'Escape' || event.defaultPrevented || featureMessage.value) return
   if (attachMenuMode.value !== null) {
     event.preventDefault()
     attachMenuMode.value = null
     return
   }
   event.preventDefault()
-  emit('close')
+  if (sidebarOpen.value && overlay.value) sidebarOpen.value = false
+  else emit('close')
 }
 
 function handleOutsideClick(event: PointerEvent): void {
@@ -636,18 +751,34 @@ function handleOutsideClick(event: PointerEvent): void {
   attachMenuMode.value = null
 }
 
+watch(inputHeight, () => scheduleScrollToBottom(), { flush: 'post' })
+
 watch(() => props.open, open => {
   if (open) {
     void ensureInitialized()
     void nextTick(() => inputEl.value?.focus())
   } else {
+    featureMessage.value = null
+    finishResize()
+    selectionGeneration += 1
+    selecting.value = false
     attachMenuMode.value = null
     closeSocket()
   }
 })
 
-watch(expanded, value => {
-  if (value) sidebarOpen.value = true
+watch([activeSessionId, () => props.mode], () => {
+  featureMessage.value = null
+  destinations.value.clear()
+  featureReceipts.value.clear()
+})
+
+watch(scopeProjectId, () => {
+  destinations.value.clear()
+  clearImages()
+  attachedCardIds.value = []
+  attachedDocumentPaths.value = []
+  attachMenuMode.value = null
 })
 
 onMounted(() => {
@@ -670,28 +801,39 @@ onBeforeUnmount(() => {
       <div class="global-agent-backdrop" :class="{ 'mobile-only': !expanded }" @pointerdown.stop.prevent @click.stop.prevent="emit('close')" />
       <section
         class="global-agent-shell"
-        :class="{ expanded, 'has-sidebar': sidebarOpen }"
-        :style="expanded ? undefined : { width: `${drawerWidth}px` }"
+        :class="{ expanded, resizing: resizing === 'width', 'resizing-input': resizing === 'height', 'overlay-history': overlay }"
+        :style="shellStyle"
         role="dialog"
         aria-label="AI 助手"
       >
         <div
-          v-if="!expanded"
+          v-if="!expanded && !mobile"
           class="global-agent-resize-handle"
-          title="拖动调整宽度"
+          tabindex="0"
+          role="separator"
+          aria-label="调整对话宽度"
+          aria-orientation="vertical"
+          :aria-valuemin="minWidth"
+          :aria-valuemax="maxWidth"
+          :aria-valuenow="width"
+          title="拖动调整对话宽度，双击恢复默认"
           @pointerdown.prevent="startResizeDrawer"
+          @dblclick="resetWidth"
+          @keydown.left.prevent="adjustWidth(32)"
+          @keydown.right.prevent="adjustWidth(-32)"
+          @keydown.home.prevent="resetWidth"
         />
 
-        <!-- 移动端历史会话侧栏遮罩：点击右侧空白区关闭侧栏 -->
-        <div v-if="sidebarOpen" class="ga-sidebar-backdrop" aria-hidden="true" @pointerdown.stop.prevent @click.stop.prevent="sidebarOpen = false" />
+        <div v-if="sidebarOpen && overlay" class="ga-sidebar-backdrop" aria-hidden="true" @pointerdown.stop.prevent @click.stop.prevent="sidebarOpen = false" />
 
         <!-- 左侧可折叠历史会话栏 -->
-        <aside v-if="sidebarOpen" class="global-agent-sidebar">
+        <aside v-if="sidebarOpen" id="assistant-history" class="global-agent-sidebar" aria-label="历史会话">
           <div class="ga-side-head">
-            <button class="ga-new-btn" type="button" @click="startNewSession">
+            <button class="ga-new-btn" type="button" :disabled="sending" @click="startNewSession">
               <MessageSquarePlus :size="14" />
               <span>新建对话</span>
             </button>
+            <button v-if="overlay" class="ga-icon-btn" type="button" aria-label="收起历史会话" @click="sidebarOpen = false"><X :size="15" /></button>
           </div>
           <div class="ga-side-search">
             <Search :size="13" />
@@ -699,7 +841,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="ga-side-list">
             <p v-if="loadingSessions && sessions.length === 0" class="ga-side-empty">加载中…</p>
-            <p v-else-if="filteredSessions.length === 0" class="ga-side-empty">暂无历史对话</p>
+            <p v-else-if="filteredSessions.length === 0" class="ga-side-empty">{{ sessionQuery.trim() ? '没有匹配的对话' : '暂无历史对话' }}</p>
             <div
               v-for="item in filteredSessions"
               :key="item.id"
@@ -707,14 +849,15 @@ onBeforeUnmount(() => {
               :class="{ active: item.id === activeSessionId }"
               @click="selectSession(item.id)"
             >
-              <div class="ga-side-item-main">
+              <button type="button" class="ga-side-item-main" :aria-current="item.id === activeSessionId ? 'true' : undefined" :disabled="sending">
                 <strong :title="item.title || '未命名对话'">{{ item.title || '未命名对话' }}</strong>
                 <small>{{ item.projectId ? (projects.find(p => p.id === item.projectId)?.name ?? '项目') : '全局' }} · {{ new Date(item.updatedAt).toLocaleDateString() }}</small>
-              </div>
+              </button>
               <button
                 class="ga-icon-btn ga-side-del"
                 type="button"
                 aria-label="删除对话"
+                :disabled="sending"
                 title="删除对话"
                 @click.stop="removeSession(item.id)"
               >
@@ -725,7 +868,7 @@ onBeforeUnmount(() => {
         </aside>
 
         <!-- 右侧主对话区 -->
-        <div class="global-agent-main">
+        <div class="global-agent-main" :inert="sidebarOpen && overlay">
           <header class="ga-header">
             <div class="ga-header-left">
               <button
@@ -734,6 +877,8 @@ onBeforeUnmount(() => {
                 type="button"
                 :title="sidebarOpen ? '收起历史会话' : '展开历史会话'"
                 aria-label="历史会话"
+                :aria-expanded="sidebarOpen"
+                :aria-controls="sidebarOpen ? 'assistant-history' : undefined"
                 @click="sidebarOpen = !sidebarOpen"
               >
                 <PanelLeft :size="15" />
@@ -749,9 +894,10 @@ onBeforeUnmount(() => {
                 v-model="scopeProjectId"
                 class="ga-scope-select"
                 :options="scopeOptions"
+                :disabled="selecting || sending || uploadingImages || !!progress?.reviewing"
                 aria-label="对话作用域"
               />
-              <button class="ga-icon-btn" type="button" title="新建对话" aria-label="新建对话" @click="startNewSession">
+              <button class="ga-icon-btn" type="button" title="新建对话" aria-label="新建对话" :disabled="sending" @click="startNewSession">
                 <MessageSquarePlus :size="15" />
               </button>
               <button
@@ -780,7 +926,12 @@ onBeforeUnmount(() => {
               <p>
                 {{ scopeProject ? `当前聚焦「${scopeProject.name}」，已注入项目知识库与活跃卡片。` : '当前为全局只读模式，已注入全部项目与看板状态，不会自动创建多余卡片。' }}
               </p>
-              <div class="ga-quick-prompts">
+              <div v-if="mode === 'work'" class="ga-quick-prompts">
+                <button type="button" @click="instruction = '请先和我梳理工作目标、交付标准、所需资源和时间安排，整理出一份可审阅的工作文档。'">梳理工作目标</button>
+                <button type="button" @click="instruction = '请按工作目标整理待办清单，明确每项产出和检查方法。'">拆解工作任务</button>
+                <button type="button" @click="instruction = '请根据已完成的工作和未达成的目标，帮我整理复盘报告与后续改进事项。'">准备工作复盘</button>
+              </div>
+              <div v-else class="ga-quick-prompts">
                 <button type="button" @click="instruction = '帮我总结当前看板的整体进度，有哪些卡在阻塞或待测试？'">总结当前看板进度</button>
                 <button type="button" @click="instruction = '我想规划一个新功能，请先和我讨论清楚需求和边界'">讨论一个新需求</button>
                 <button type="button" @click="instruction = '帮我按优先级梳理接下来最应该先做的 3 件事'">梳理接下来优先级</button>
@@ -823,50 +974,85 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div v-else class="ga-bubble-wrap">
-                <div class="ga-bubble">
-                  <MarkdownRender
-                    v-if="item.role === 'assistant'"
-                    mode="chat"
-                    html-policy="escape"
-                    :custom-id="MARKSTREAM_CUSTOM_ID"
-                    :content="item.content"
-                    :final="!item.streaming"
-                    :fade="false"
-                    :max-live-nodes="0"
-                    :batch-rendering="true"
-                    :render-batch-size="16"
-                    :render-batch-delay="8"
-                    :render-batch-budget-ms="4"
-                    :render-code-blocks-as-pre="true"
-                    :typewriter="false"
-                  />
-                  <template v-else>
-                    <div v-if="item.images && item.images.length > 0" class="ga-bubble-images">
-                      <a v-for="img in item.images" :key="img.filename" :href="img.url" target="_blank" rel="noopener noreferrer" :title="img.originalName">
-                        <img :src="img.url" :alt="img.originalName" />
-                      </a>
-                    </div>
-                    <p class="ga-user-text">{{ item.content }}</p>
-                  </template>
+              <div v-else class="ga-bubble-wrap" :class="{ 'ga-with-tools': item.progress?.activities.length }">
+                <div v-if="failedDirectoryCheck(item)" class="ga-bubble ga-past-error">
+                  <strong>上次请求未执行</strong>
+                  <p>当时 Codex 没有通过目录检查。现在普通文件夹也能直接对话，无需初始化 Git。</p>
+                  <details><summary>查看原始错误</summary><code>{{ item.content }}</code></details>
                 </div>
-                <div v-if="item.role === 'assistant' && !item.streaming" class="ga-msg-actions">
-                  <button type="button" @click="convertMessageToCard(item, 'requirement')"><Sparkles :size="11" /> 形成需求卡</button>
-                  <button type="button" @click="convertMessageToCard(item, 'memo')"><StickyNote :size="11" /> 记为备忘</button>
+                <template v-else-if="item.role === 'assistant'">
+                  <template v-for="part in sessionTimeline(item.content, item.progress, item.streaming)" :key="part.key">
+                    <SessionActivity v-if="part.kind === 'activity'" :progress="part.progress" :current="part.current"
+                      :reconnecting="part.current && reconnecting" :streaming="!!item.content || !!streamingReasoning"
+                      :finished="!item.streaming" @resize="scheduleScrollToBottom()" />
+                    <div v-else class="ga-bubble" @click.capture="item.channel === 'review_receipt' && openChatCard($event)">
+                      <MarkdownRender
+                        mode="chat"
+                        html-policy="escape"
+                        :custom-id="MARKSTREAM_CUSTOM_ID"
+                        :content="part.content"
+                        :final="!part.streaming"
+                        :fade="false"
+                        :max-live-nodes="0"
+                        :batch-rendering="true"
+                        :render-batch-size="16"
+                        :render-batch-delay="8"
+                        :render-batch-budget-ms="4"
+                        :render-code-blocks-as-pre="true"
+                        :typewriter="false"
+                      />
+                    </div>
+                  </template>
+                </template>
+                <div v-else class="ga-bubble">
+                  <div v-if="item.images && item.images.length > 0" class="ga-bubble-images">
+                    <a v-for="img in item.images" :key="img.filename" :href="img.url" target="_blank" rel="noopener noreferrer" :title="img.originalName">
+                      <img :src="img.url" :alt="img.originalName" />
+                    </a>
+                  </div>
+                  <p class="ga-user-text">{{ item.content }}</p>
+                </div>
+                <div v-if="item.role === 'assistant' && item.channel === 'answer' && !item.streaming && !failedDirectoryCheck(item)" class="ga-msg-actions">
+                  <button type="button" @click="convertMessageToCard(item)">
+                    <Sparkles :size="14" /> <span><span class="ga-action-verb">形成</span>{{ mode === 'work' ? '工作目标' : '需求卡' }}</span>
+                  </button>
+                  <template v-if="mode !== 'work' && !item.id.startsWith('stopped-')">
+                    <button type="button" title="从这条回复中勾选功能点，每项生成一张待开发功能卡"
+                      :disabled="selecting" @click="featureMessage = item.id">
+                      <Layers :size="14" /> <span><span class="ga-action-verb">生成</span>功能卡</span>
+                      <span v-if="featureCount(item.id)" class="ga-created-count" :title="'已创建 ' + featureCount(item.id) + ' 张，点击查看'">{{ featureCount(item.id) }}</span>
+                    </button>
+                    <button type="button"
+                      :title="destination(item.id) ? '将未解决的问题逐项放入「' + destinationName(item.id) + '」的待开发列，跳过已有卡片，不启动修复' : '请先在本条回复下选择审计所属的项目'"
+                      :disabled="running || sending || selecting" @click="send(item.id)"
+                    ><Bug :size="14" /> <span><span class="ga-action-verb">生成</span>审查卡</span></button>
+                  </template>
+                  <button type="button" :disabled="bookmark(item)?.saving" @click="saveMemo(item)">
+                    <StickyNote :size="14" />
+                    <span v-if="bookmark(item)?.saving">保存中…</span>
+                    <span v-else><span class="ga-action-verb">{{ bookmark(item)?.id ? '查看' : '记为' }}</span>备忘</span>
+                  </button>
+                  <ReplyProjectSelect :model-value="destination(item.id)" :projects="projects"
+                    :disabled="selecting || bookmark(item)?.saving === true" @update:model-value="destinations.set(item.id, $event)" />
                 </div>
               </div>
             </article>
-
-            <div v-if="running && streamingAnswer === '' && streamingReasoning === ''" class="ga-msg" data-role="assistant">
-              <div class="ga-bubble ga-typing">
-                <span class="ga-typing-dot" />
-                <span>{{ adapterType || 'Agent' }} 正在思考并生成回复…</span>
-              </div>
-            </div>
           </div>
 
           <!-- 底部输入卡 -->
           <footer class="ga-composer">
+            <div
+              class="ga-input-grip" role="separator" tabindex="0"
+              aria-orientation="horizontal" aria-label="调整提示词输入框高度"
+              :aria-valuemin="minInputHeight" :aria-valuemax="maxInputHeight" :aria-valuenow="inputHeight"
+              title="上下拖动调整输入框高度，双击恢复默认"
+              @pointerdown.prevent="startResizeInput"
+              @dblclick="resetInputHeight"
+              @keydown.up.prevent="adjustInputHeight(24)"
+              @keydown.down.prevent="adjustInputHeight(-24)"
+              @keydown.home.prevent="resetInputHeight"
+              @keydown.end.prevent="adjustInputHeight(maxInputHeight)"
+            />
             <div v-if="attachedCards.length > 0 || attachedDocumentPaths.length > 0" class="ga-attachments">
               <span v-for="card in attachedCards" :key="card.id" class="ga-attach-chip">
                 <AtSign :size="11" /> #{{ card.cardNumber }} {{ card.title }}
@@ -886,10 +1072,12 @@ onBeforeUnmount(() => {
               @drop.prevent="handleDrop"
             >
               <div v-if="attachedImages.length > 0 || uploadingImages" class="ga-attached-images">
-                <div v-for="img in attachedImages" :key="img.filename" class="ga-image-chip" :title="img.path">
-                  <img :src="img.url" :alt="img.originalName" />
-                  <span>{{ img.originalName }}</span>
-                  <button type="button" aria-label="移除图片" title="移除图片" @click="removeAttachedImage(img.filename)">
+                <div v-for="img in attachedImages" :key="img.url" class="ga-image-chip" :title="img.file.name">
+                  <a :href="img.url" target="_blank" rel="noopener noreferrer">
+                    <img :src="img.url" :alt="img.file.name || '粘贴的图片'" />
+                  </a>
+                  <span>{{ img.file.name || '粘贴的图片' }}</span>
+                  <button type="button" aria-label="移除图片" title="移除图片" :disabled="sending" @click="removeImage(img.url)">
                     <X :size="11" />
                   </button>
                 </div>
@@ -931,9 +1119,11 @@ onBeforeUnmount(() => {
               <textarea
                 ref="inputEl"
                 v-model="instruction"
+                :style="{ height: inputHeight + 'px' }"
+                :readonly="selecting || sending"
                 rows="2"
                 maxlength="32768"
-                placeholder="输入问题或需求想法…（支持粘贴或拖拽图片）"
+                :placeholder="mode === 'work' ? '输入工作目标、计划或复盘问题…' : '输入问题或需求想法…（支持粘贴或拖拽图片）'"
                 @paste="handlePaste"
                 @keydown="handleInputKeydown"
               />
@@ -953,7 +1143,7 @@ onBeforeUnmount(() => {
                     class="ga-ghost-btn"
                     type="button"
                     title="附加图片（也支持直接粘贴/拖拽）"
-                    :disabled="sending || uploadingImages || running || attachedImages.length >= MAX_ATTACHED_IMAGES"
+                    :disabled="selecting || sending || attachedImages.length >= MAX_ATTACHED_IMAGES"
                     @click="openImagePicker"
                   >
                     <ImagePlus :size="13" /><span>图片</span>
@@ -987,10 +1177,10 @@ onBeforeUnmount(() => {
                     v-else
                     class="ga-send-btn"
                     type="button"
-                    :disabled="sending || uploadingImages || (!instruction.trim() && attachedImages.length === 0)"
+                    :disabled="selecting || sending || uploadingImages || (!instruction.trim() && attachedImages.length === 0)"
                     aria-label="发送"
                     title="发送（⌘/Ctrl + Enter）"
-                    @click="send"
+                    @click="send()"
                   >
                     <ArrowUp :size="14" />
                   </button>
@@ -1002,6 +1192,10 @@ onBeforeUnmount(() => {
       </section>
     </div>
   </Teleport>
+  <SessionFeatureDialog v-if="open && mode !== 'work' && featureMessage && activeSessionId"
+    :key="featureMessage" :message-id="featureMessage" :session-id="activeSessionId"
+    :project-id="destination(featureMessage)" :projects="projects"
+    @close="featureMessage = null" @open-card="openFeature" @created="featuresCreated" />
 </template>
 
 <style scoped>
@@ -1041,12 +1235,8 @@ onBeforeUnmount(() => {
 }
 
 .global-agent-shell.expanded {
-  position: relative;
-  top: auto;
-  right: auto;
-  bottom: auto;
-  width: min(1040px, 92vw);
-  height: min(84vh, 820px);
+  height: min(90dvh, calc(100dvh - 48px));
+  margin-block: auto;
   max-width: none;
   border: 1px solid var(--line-strong);
   border-radius: 16px;
@@ -1061,19 +1251,45 @@ onBeforeUnmount(() => {
   bottom: 0;
   width: 8px;
   cursor: ew-resize;
+  touch-action: none;
   z-index: 2;
+}
+
+.global-agent-shell.resizing {
+  cursor: ew-resize;
+  user-select: none;
+}
+
+.global-agent-resize-handle::before {
+  content: '';
+  position: absolute;
+  top: calc(50% - 24px);
+  left: 2px;
+  height: 48px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.global-agent-resize-handle:is(:hover, :focus-visible)::before,
+.resizing .global-agent-resize-handle::before {
+  background: var(--accent);
 }
 
 .global-agent-sidebar {
   display: flex;
   flex-direction: column;
-  width: 236px;
+  box-sizing: border-box;
+  width: var(--history-width);
   flex: none;
   border-right: 1px solid var(--line);
   background: var(--canvas);
 }
 
 .ga-side-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 12px 12px 8px;
 }
 
@@ -1153,30 +1369,39 @@ onBeforeUnmount(() => {
 }
 
 .ga-side-item.active {
-  background: var(--paper);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 .ga-side-item-main {
   min-width: 0;
   flex: 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
 .ga-side-item-main strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
   overflow: hidden;
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.45;
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ga-side-item-main small {
-  color: var(--ink-ter);
-  font-size: 10.5px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 
 .ga-side-del {
@@ -1185,11 +1410,13 @@ onBeforeUnmount(() => {
 }
 
 .ga-side-item:hover .ga-side-del,
+.ga-side-item:focus-within .ga-side-del,
 .ga-side-item.active .ga-side-del {
   opacity: 1;
 }
 
 .global-agent-main {
+  container-type: inline-size;
   min-width: 0;
   flex: 1;
   display: flex;
@@ -1386,6 +1613,16 @@ onBeforeUnmount(() => {
   min-width: 0;
   max-width: 88%;
 }
+.ga-with-tools {
+  width: 100%;
+  max-width: min(100%, 900px);
+  gap: 10px;
+}
+.ga-msg[data-role='assistant'] .ga-bubble { width: fit-content; max-width: 100%; }
+.ga-past-error p { margin: 3px 0 7px; }
+.ga-past-error details { color: var(--ink-muted); font-size: 12px; }
+.ga-past-error summary { cursor: pointer; }
+.ga-past-error code { display: block; margin-top: 6px; overflow-wrap: anywhere; }
 
 .ga-bubble {
   min-width: 0;
@@ -1465,35 +1702,58 @@ onBeforeUnmount(() => {
 
 .ga-msg-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  opacity: 0.72;
-  transition: opacity .15s ease;
+  align-items: center;
+  min-width: 0;
+  gap: 4px 2px;
 }
-
-.ga-bubble-wrap:hover .ga-msg-actions {
-  opacity: 1;
-}
-
-.ga-msg-actions button {
+.ga-msg-actions > button {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--paper);
+  flex-shrink: 0;
+  min-height: 28px;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color .15s ease, color .15s ease, background .15s ease;
+  transition: color .15s ease, background .15s ease;
+}
+.ga-msg-actions .reply-project { margin-left: 6px; }
+.ga-created-count {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+.ga-msg-actions > button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
-.ga-msg-actions button:hover {
-  border-color: var(--line-strong);
-  background: var(--wash);
-  color: var(--ink);
+.ga-msg-actions > button:hover:not(:disabled), .ga-msg-actions > button:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+@container (max-width: 620px) {
+  .ga-msg[data-role='assistant'] .ga-bubble-wrap { max-width: 100%; }
+  .ga-msg-actions > button { padding: 7px 5px; gap: 3px; }
+  .ga-msg-actions .reply-project { margin-left: 3px; }
+  .ga-action-verb { display: none; }
+}
+@container (max-width: 455px) {
+  .ga-msg-actions > button > svg { display: none; }
+  .ga-msg-actions > button { padding: 9px 6px; }
+  .ga-msg-actions .reply-project :deep(.app-select-trigger) { height: 32px; gap: 3px; }
+}
+@container (max-width: 355px) {
+  .ga-msg-actions > button { padding-inline: 4px; }
+  .ga-msg-actions .reply-project > :deep(svg) { display: none; }
+  .ga-msg-actions .reply-project :deep(.app-select-trigger) { padding-inline: 5px; }
 }
 
 .ga-thought {
@@ -1538,26 +1798,8 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.ga-typing {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink-muted);
-}
-
-.ga-typing-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: ga-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes ga-pulse {
-  50% { opacity: 0.25; }
-}
-
 .ga-composer {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1567,10 +1809,33 @@ onBeforeUnmount(() => {
   background: var(--canvas);
 }
 
+.ga-input-grip {
+  position: absolute;
+  inset: -8px 12px auto;
+  display: grid;
+  place-items: center;
+  height: 18px;
+  touch-action: none;
+  cursor: ns-resize;
+  z-index: 1;
+}
+.ga-input-grip::before {
+  content: '';
+  width: 42px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line-strong);
+}
+.ga-input-grip:is(:hover, :focus-visible)::before,
+.resizing-input .ga-input-grip::before { background: var(--accent); }
+.resizing-input, .resizing-input * { cursor: ns-resize !important; user-select: none; }
+
 .ga-attachments {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  max-height: max(30px, 10dvh);
+  overflow-y: auto;
 }
 
 .ga-attach-chip {
@@ -1625,9 +1890,10 @@ onBeforeUnmount(() => {
 }
 
 .ga-input-card textarea {
+  box-sizing: border-box;
   width: 100%;
   min-height: 48px;
-  max-height: 150px;
+  overflow-y: auto;
   padding: 10px 12px 4px;
   border: 0;
   background: transparent;
@@ -1654,6 +1920,7 @@ onBeforeUnmount(() => {
 
 .ga-input-left {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   flex: 1 1 auto;
   align-items: center;
@@ -1845,7 +2112,46 @@ onBeforeUnmount(() => {
 }
 
 .ga-sidebar-backdrop {
-  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: rgb(20 24 21 / 32%);
+}
+
+.overlay-history .global-agent-sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 5;
+  width: min(var(--history-width), 80vw);
+  box-shadow: 12px 0 32px rgb(0 0 0 / 16%);
+}
+
+@container (max-width: 520px) {
+  .ga-header {
+    height: auto;
+    min-height: 50px;
+    padding-block: 8px;
+    flex-wrap: wrap;
+  }
+  .ga-ghost-btn {
+    padding-inline: 6px;
+  }
+  .ga-ghost-btn span { display: none; }
+  .ga-input-left { gap: 4px; }
+  .ga-scope-select { max-width: 148px; }
+  .ga-header-left { flex: 1 1 0; }
+  .ga-header-right { margin-left: auto; }
+  .ga-adapter-select { max-width: min(32cqw, 138px); }
+  .ga-perm-select { max-width: 22cqw; }
+}
+
+@container (max-width: 400px) {
+  .ga-header-left { flex-basis: 100%; }
+  .ga-header-right { width: 100%; }
+  .ga-scope-select { margin-right: auto; }
+  .ga-adapter-select { max-width: 28cqw; }
+  .ga-readonly-badge { padding-inline: 5px; }
+  .ga-input-toolbar { padding-inline: 5px; }
 }
 
 .ga-input-card.is-dragover {
@@ -1859,6 +2165,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 8px 0;
+  max-height: max(50px, 12dvh);
+  overflow-y: auto;
 }
 
 .ga-image-chip {
@@ -1876,8 +2184,9 @@ onBeforeUnmount(() => {
 }
 
 .ga-image-chip img {
-  width: 28px;
-  height: 28px;
+  display: block;
+  width: 40px;
+  height: 40px;
   border-radius: 5px;
   object-fit: cover;
   flex: none;
@@ -1942,7 +2251,9 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 620px) {
-  .global-agent-root {
+  .global-agent-root,
+  .global-agent-root.expanded {
+    padding: 0;
     display: flex;
     align-items: flex-end;
     justify-content: center;
@@ -1961,6 +2272,7 @@ onBeforeUnmount(() => {
     bottom: auto;
     z-index: 1;
     width: 100vw !important;
+    margin: 0;
     height: 90dvh;
     max-height: 90dvh;
     max-width: 100vw;
@@ -1976,10 +2288,7 @@ onBeforeUnmount(() => {
     padding: 10px 12px 8px;
     gap: 8px;
   }
-  .ga-header-left {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
+  .ga-header-left { min-width: 0; }
   .ga-header-right {
     flex: none;
     gap: 4px;
@@ -1992,20 +2301,6 @@ onBeforeUnmount(() => {
   }
   .ga-composer {
     padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
-  }
-  .ga-sidebar-backdrop {
-    display: block;
-    position: absolute;
-    inset: 0;
-    z-index: 4;
-    background: rgb(20 24 21 / 32%);
-  }
-  .global-agent-sidebar {
-    position: absolute;
-    inset: 0 auto 0 0;
-    z-index: 5;
-    width: min(280px, 78vw);
-    box-shadow: 12px 0 32px rgb(0 0 0 / 16%);
   }
 }
 </style>

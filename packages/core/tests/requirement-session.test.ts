@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createKanbanCore, type KanbanCore } from '../src/index.js'
+import { createKanbanCore, type AgentEventHandler, type AgentResult, type KanbanCore } from '../src/index.js'
 
 function ids(): () => string {
   let value = 0
@@ -8,6 +8,18 @@ function ids(): () => string {
 
 describe('RequirementSessionService', () => {
   let core: KanbanCore
+
+  it('orders messages created in one millisecond by insertion for history and reconnect', () => {
+    let index = 100
+    core = createKanbanCore(':memory:', { id: () => 'id-' + --index, now: () => 1_000 })
+    try {
+      const session = core.requirementSessions.create(null, '消息顺序')
+      const user = core.requirementSessions.addMessage(session.id, 'user', '生成审查卡')
+      const reply = core.requirementSessions.addMessage(session.id, 'assistant', '未重复建卡')
+      expect(core.requirementSessions.get(session.id).messages).toEqual([user, reply])
+      expect(core.repository.lastRequirementSessionMessageId(session.id)).toBe(reply.id)
+    } finally { core.close() }
+  })
 
   it('creates sessions, persists and updates messages', () => {
     core = createKanbanCore(':memory:', { id: ids(), now: () => 2_000 })
@@ -102,6 +114,123 @@ describe('RequirementSessionService', () => {
     unsub()
     core.requirementSessions.delete(session.id)
     expect(() => core.requirementSessions.get(session.id)).toThrow('Requirement session not found')
+    core.close()
+  })
+
+  it('replays just the active turn with bounded, deduplicated activities and never persists them as answers', async () => {
+    let now = 5000
+    core = createKanbanCore(':memory:', { id: ids(), now: () => now })
+    const done = Promise.withResolvers<AgentResult>()
+    let report!: AgentEventHandler
+    core.workflow.registerAdapter({
+      type: 'events',
+      async run(_task, _cwd, _context, onEvent) {
+        report = onEvent
+        return { sessionId: 'cli-sess-test', completed: done.promise }
+      },
+      async stop() {},
+      async resume() { throw new Error('unexpected resume') },
+    })
+    const session = core.requirementSessions.create(null, '')
+    const other = core.requirementSessions.create(null, '')
+    expect(core.repository.lastRequirementSessionMessageId(other.id)).toBeNull()
+    const { userMessage } = await core.workflow.runSessionTurn(session.id, { content: '检查设置', adapterType: 'events' })
+    for (let i = 0; i < 66; i++) {
+      now++
+      for (const state of ['running', 'done', 'done'] as const) {
+        report({ type: 'activity', activity: { action: 'read', state, file: 'part-' + i + '.vue' } })
+      }
+    }
+    report({ type: 'stdout', text: '准备' })
+    report({ type: 'stdout', text: '验证' })
+    report({ type: 'stderr', text: 'private diagnostic' })
+    expect(core.workflow.sessionSnapshot(other.id)).toBeNull()
+    const first = core.workflow.sessionSnapshot(session.id)!
+    expect(first).toMatchObject({ userMessage, answer: '准备验证', startedAt: 5000, lastUpdateAt: now, adapterType: 'events' })
+    expect(first.activities).toHaveLength(64)
+    expect(first.omitted).toBe(2)
+    expect(first.activities[0]).toMatchObject({ file: 'part-2.vue', state: 'done' })
+    expect(first.activities.at(-1)).toEqual({ at: now, endedAt: now, answerOffset: 0, action: 'read', state: 'done', file: 'part-65.vue' })
+    expect(JSON.stringify(first)).not.toContain('private diagnostic')
+    expect(core.requirementSessions.get(session.id).messages).toEqual([userMessage])
+    report({ type: 'stdout', text: '。' })
+    expect(first.answer).toBe('准备验证')
+    done.resolve({ summary: 'ok', exitCode: 0, inputTokens: 1, outputTokens: 1, tokenEstimated: true })
+    await core.workflow.waitForIdle()
+    expect(core.workflow.sessionSnapshot(session.id)).toBeNull()
+    expect(core.repository.lastRequirementSessionMessageId(session.id)).toBe(core.requirementSessions.get(session.id).messages.at(-1)?.id)
+    expect(core.requirementSessions.get(session.id).messages.map(m => m.content)).toEqual(['检查设置', '准备验证。'])
+    core.close()
+  })
+
+  it('retains command start positions across overlapping operations and never adds previews to the next prompt', async () => {
+    let now = 1000
+    const core = createKanbanCore(':memory:', { id: ids(), now: () => ++now })
+    const prompts: string[] = []
+    core.workflow.registerAdapter({
+      type: 'commands',
+      async run(_task, _cwd, context, emit) {
+        prompts.push(context.prompt)
+        emit({ type: 'stdout', text: '  开始🚀' })
+        emit({ type: 'activity', activity: { action: 'test', id: 'A', state: 'running', command: 'pnpm test' } })
+        emit({ type: 'stdout', text: '检查状态' })
+        emit({ type: 'activity', activity: { action: 'command', id: 'B', state: 'running', command: 'git status' } })
+        emit({ type: 'activity', activity: { action: 'command', id: 'B', state: 'done', output: 'clean', exitCode: 0 } })
+        for (let i = 0; i < 2; i++) emit({ type: 'activity', activity: { action: 'test', id: 'A', state: 'failed', output: 'failed at 22', exitCode: 2 } })
+        emit({ type: 'stdout', text: '再试。 ' })
+        emit({ type: 'activity', activity: { action: 'test', id: 'C', command: 'pnpm test', state: 'done', exitCode: 0 } })
+        return { sessionId: '', completed: Promise.resolve({ summary: 'ok', exitCode: 0, inputTokens: 1, outputTokens: 1, tokenEstimated: true }) }
+      },
+      async stop() {},
+      async resume() { throw new Error('should start a fresh thread') },
+    })
+    try {
+      const session = core.requirementSessions.create(null, '')
+      await core.workflow.runSessionTurn(session.id, { content: '先检查', adapterType: 'commands' })
+      await core.workflow.waitForIdle()
+      const reply = core.requirementSessions.get(session.id).messages.at(-1)!
+      expect(reply).toMatchObject({ content: '开始🚀检查状态再试。' })
+      expect(reply.progress).toBeUndefined()
+      const rows = core.workflow.sessionActivity.decorate(reply).progress!.activities
+      expect(rows).toMatchObject([
+        { id: 'A', command: 'pnpm test', answerOffset: '开始🚀'.length, state: 'failed', output: 'failed at 22', exitCode: 2 },
+        { id: 'B', command: 'git status', answerOffset: '开始🚀检查状态'.length, state: 'done', output: 'clean', exitCode: 0 },
+        { id: 'C', command: 'pnpm test', answerOffset: reply.content.length, state: 'done', exitCode: 0 },
+      ])
+      expect(rows[0]!.at).toBeLessThan(rows[1]!.at)
+      expect(rows[0]!.endedAt!).toBeGreaterThan(rows[1]!.endedAt!)
+      await core.workflow.runSessionTurn(session.id, { content: '下一步', adapterType: 'commands' })
+      await core.workflow.waitForIdle()
+      expect(prompts[1]).toContain('开始🚀检查状态')
+      expect(prompts[1]).not.toMatch(/pnpm test|git status|failed at 22/)
+      core.workflow.sessionActivity.clear(session.id)
+      expect(core.workflow.sessionActivity.decorate(reply).progress).toBeUndefined()
+    } finally { core.close() }
+  })
+
+  it('drops late output and in-memory progress immediately after stopping a session', async () => {
+    core = createKanbanCore(':memory:', { id: ids() })
+    const done = Promise.withResolvers<AgentResult>()
+    let report!: AgentEventHandler
+    core.workflow.registerAdapter({
+      type: 'events',
+      async run(_task, _cwd, _context, emit) {
+        report = emit
+        emit({ type: 'activity', activity: { action: 'command', state: 'running' } })
+        return { sessionId: 'live', completed: done.promise }
+      },
+      async stop() {},
+      async resume() { throw new Error('unexpected resume') },
+    })
+    const session = core.requirementSessions.create(null, '')
+    await core.workflow.runSessionTurn(session.id, { content: '测试', adapterType: 'events' })
+    expect(core.workflow.sessionSnapshot(session.id)?.activities).toHaveLength(1)
+    expect(await core.workflow.stopSessionTurn(session.id)).toEqual({ stopped: true })
+    expect(core.workflow.sessionSnapshot(session.id)).toBeNull()
+    report({ type: 'stdout', text: 'late' })
+    done.resolve({ summary: 'ignored', exitCode: 0, inputTokens: 1, outputTokens: 1, tokenEstimated: true })
+    await core.workflow.waitForIdle()
+    expect(core.requirementSessions.get(session.id).messages).toHaveLength(1)
     core.close()
   })
 

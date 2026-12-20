@@ -1,8 +1,23 @@
 import type { FastifyInstance } from 'fastify'
-import { DomainError, type KanbanCore } from '@zephyr-kanban/core'
+import { DomainError, type KanbanCore, type SessionFeatureInput, type SessionFeaturePreview } from '@zephyr-kanban/core'
 import { assertPermissionModeAllowed } from '../permissions.js'
+import { registerSessionImages } from './session-images.js'
+import { sessionVisibility } from '../session-visibility.js'
+import { featureDrafts } from '../feature-drafts.js'
 
-export function registerRequirementSessionRoutes(server: FastifyInstance, core: KanbanCore): void {
+export function registerRequirementSessionRoutes(server: FastifyInstance, core: KanbanCore, databaseFile: string): void {
+  const sessionImages = registerSessionImages(server, core, databaseFile)
+  const featurePath = '/api/v1/requirement-sessions/:id/messages/:messageId/features'
+  type SourceParams = { id: string; messageId: string }
+  server.get<{ Params: SourceParams }>(featurePath, async (request, reply): Promise<SessionFeaturePreview> => {
+    reply.header('Cache-Control', 'private, no-store')
+    const { content, revision, links } = core.workflow.featureSource(request.params.id, request.params.messageId)
+    return { revision, links, features: featureDrafts(content) }
+  })
+  server.post<{ Params: SourceParams; Body: SessionFeatureInput }>(featurePath, async (request, reply) => {
+    const result = core.workflow.createSessionFeatures(request.params.id, request.params.messageId, request.body)
+    return reply.status(result.created.length ? 201 : 200).send(result)
+  })
   server.get('/api/v1/requirement-sessions', async (request: any) => ({
     sessions: core.requirementSessions.list(typeof request.query?.projectId === 'string' ? request.query.projectId : undefined),
   }))
@@ -14,11 +29,17 @@ export function registerRequirementSessionRoutes(server: FastifyInstance, core: 
     ),
   }))
 
-  server.get('/api/v1/requirement-sessions/:id', async request => {
+  server.get('/api/v1/requirement-sessions/:id', async (request, reply) => {
     const id = (request.params as { id: string }).id
+    reply.header('Cache-Control', 'private, no-store')
+    const view = sessionVisibility(request)
+    const turn = view.snapshot(core.workflow.sessionSnapshot(id))
+    const detail = core.requirementSessions.get(id)
     return {
-      ...core.requirementSessions.get(id),
-      running: core.workflow.isSessionRunning(id),
+      ...detail,
+      messages: detail.messages.map(message => view.message(core.workflow.sessionActivity.decorate(message))),
+      running: turn !== null,
+      turn,
     }
   })
 
@@ -40,9 +61,9 @@ export function registerRequirementSessionRoutes(server: FastifyInstance, core: 
     if (typeof request.body?.content !== 'string') {
       throw new DomainError('validation', 'content must be a string')
     }
-    return {
-      message: core.requirementSessions.updateMessage(request.params.id, request.params.messageId, request.body.content),
-    }
+    const message = core.requirementSessions.updateMessage(request.params.id, request.params.messageId, request.body.content)
+    core.workflow.sessionActivity.clear(request.params.id, request.params.messageId)
+    return { message }
   })
 
   server.patch('/api/v1/requirement-sessions/:id', async (request: any) => {
@@ -80,7 +101,9 @@ export function registerRequirementSessionRoutes(server: FastifyInstance, core: 
   server.delete('/api/v1/requirement-sessions/:id', async request => {
     const id = (request.params as { id: string }).id
     await core.workflow.stopSessionTurn(id)
+    sessionImages.clear(id)
     core.requirementSessions.delete(id)
+    core.workflow.sessionActivity.clear(id)
     return { deleted: true }
   })
 
@@ -88,6 +111,12 @@ export function registerRequirementSessionRoutes(server: FastifyInstance, core: 
     const body = request.body
     if (body === null || typeof body !== 'object' || Array.isArray(body) || typeof body.content !== 'string') {
       throw new DomainError('validation', 'content must be a string')
+    }
+    if (body.reviewMessageId !== undefined && (typeof body.reviewMessageId !== 'string' || !body.reviewMessageId.trim())) {
+      throw new DomainError('validation', '请选择一条审计回复')
+    }
+    if (body.boardMode !== undefined && !['development', 'work'].includes(body.boardMode)) {
+      throw new DomainError('validation', '无效的看板模式')
     }
     const adapterType = typeof body.adapterType === 'string' && body.adapterType.trim() !== '' ? body.adapterType.trim() : undefined
     const permissionMode = typeof body.permissionMode === 'string' && body.permissionMode.trim() !== '' ? body.permissionMode.trim() : undefined
@@ -99,8 +128,12 @@ export function registerRequirementSessionRoutes(server: FastifyInstance, core: 
     const attachedDocumentPaths = Array.isArray(body.attachedDocumentPaths)
       ? body.attachedDocumentPaths.filter((item: unknown): item is string => typeof item === 'string' && item.trim() !== '').slice(0, 5)
       : undefined
-    const result = await core.workflow.runSessionTurn((request.params as { id: string }).id, {
+    const id = (request.params as { id: string }).id
+    const result = await core.workflow.runSessionTurn(id, {
       content: body.content,
+      ...(body.reviewMessageId === undefined ? {} : { reviewMessageId: body.reviewMessageId }),
+      ...(body.boardMode === undefined ? {} : { boardMode: body.boardMode }),
+      ...(body.images === undefined ? {} : { images: sessionImages.resolve(id, projectId, body.images) }),
       ...(adapterType === undefined ? {} : { adapterType }),
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(projectId === undefined ? {} : { projectId }),
