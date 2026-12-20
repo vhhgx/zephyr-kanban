@@ -1,6 +1,7 @@
 export interface MobileCard {
   readonly id: string
-  readonly projectId: string
+  readonly projectId: string | null
+  readonly mode?: 'development' | 'work'
   readonly title: string
   readonly body: string
   readonly acceptanceCriteria: string
@@ -23,8 +24,17 @@ export interface MobileComment {
   readonly createdAt: number
 }
 
+export interface MobileDelivery {
+  kind: 'direct' | 'legacy' | 'branch'
+  choice?: { source: string; target: string; sourceOid: string; targetOid: string; timing: string; method: string; cleanup: string }
+  error?: string | null
+  automatic?: boolean
+  trial?: { receipt?: { note: string }; branch: string | null; head: string | null }
+}
+
 export interface MobileCardDetail {
   readonly card: MobileCard
+  readonly delivery?: MobileDelivery | null
   readonly comments: readonly MobileComment[]
   readonly checklist: readonly MobileChecklistItem[]
   readonly subtasks: readonly (MobileCard & { readonly checklist: readonly MobileChecklistItem[] })[]
@@ -91,13 +101,17 @@ export class MobileApi {
   }
 
   async card(cardId: string): Promise<MobileCardDetail> {
-    return await this.request<MobileCardDetail>(`/api/v1/cards/${encodeURIComponent(cardId)}`)
+    const endpoint = '/api/v1/cards/' + encodeURIComponent(cardId)
+    const detail = await this.request<MobileCardDetail>(endpoint)
+    if (detail.card.type !== 'acceptance') return detail
+    const { plan } = await this.request<{ plan: MobileDelivery | null }>(endpoint + '/delivery')
+    return { ...detail, delivery:plan }
   }
 
-  async approve(cardId: string): Promise<void> {
+  async approve(cardId: string, choice?: MobileDelivery['choice']): Promise<void> {
     await this.request(`/api/v1/cards/${encodeURIComponent(cardId)}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ requestId: crypto.randomUUID() }),
+      body: JSON.stringify({ requestId: crypto.randomUUID(), merge: choice && { ...choice, timing:'manual' } }),
     })
   }
 

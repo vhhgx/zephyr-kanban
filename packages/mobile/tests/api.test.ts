@@ -38,16 +38,26 @@ describe('mobile API', () => {
   })
 
   it('loads a complete approval card detail for mobile deep links', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
+    const choice = { source:'topic', sourceOid:'aaa', target:'main', targetOid:'bbb', timing:'on-acceptance', method:'ff-only', cleanup:'keep' }
+    const plan = { kind:'branch', choice, trial:{ branch:'topic', head:'aaa', receipt:{ note:'Checked locally' } } }
+    const fetchMock = vi.fn().mockResolvedValueOnce({
       ok: true,
       text: async () => JSON.stringify({ card: { id: 'card/1', title: 'Review', body: '', acceptanceCriteria: '', type: 'acceptance', columnKey: 'test' }, comments: [], checklist: [], subtasks: [] }),
-    })
+    }).mockResolvedValueOnce({ ok:true, text:async () => JSON.stringify({ plan }) })
+      .mockResolvedValueOnce({ ok:true, text:async () => '{}' })
     vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('crypto', { randomUUID: () => 'approve-mobile' })
     const api = new MobileApi('https://example.test', 'mobile-token')
 
     const detail = await api.card('card/1')
 
     expect(detail.card.id).toBe('card/1')
+    expect(detail.delivery).toEqual(plan)
+    expect(fetchMock).toHaveBeenNthCalledWith(2,'https://example.test/api/v1/cards/card%2F1/delivery',expect.anything())
+    await api.approve(detail.card.id, detail.delivery!.choice)
+    expect(fetchMock).toHaveBeenNthCalledWith(3,'https://example.test/api/v1/cards/card%2F1/approve',expect.objectContaining({
+      method:'POST', body:JSON.stringify({ requestId:'approve-mobile', merge:{ ...choice, timing:'manual' } }),
+    }))
     expect(fetchMock).toHaveBeenCalledWith('https://example.test/api/v1/cards/card%2F1', expect.objectContaining({
       headers: expect.objectContaining({ authorization: 'Bearer mobile-token' }),
     }))

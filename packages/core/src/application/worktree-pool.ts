@@ -1,14 +1,18 @@
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Project } from '../domain/project.js'
 import type { CollaborationStore } from './collaboration-store.js'
 import { GitService } from './git-service.js'
-import { digest, type Config } from './collaboration-config.js'
+import type { Config } from './collaboration-config.js'
 import { command, git, head, read } from './verification.js'
+import { environmentProblem, installArgs, withCheckCapacity } from './verification-policy.js'
 import { invariant } from '../domain/errors.js'
 import { worktreesDirectoryFor } from './project-layout.js'
+import { assertGitIdle, assertNoLaunch } from './git/runner.js'
+
+const lockFiles = ['pnpm-lock.yaml', 'npm-shrinkwrap.json', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb']
 
 interface Slot {
   path: string
@@ -43,7 +47,9 @@ export class WorktreePool {
 
   private path(project: Project, prefix: string) {
     const dir = worktreesDirectoryFor(project.path)
+    invariant(!lstatSync(dirname(dir), { throwIfNoEntry:false })?.isSymbolicLink(), 'validation', '工作树父目录不能是符号链接')
     mkdirSync(dir, { recursive: true })
+    invariant(realpathSync(dir) === worktreesDirectoryFor(realpathSync(project.path)), 'validation', '工作树目录不能是符号链接')
     const common = resolve(project.path, git(project.path, 'rev-parse', '--git-common-dir'))
     const exclude = join(common, 'info', 'exclude')
     mkdirSync(join(common, 'info'), { recursive: true })
@@ -53,10 +59,11 @@ export class WorktreePool {
     return join(dir, prefix + '-' + randomUUID().slice(0, 10))
   }
 
-  detached(project: Project, ref: string, preview?: string) {
-    const path = this.path(project, preview ? 'test' : 'ro')
+  detached(project: Project, ref: string, preview?: string | null) {
+    assertGitIdle(project.path)
+    const path = this.path(project, preview !== undefined ? 'test' : 'ro')
     git(project.path, 'worktree', 'add', '--detach', path, head(project.path, ref))
-    if (preview)
+    if (preview !== undefined)
       this.store.db
         .prepare("INSERT INTO collaboration_slots VALUES(?,?,'preview',?,?,?,NULL,0)")
         .run(path, project.id, ref, preview, this.store.now())
@@ -104,6 +111,13 @@ export class WorktreePool {
   clean(project: Project, path?: string) {
     for (const slot of this.slots(project)) {
       if (path && slot.path !== path) continue
+      // Launcher previews have no owner card and may contain a temporary
+      // integration commit. Only their explicit, version-checked release may remove them.
+      if (slot.state === 'preview' && !slot.card_id) {
+        invariant(!path, 'conflict', '请在项目启动器中移除验收工作树')
+        continue
+      }
+      assertNoLaunch(slot.path)
       invariant(slot.state !== 'leased', 'conflict', '槽位正在使用')
       if (!existsSync(slot.path)) {
         git(project.path, 'worktree', 'prune')
@@ -139,7 +153,7 @@ export class WorktreePool {
       !temporary &&
       cfg.poolSize &&
       cfg.exhausted !== 'temporary' &&
-      !slots.some((slot) => slot.state === 'idle') &&
+      !slots.some((slot) => slot.state === 'idle' && (!slot.branch || slot.branch === branch)) &&
       slots.some((slot) => slot.pooled && slot.state === 'leased' && slot.branch !== branch)
     ) {
       await sleep(100, undefined, { signal })
@@ -151,7 +165,8 @@ export class WorktreePool {
       '分支已被占用或需要人工清理',
     )
     for (const slot of slots) {
-      if (temporary || !cfg.poolSize || slot.state !== 'idle') continue
+      // 非池化的批次槽位在两项之间脱离分支，仅允许同一批次取回。
+      if (slot.state !== 'idle' || (slot.branch ? slot.branch !== branch : temporary || !cfg.poolSize)) continue
       try {
         if (
           git(slot.path, 'status', '--porcelain') ||
@@ -197,26 +212,7 @@ export class WorktreePool {
       )
       beat.unref()
       this.beats.set(path, beat)
-      const lock = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'].find((x) =>
-        existsSync(join(path, x)),
-      )
-      if (cfg.install && lock) {
-        const hash = digest(read(join(path, lock)))
-        if (hash !== chosen?.lock_hash) {
-          const manager = lock === 'package-lock.json' ? 'npm' : lock.split(/[.-]/)[0]!
-          const result = await command(
-            path,
-            manager,
-            manager === 'npm' ? ['ci'] : ['install', '--frozen-lockfile'],
-            cfg.commandSeconds,
-            signal,
-          )
-          this.store.record(id, 'install', result)
-          this.store.saveMeasurements(project.id, cfg.sampleSize)
-          invariant(result.exitCode === 0, 'unavailable', '安装依赖失败 ' + result.fragment)
-          this.store.db.prepare('UPDATE collaboration_slots SET lock_hash=? WHERE path=?').run(hash, path)
-        }
-      }
+      await this.prepareDependencies(project, id, path, cfg, signal)
       return path
     } catch (error) {
       this.release(project, path)
@@ -224,7 +220,30 @@ export class WorktreePool {
     }
   }
 
-  release(project: Project, path: string) {
+  async prepareDependencies(project: Project, id: string, path: string, cfg: Config,
+    signal: AbortSignal, changed?: string[]) {
+    if (!cfg.install || (changed && (cfg.refreshLock !== 'changed' || !changed.some(file => lockFiles.includes(file))))) return
+    const slot = this.slots(project).find(s => s.path === path && s.state === 'leased' && s.card_id === id)
+    if (!slot) return
+    const lock = lockFiles.find(file => existsSync(join(path, file)))
+    if (!lock || (changed && !changed.includes(lock))) return
+    const file = join(path, lock)
+    invariant(lstatSync(file).isFile(), 'validation', '锁文件必须是仓库内的普通文件')
+    const hash = createHash('sha256').update(lock).update(readFileSync(file)).digest('hex')
+    if (hash === slot.lock_hash && (changed || existsSync(join(path, 'node_modules')))) return
+    const manager = lock === 'package-lock.json' ? 'npm' : lock.split(/[.-]/)[0]!
+    const result = await withCheckCapacity(cfg, signal, () => command(
+      path, manager, installArgs(manager, cfg.installPolicy, existsSync(join(path, 'pnpm-workspace.yaml'))),
+      cfg.commandSeconds, signal,
+    ))
+    this.store.record(id, 'install', { ...result, lock, event: changed ? 'lock_changed' : 'lease' })
+    this.store.saveMeasurements(project.id, cfg.sampleSize)
+    invariant(result.exitCode === 0, 'unavailable', '安装依赖失败 · ' +
+      (environmentProblem(result.fragment) ?? '请检查包管理器和安装日志') + '\n' + result.fragment)
+    this.store.db.prepare('UPDATE collaboration_slots SET lock_hash=? WHERE path=?').run(hash, path)
+  }
+
+  release(project: Project, path: string, retainForBatch = false) {
     const slot = this.slots(project).find((x) => x.path === path)
     if (!slot || slot.state !== 'leased') return
     clearInterval(this.beats.get(path))
@@ -238,11 +257,11 @@ export class WorktreePool {
         'conflict',
         '工作区有未保存改动',
       )
-      if (slot.pooled) {
+      if (slot.pooled || retainForBatch) {
         git(path, 'switch', '--detach', head(path))
         this.store.db
-          .prepare("UPDATE collaboration_slots SET state='idle',card_id=NULL,branch=NULL WHERE path=?")
-          .run(path)
+          .prepare("UPDATE collaboration_slots SET state='idle',card_id=NULL,branch=? WHERE path=?")
+          .run(retainForBatch ? slot.branch : null, path)
       } else {
         this.git.removeWorktree(project.path, path)
         this.store.db.prepare('DELETE FROM collaboration_slots WHERE path=?').run(path)

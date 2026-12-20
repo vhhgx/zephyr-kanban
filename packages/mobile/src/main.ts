@@ -186,7 +186,9 @@ function cardMarkup(item: ApprovalNotification): string {
     ${card.body === '' ? '' : `<p>${escapeHtml(card.body)}</p>`}
     ${card.acceptanceCriteria === '' ? '' : `<section><strong>验收标准</strong><p>${escapeHtml(card.acceptanceCriteria)}</p></section>`}
     <textarea data-feedback="${cardId}" rows="2" placeholder="驳回时填写返工意见"></textarea>
-    <div class="decision-actions"><button class="reject" type="button" data-reject="${cardId}"><i data-lucide="rotate-ccw"></i>驳回</button><button class="approve" type="button" data-approve="${cardId}"><i data-lucide="check"></i>通过</button></div>
+    <div class="decision-actions"><button class="reject" type="button" data-reject="${cardId}"><i data-lucide="rotate-ccw"></i>驳回</button>
+      ${item.kind === 'acceptance' ? `<button class="approve" type="button" data-open-card="${cardId}">查看验收</button>`
+        : `<button class="approve" type="button" data-approve="${cardId}"><i data-lucide="check"></i>通过</button>`}</div>
     <details><summary><i data-lucide="message-square"></i>给 Agent 补充指令</summary><textarea data-comment="${cardId}" rows="3" placeholder="输入补充指令"></textarea><button class="send" type="button" data-send="${cardId}"><i data-lucide="send"></i>发送并继续</button></details>
   </article>`
 }
@@ -197,6 +199,9 @@ function approvalDetailView(): string {
   const detail = approvalDetail
   if (detail === null) return '<div class="detail-loading"><strong>卡片不存在或已处理</strong></div>'
   const card = detail.card
+  const { trial, error, choice, automatic } = detail.delivery ?? {}
+  const needsTrial = trial && !trial.receipt
+  const label = choice ? '通过，暂不合并' : automatic ? '通过并尝试合并' : '通过'
   return `<section class="approval-detail" data-card-detail="${escapeHtml(card.id)}">
     <header class="detail-toolbar"><button type="button" data-back-approvals><i data-lucide="rotate-ccw"></i>返回审批</button><span>${escapeHtml(card.type)}</span></header>
     <article class="detail-paper">
@@ -206,8 +211,13 @@ function approvalDetailView(): string {
       <section><h3>Checklist <span>${detail.checklist.filter(item => item.completed).length}/${detail.checklist.length}</span></h3>${detail.checklist.length === 0 ? '<p class="muted">暂无 Checklist</p>' : `<ol class="mobile-checklist">${detail.checklist.map(item => `<li class="${item.completed ? 'completed' : ''}"><i data-lucide="${item.completed ? 'check' : 'list-checks'}"></i>${escapeHtml(item.title)}</li>`).join('')}</ol>`}</section>
       ${detail.subtasks.length === 0 ? '' : `<section><h3>子任务 <span>${detail.subtasks.length}</span></h3><ol class="mobile-subtasks">${detail.subtasks.map(item => `<li><strong>${escapeHtml(item.title)}</strong><small>${item.checklist.filter(check => check.completed).length}/${item.checklist.length} Checklist</small></li>`).join('')}</ol></section>`}
       <section><h3>评论 <span>${detail.comments.length}</span></h3>${detail.comments.length === 0 ? '<p class="muted">暂无评论</p>' : `<ol class="mobile-comments">${detail.comments.map(item => `<li><header><strong>${escapeHtml(item.author)}</strong><time>${escapeHtml(new Date(item.createdAt).toLocaleString())}</time></header><p class="preserve">${escapeHtml(item.body)}</p></li>`).join('')}</ol>`}</section>
+      ${trial ? `<section><h3>试运行 · ${escapeHtml(trial.branch || '项目目录')} ${escapeHtml(trial.head?.slice(0,8) || '')}</h3>
+        <p>${trial.receipt ? '已记录试用 · ' + escapeHtml(trial.receipt.note) : '请在电脑看板中打开本卡，启动验收版并记录试用结果。'}</p></section>` : ''}
+      ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
       <textarea data-detail-feedback rows="3" placeholder="驳回时填写返工意见"></textarea>
-      <div class="decision-actions"><button class="reject" type="button" data-detail-reject="${escapeHtml(card.id)}"><i data-lucide="rotate-ccw"></i>驳回返工</button><button class="approve" type="button" data-detail-approve="${escapeHtml(card.id)}"><i data-lucide="check"></i>通过</button></div>
+      <div class="decision-actions"><button class="reject" type="button" data-detail-reject="${escapeHtml(card.id)}"><i data-lucide="rotate-ccw"></i>驳回返工</button>
+        ${error || needsTrial ? '<button type="button" data-retry-card>刷新验收状态</button>'
+          : `<button class="approve" type="button" data-detail-approve="${escapeHtml(card.id)}"><i data-lucide="check"></i>${label}</button>`}</div>
     </article>
   </section>`
 }
@@ -217,7 +227,7 @@ function projectOptions(selected: string): string {
 }
 
 function cardsForProject(projectId: string) {
-  return board.cards.filter(card => card.projectId === projectId)
+  return board.cards.filter(card => card.projectId === projectId && card.mode !== 'work')
 }
 
 function preferredPermissionMode(adapterType: string): string {
@@ -234,7 +244,7 @@ function agentView(): string {
   const cards = cardsForProject(active?.projectId ?? '')
   const adapter = runtime.adapters.find(item => item.type === active?.adapterType)
   return `<section class="agent-mobile">
-    <form id="new-agent" class="new-agent"><select name="projectId">${projectOptions(active?.projectId ?? board.projects[0]?.id ?? '')}</select><button type="submit"><i data-lucide="plus"></i>新 Agent</button></form>
+    <form id="new-agent" class="new-agent"><select name="projectId" required aria-label="选择项目"><option value="" selected disabled>请选择项目</option>${projectOptions('')}</select><button type="submit"><i data-lucide="plus"></i>新 Agent</button></form>
     <nav class="agent-tabs">${agentWorkspaces.map((workspace, index) => {
       const project = board.projects.find(item => item.id === workspace.projectId)
       return `<button type="button" data-agent="${escapeHtml(workspace.id)}" class="${workspace.id === activeAgentId ? 'active' : ''}">${escapeHtml(project?.name ?? 'project')} A${index + 1}</button>`
@@ -255,7 +265,7 @@ function agentView(): string {
 function terminalView(): string {
   const active = terminalSessions.find(item => item.id === activeTerminalId)
   return `<section class="terminal-mobile">
-    <form id="new-terminal" class="new-terminal"><select name="projectId">${projectOptions(active?.projectId ?? board.projects[0]?.id ?? '')}</select><button type="submit"><i data-lucide="plus"></i>新终端</button></form>
+    <form id="new-terminal" class="new-terminal"><select name="projectId" required aria-label="选择项目"><option value="" selected disabled>请选择项目</option>${projectOptions('')}</select><button type="submit"><i data-lucide="plus"></i>新终端</button></form>
     <nav class="terminal-tabs">${terminalSessions.map((session, index) => {
       const project = board.projects.find(item => item.id === session.projectId)
       return `<button type="button" data-terminal="${escapeHtml(session.id)}" class="${session.id === activeTerminalId ? 'active' : ''}">${escapeHtml(project?.name ?? 'project')} ${index + 1}</button>`
@@ -332,12 +342,12 @@ async function loadApprovalCard(cardId: string): Promise<void> {
   approvalError = ''
   if (approvalCardId === cardId) appView()
   try {
-    approvalDetail = await api.card(cardId)
+    const detail = await api.card(cardId)
+    if (approvalCardId === cardId) approvalDetail = detail
   } catch (cause) {
-    approvalError = cause instanceof Error ? cause.message : '无法读取卡片详情'
+    if (approvalCardId === cardId) approvalError = cause instanceof Error ? cause.message : '无法读取卡片详情'
   } finally {
-    approvalLoading = false
-    if (approvalCardId === cardId) appView()
+    if (approvalCardId === cardId) { approvalLoading = false; appView() }
   }
 }
 
@@ -427,8 +437,6 @@ async function connect(next: ConnectionSettings, persist: boolean): Promise<void
     for (const workspace of agentWorkspaces) workspace.socket?.close()
     agentWorkspaces = []
     activeAgentId = ''
-    const initialProjectId = board.projects.find(project => project.status === 'active')?.id ?? board.projects[0]?.id ?? ''
-    if (initialProjectId) createAgentWorkspace(initialProjectId, false)
     knownNotificationIds = new Set(notifications.map(item => item.id))
     reconnectNotifications = true
     appView()
@@ -649,7 +657,7 @@ function hash(value: string): number {
 async function approve(cardId: string): Promise<void> {
   if (api === null) return
   try {
-    await api.approve(cardId)
+    await api.approve(cardId, approvalDetail?.card.id === cardId ? approvalDetail.delivery?.choice : undefined)
     clearDrafts(cardId)
     notifications = await api.notifications()
     if (approvalCardId === cardId) { approvalCardId = ''; approvalDetail = null; approvalError = '' }
