@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync, readdirSync, mkdirSync } from 'node:fs'
@@ -32,6 +33,7 @@ import {
   diff,
   discover,
   downstream,
+  impactGraph,
   extract,
   json,
   kinds,
@@ -147,17 +149,9 @@ export function moduleOrder(core: Core, projectId: string, modules: readonly str
 function impact(core: Core, project: string, providerId: string) {
   const edges = edgesFor(core, project)
   const modules = core.system.modules(project)
-  const groups = new Map<string, number>([[providerId, 0]])
-  for (const [id, depth] of groups)
-    for (const edge of edges) if (edge.to === id && !groups.has(edge.from)) groups.set(edge.from, depth + 1)
-  return [...groups].slice(1).map(([id, depth]) => ({
-    id,
-    depth,
-    owners: modules.find((m) => m.id === id)?.owners ?? [],
-    locations: edges
-      .filter((e) => e.from === id && groups.get(e.to) === depth - 1)
-      .flatMap((e) => (e.locations?.length ? e.locations : [e.detail]))
-      .filter(Boolean),
+  return [...impactGraph(edges, [providerId])].slice(1).map(([id, { depth, locations }]) => ({
+    id, depth, locations,
+    owners: modules.find(m => m.id === id)?.owners ?? [],
   }))
 }
 interface SavedContract {
@@ -268,7 +262,7 @@ function contractError(core: Core, m: SystemModule, root: string, card?: Card) {
 }
 export function checkContracts(core: Core, card: Card, cwd: string): string | null {
   for (const id of card.repoScope ?? []) {
-    const m = moduleOf(core, card.projectId, id)
+    const m = moduleOf(core, cardProjectId(card), id)
     if (card.type === 'contract' && card.tags.includes('http')) {
       const file = contractPath(core, m)
       const spec = json(cwd, file)
@@ -363,15 +357,15 @@ export function snapshotContracts(core: Core, card: Card, cwd: string) {
   const dir = target && head(cwd, target) !== head(cwd) ? pool.detached(project, target) : null
   try {
     for (const id of card.repoScope ?? []) {
-      const m = moduleOf(core, card.projectId, id)
+      const m = moduleOf(core, cardProjectId(card), id)
       persist(core, m, moduleRoot(m, dir ?? cwd), card)
     }
   } finally {
     if (dir) pool.freeDetached(project, dir)
   }
-  if (card.repoScope?.length && edgesFor(core, card.projectId).length) {
-    const modules = core.system.modules(card.projectId)
-    save(core, card.projectId, 'suggestions', discover(modules, profiles(core, card.projectId)))
+  if (card.repoScope?.length && edgesFor(core, cardProjectId(card)).length) {
+    const modules = core.system.modules(cardProjectId(card))
+    save(core, cardProjectId(card), 'suggestions', discover(modules, profiles(core, cardProjectId(card))))
   }
 }
 
@@ -383,7 +377,7 @@ export async function verifyModules(
   signal: AbortSignal = new AbortController().signal,
 ): Promise<string | null> {
   for (const id of card.repoScope ?? []) {
-    const m = moduleOf(core, card.projectId, id),
+    const m = moduleOf(core, cardProjectId(card), id),
       base = moduleRoot(m, cwd)
     const shared = sharedError(m, base, config(core, m.projectId))
     if (shared) return shared
@@ -506,7 +500,7 @@ async function runner(stage: string, root: string, cmd: Cmd, env: Record<string,
 }
 async function execute(core: Core, card: Card, signal: AbortSignal, mode?: Mode): Promise<Report> {
   signal.throwIfAborted()
-  const project = card.projectId,
+  const project = cardProjectId(card),
     ids = card.repoScope ?? [],
     cfg = config(core, project),
     edges = edgesFor(core, project)
@@ -521,15 +515,20 @@ async function execute(core: Core, card: Card, signal: AbortSignal, mode?: Mode)
   const urls: Record<string, string> = {}
   const pending: { module: SystemModule; profile: Stack }[] = []
   const plan = core.system.plan(card)
+  // Affected consumers are included for verification. Only changed repositories
+  // produce a merge revision. Modules in one repository share its pinned commit.
+  const written = plan?.modules ?? ids
+  const changedRepos = new Set(modules.filter(m => written.includes(m.id)).map(m => m.repoId))
   for (const m of modules) {
+    const changed = changedRepos.has(m.repoId)
     const pinned =
-      plan && ids.includes(m.id)
+      plan && changed
         ? core.workflow.collaboration.store.latest<{ revision: string }>(plan.featureId, 'merged-revision:' + m.repoId)
             ?.revision
         : undefined
-    if (plan && ids.includes(m.id) && !pinned) return { status: 'waiting', message: '缺少合并提交记录 ' + m.name }
+    if (plan && changed && !pinned) return { status: 'waiting', message: '缺少合并提交记录 ' + m.name }
     const expected = pinned ?? revision(m.path, m.devBranch)
-    const remote = selected === 'remote' || (selected === 'hybrid' && !ids.includes(m.id))
+    const remote = selected === 'remote' || (selected === 'hybrid' && !written.includes(m.id))
     if (!remote && (pinned || m.devBranch) && (!expected || revision(m.path) !== expected))
       return { status: 'waiting', message: '请先检出已合并的开发版本 ' + m.name + ' ' + expected }
     const pool = core.workflow.collaboration.pool
@@ -640,7 +639,7 @@ export async function runIntegration(
   let report: Report
   const start = Date.now()
   try {
-    report = await managed(core, card.projectId, card.id, (local) =>
+    report = await managed(core, cardProjectId(card), card.id, (local) =>
       execute(core, card, AbortSignal.any([signal, local]), mode),
     )
   } catch (e) {
@@ -649,7 +648,7 @@ export async function runIntegration(
   if (!core.database.open) return report
   const result = { ...report, cardId: card.id, started: start, duration: Date.now() - start }
   core.workflow.collaboration.store.record(card.id, 'integration', result)
-  save(core, card.projectId, 'report', result)
+  save(core, cardProjectId(card), 'report', result)
   return report
 }
 

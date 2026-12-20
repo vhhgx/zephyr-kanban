@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import { randomUUID } from 'node:crypto'
 import type { Card, KanbanCore } from '../index.js'
 import { invariant, DomainError } from '../domain/errors.js'
@@ -93,7 +94,7 @@ function start(core: KanbanCore, project: string, input: Input) {
     pretty(target),
     '## 公共实现差异',
     pretty(differences),
-    '业务点 ' + items.length + ' 个，覆盖门槛 ' + options.coverage + '%，回归角色 ' + roles.join('、'),
+    '业务点 ' + items.length + ' 个，业务点映射率门槛 ' + options.coverage + '%，回归角色 ' + roles.join('、'),
   ].join('\n')
   const existing = input.epicId ? core.repository.getCard(label(input.epicId)) : null
   invariant(
@@ -146,7 +147,7 @@ function start(core: KanbanCore, project: string, input: Input) {
   })
 }
 function split(core: KanbanCore, card: Card, epic: Epic) {
-  const projectId = card.projectId
+  const projectId = cardProjectId(card)
   function batch(kind: Batch['kind'], menu: string, points: Point[]) {
     const ids = [...new Set(points.map((p) => p.moduleId))]
     const feature = core.cards.create(
@@ -251,8 +252,8 @@ function approve(core: KanbanCore, card: Card, epic: Epic, input: Input) {
     core.cards.move(card.id, { toColumnKey: 'ready', requestId: randomUUID() }, { approvalExit: true })
     epic.accepted = true
     split(core, card, epic)
-    epic.history = epic.targets.map((t) => progress(core, epic, moduleById(core, card.projectId, t.moduleId)))
-    persist(core, card.projectId, epic)
+    epic.history = epic.targets.map((t) => progress(core, epic, moduleById(core, cardProjectId(card), t.moduleId)))
+    persist(core, cardProjectId(card), epic)
     for (const d of epic.differences) {
       if (d.kind === 'parameter') continue
       const task =
@@ -273,7 +274,7 @@ function approve(core: KanbanCore, card: Card, epic: Epic, input: Input) {
         },
       ])
     }
-    return getEpics(core, card.projectId).find((e) => e.id === card.id)
+    return getEpics(core, cardProjectId(card)).find((e) => e.id === card.id)
   })
 }
 async function freeze(core: KanbanCore, project: string, epic: Epic, input: Input) {
@@ -287,7 +288,7 @@ async function freeze(core: KanbanCore, project: string, epic: Epic, input: Inpu
     'conflict',
     '安全网任务尚未合并',
   )
-  invariant(coverage(epic.inventory) >= epic.coverage, 'conflict', '业务清单覆盖率低于门槛')
+  invariant(coverage(epic.inventory) >= epic.coverage, 'conflict', '业务点映射率低于门槛（需补齐自动测试或人工检查项）')
   const frozen: Epic['frozen'] = {}
   for (const t of epic.targets) {
     const mod = moduleById(core, project, t.moduleId)

@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import { regressionAction, regressionGate } from './regression-evidence.js'
 import {
   contractPath,
@@ -179,6 +180,17 @@ export class SystemService {
   private inUse(moduleId: string) {
     return !!this.db.prepare('SELECT 1 FROM cards,json_each(cards.repo_scope) s WHERE s.value=? LIMIT 1').get(moduleId)
   }
+  setRepoDevBranch(projectId: string, repoId: string, name: string | null) {
+    this.repo.transaction(() => {
+      const repo = this.repos(projectId).find(r => r.id === repoId)
+      invariant(repo, 'not_found', '仓库不属于此项目')
+      if (name) this.git.assertValidBranch(name)
+      if (repoId === projectId) this.core.projects.setDevBranch(projectId, name)
+      else this.db.prepare('UPDATE system_repos SET dev_branch=? WHERE project_id=? AND id=?').run(name, projectId, repoId)
+      this.repo.touchProject(projectId, Date.now())
+    })
+  }
+
   private saveRepo(id: string, input: Input) {
     const repos = this.repos(id)
     const prior = repos.find((r) => r.id === input.id)
@@ -314,7 +326,16 @@ export class SystemService {
   configure(id: string, action: string, input: Input) {
     this.project(id)
     this.repo.transaction(() => {
-      if (action === 'saveRepo') this.saveRepo(id, input)
+      if (action === 'renameProject') {
+        const name = required(input.name, '项目名称')
+        invariant(name.length <= 120, 'validation', '项目名称最多 120 个字符')
+        const project = this.project(id)
+        invariant(input.previous === project.name, 'conflict', '项目名称已变更，请刷新')
+        const card = this.repo.getBoard(id)?.cards.find(c => c.type === 'project')
+        invariant(card, 'not_found', '项目卡不存在')
+        this.db.prepare('UPDATE projects SET name = ? WHERE id = ?').run(name, id)
+        this.core.cards.update(card.id, { title: name, tags: card.tags.map(t => t === project.name ? name : t) })
+      } else if (action === 'saveRepo') this.saveRepo(id, input)
       else if (action === 'saveModule') this.saveModule(id, input)
       else if (action === 'removeRepo' || action === 'removeModule') this.remove(id, action, input)
       else if (action === 'location') this.migrate(id, required(input.location, '资料位置'))
@@ -357,8 +378,12 @@ export class SystemService {
       'conflict',
       '功能卡已拆分',
     )
-    const modules = this.modules(projectId).filter((m) => affected.includes(m.id))
-    invariant(modules.length && modules.length === affected.length, 'validation', '模块范围无效')
+    const scope = this.modules(projectId).filter(m => affected.includes(m.id))
+    const selected = input.modules ?? affected
+    invariant(Array.isArray(selected) && selected.length && scope.length === affected.length, 'validation', '模块范围无效')
+    const modules = scope.filter(m => selected.includes(m.id))
+    invariant(modules.length === selected.length, 'validation', '请选择要修改的模块')
+    invariant(!input.providerId || modules.some(m => m.id === input.providerId), 'validation', '提供方必须属于修改范围')
     const rank = (m: SystemModule) =>
       [
         'shared-lib',
@@ -379,7 +404,7 @@ export class SystemService {
       modules[0]!
     const store = this.core.workflow.collaboration.store
     return this.repo.transaction(() => {
-      this.core.cards.update(feature.id, { repoScope: affected })
+      this.core.cards.update(feature.id, { repoScope: selected })
       const ids: string[] = []
       const create = (
         type: 'contract' | 'task' | 'integration',
@@ -466,10 +491,11 @@ export class SystemService {
         if (m.role === 'shared-lib') shared.push(task)
         if (m.role === 'mf-remote') remotes.push(task)
       }
-      create('integration', modules, '联调', tasks, '仅执行联调验证，禁止修改代码。')
+      create('integration', scope, '联调', tasks, '仅执行联调验证，禁止修改代码。')
       const plan = {
         featureId: feature.id,
-        modules: affected,
+        modules: [...selected] as string[],
+        affectedModules: affected,
         cardIds: ids,
         releaseOrder: moduleOrder(
           this.core,
@@ -482,7 +508,8 @@ export class SystemService {
     })
   }
   plan(card: Card) {
-    return this.plans(card.projectId).find((plan) => plan.featureId === card.id || plan.cardIds.includes(card.id))
+    if (card.mode === 'work' || !card.projectId) return undefined
+    return this.plans(cardProjectId(card)).find((plan) => plan.featureId === card.id || plan.cardIds.includes(card.id))
   }
   planReady(plan: SystemPlan) {
     return plan.cardIds.every(
@@ -511,7 +538,7 @@ export class SystemService {
   }
   prompt(card: Card) {
     if (!card.repoScope?.length) return ''
-    const modules = this.modules(card.projectId).filter((m) => card.repoScope!.includes(m.id))
+    const modules = this.modules(cardProjectId(card)).filter((m) => card.repoScope!.includes(m.id))
     return wrapUntrustedData(
       'module-scope',
       JSON.stringify(modules.map((m) => ({ name: m.name, role: m.role, subPath: m.subPath, owners: m.owners }))),
@@ -519,7 +546,7 @@ export class SystemService {
   }
 
   route(card: Card) {
-    return card.repoScope?.length ? this.modules(card.projectId).find((m) => m.id === card.repoScope![0]) : undefined
+    return card.repoScope?.length ? this.modules(cardProjectId(card)).find((m) => m.id === card.repoScope![0]) : undefined
   }
   requireDesign(card: Card) {
     invariant(belonging(this.core, card)?.accepted, 'conflict', '请先在重构面板审批设计')
@@ -560,7 +587,7 @@ export class SystemService {
     return refactorCodemod(this.core, card, cwd)
   }
   async verify(card: Card, cwd: string, level: 'L1' | 'L2' | 'L3', files: readonly string[], signal: AbortSignal) {
-    const plan = this.modules(card.projectId).filter((m) => card.repoScope?.includes(m.id))
+    const plan = this.modules(cardProjectId(card)).filter((m) => card.repoScope?.includes(m.id))
     if (plan.length && files.some((file) => !plan.some((m) => m.subPath === '.' || file.startsWith(m.subPath + '/'))))
       return '修改超出所选模块范围'
     if (level === 'L1') {
@@ -610,8 +637,8 @@ export class SystemService {
   summary(card: Card) {
     const plan = this.plan(card)
     const store = this.core.workflow.collaboration.store
-    const modules = this.modules(card.projectId)
-    const repos = this.repos(card.projectId)
+    const modules = this.modules(cardProjectId(card))
+    const repos = this.repos(cardProjectId(card))
     const ids = plan && card.id === plan.featureId ? plan.cardIds : card.repoScope?.length ? [card.id] : []
     return ids
       .flatMap((id) => {
@@ -809,7 +836,7 @@ export class SystemService {
               type: 'integration',
               title: ('重新联调 · ' + feature.title).slice(0, 240),
               sourceCardId: feature.id,
-              repoScope: plan.modules,
+              repoScope: plan.affectedModules ?? plan.modules,
               tags: ['跨仓库', '重新联调'],
               columnKey: 'ready',
               versionCardId: feature.versionCardId,
@@ -836,6 +863,11 @@ export class SystemService {
       )
       const modules = affectedModules(this.core, id, ids)
       if (action === 'impact') return modules
+      if (input.expectedImpact !== undefined) {
+        const expected = input.expectedImpact
+        invariant(Array.isArray(expected) && expected.length === modules.length && modules.every(m => expected.includes(m)),
+          'conflict', '影响范围已变化，请重新分析后确认')
+      }
       return this.split(id, input, modules)
     }
     if (action === 'start' || action === 'integrate') {

@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { recordTestTrial } from './trial-helpers.js'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -112,6 +113,7 @@ function fixture() {
   }
   const approve = async (card: Card) => {
     expect(acceptance(card)?.columnKey, JSON.stringify(state(card))).toBe('test')
+    if (!system.isContainer(card)) await recordTestTrial(workflow, acceptance(card)!.id)
     workflow.approve(acceptance(card)!.id, 'pass-' + card.id)
     await workflow.waitForIdle()
   }
@@ -407,3 +409,41 @@ it('blocks parent acceptance and release after an actual integration command fai
   await expect(move(integration, 'dev')).rejects.toThrow()
   await expect(move(feature, 'test')).rejects.toThrow()
 }, 30000)
+
+it('separates message consumers used for validation from change tasks and release candidates', async () => {
+  const { system, projectId, feature, get, scopes } = fixture()
+  const [from, to] = scopes as [string, string]
+  await system.action(projectId, 'integration.topology', {
+    edges: [{ from, to, kind: 'message', detail: 'shipment.created' }],
+  })
+  const call = (id: string) => system.action(projectId, 'impact', { modules: [id] })
+  expect(await call(from)).toEqual([from, to])
+  expect(await call(to)).toEqual([to])
+  expect(await system.action(projectId, 'integration.impact', { moduleId: from })).toMatchObject([
+    { id: to, depth: 1, locations: ['shipment.created'] },
+  ])
+  const request = { featureId: feature.id, modules: [from], contract: false }
+  await expect(system.action(projectId, 'split', { ...request, expectedImpact: [from] })).rejects.toThrow('影响范围')
+  await expect(system.action(projectId, 'split', { ...request, providerId: to })).rejects.toThrow('提供方')
+  await system.action(projectId, 'split', { ...request, expectedImpact: [from, to] })
+  const plan = system.plan(feature)!
+  expect(plan.modules).toEqual([from])
+  expect(plan.affectedModules).toEqual([from, to])
+  expect(plan.releaseOrder).toEqual([from])
+  const items = plan.cardIds.map(get)
+  expect(items.filter(c => c.type === 'task').map(c => c.repoScope)).toEqual([[from]])
+  expect(items.find(c => c.type === 'integration')?.repoScope).toEqual([from, to])
+})
+
+it('allows a single writer to address multiple modules of the same repository', () => {
+  const { core, system, projectId, backend, cards, scopes } = fixture()
+  for (const name of ['orders', 'accounts']) {
+    mkdirSync(join(backend, name))
+    system.configure(projectId, 'saveModule', { repoId: projectId, name, subPath: name, role: 'backend' })
+  }
+  const repoScope = system.modules(projectId).filter(m => m.subPath !== '.').map(m => m.id)
+  const task = cards.create({ projectId, type: 'task', title: 'Calculate balance', repoScope })
+  expect(core.repository.spansRepositories(task)).toBe(false)
+  expect(core.repository.projectForCard(task).path).toBe(backend)
+  expect(core.repository.spansRepositories({ ...task, repoScope: scopes })).toBe(true)
+})

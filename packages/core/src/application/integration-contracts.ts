@@ -340,10 +340,29 @@ export function discover(modules: SystemModule[], profiles: Record<string, Stack
   }
   return edges
 }
-export function downstream(edges: Edge[], seeds: readonly string[]) {
-  const ids = new Set(seeds)
-  for (const id of ids) for (const edge of edges) if (edge.to === id) ids.add(edge.from)
-  return [...ids]
+/** Project dependencies normally point from the caller to the provider.
+ * A message edge already points from its producer to the consumer. */
+export function impactGraph(edges: readonly Edge[], seeds: readonly string[]) {
+  const outgoing = new Map<string, Edge[]>()
+  for (const edge of edges) {
+    const step = edge.kind === 'message' ? edge : { ...edge, from: edge.to, to: edge.from }
+    const links = outgoing.get(step.from) ?? []
+    links.push(step)
+    outgoing.set(step.from, links)
+  }
+  const groups = new Map(seeds.map(id => [id, { depth: 0, locations: [] as string[] }]))
+  for (const [id, parent] of groups) {
+    for (const step of outgoing.get(id) ?? []) {
+      const item = groups.get(step.to) ?? { depth: parent.depth + 1, locations: [] }
+      if (item.depth !== parent.depth + 1) continue
+      item.locations.push(...(step.locations?.length ? step.locations : [step.detail]).filter(Boolean))
+      groups.set(step.to, item)
+    }
+  }
+  return groups
+}
+export function downstream(edges: readonly Edge[], seeds: readonly string[]) {
+  return [...impactGraph(edges, seeds).keys()]
 }
 export function schedule(edges: Edge[], seeds: readonly string[]) {
   // Message delivery flows from a producer to the consumer. Deploy the consumer

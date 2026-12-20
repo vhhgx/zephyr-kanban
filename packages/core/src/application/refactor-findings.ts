@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import type { Card, KanbanCore } from '../index.js'
 import { invariant } from '../domain/errors.js'
 import { digest } from './collaboration-config.js'
@@ -30,7 +31,7 @@ export function refactorFindings(core: KanbanCore, card: Card, findings: unknown
   const parsed = entries(findings, 100).map(parse)
   if (!parsed.length) return
   core.repository.transaction(() => {
-    const all = getEpics(core, card.projectId)
+    const all = getEpics(core, cardProjectId(card))
     const epic = belonging(core, card, all)!
     const known = all.flatMap((e) => e.problems)
     const priority = parsed.filter((x) => x.high || x.decision)
@@ -90,7 +91,7 @@ export function refactorFindings(core: KanbanCore, card: Card, findings: unknown
       known.push(problem)
       if (item.high) core.comments.add(epic.id, '高优先级重构发现 #' + created.cardNumber + ' ' + item.issue, 'system')
     }
-    persist(core, card.projectId, epic)
+    persist(core, cardProjectId(card), epic)
   })
 }
 export function triage(core: KanbanCore, project: string, epicId: string, input: Input) {

@@ -192,7 +192,7 @@ function act(action: string) {
     }
     if (action === 'impact') {
       impacts.value = await invoke(action)
-      if (!impacts.value.length) result.value = '已确认的拓扑中没有下游调用方。'
+      if (!impacts.value.length) result.value = '已确认的拓扑中没有受影响的下游模块。'
       return
     }
     if (action === 'history') {
@@ -315,7 +315,7 @@ function add() {
         </template>
       </template>
       <template v-else-if="tab === '模块关系'">
-        <p>箭头由调用方指向提供方。自动识别结果可手动修订，确认后用于拆卡和发布排序。</p>
+        <p>消息关系从生产者指向消费者，其他关系从调用方指向提供方。确认后用于影响分析和发布排序。</p>
         <div class="row">
           <button @click="act('discover')">重新识别</button
           ><button @click="act('enrich')" :disabled="!cardId">Agent 补全当前模块</button
@@ -328,7 +328,7 @@ function add() {
         <div class="network" v-else>
           <div class="tree" aria-label="当前模块拓扑">
             <div class="incoming">
-              <strong>调用方</strong>
+              <strong>调用方 / 生产者</strong>
               <button v-for="(e, i) in left" :key="i" :aria-pressed="e === selectedEdge" @click="selectedEdge = e">
                 {{ name(e.from) }}<small>{{ names[e.kind] }}</small>
               </button>
@@ -340,7 +340,7 @@ function add() {
               <small>{{ selected?.owners.join('、') }}</small>
             </div>
             <div class="outgoing">
-              <strong>提供方</strong>
+              <strong>提供方 / 消费者</strong>
               <button v-for="(e, i) in right" :key="i" :aria-pressed="e === selectedEdge" @click="selectedEdge = e">
                 {{ name(e.to) }}<small>{{ names[e.kind] }}</small>
               </button>
@@ -368,17 +368,17 @@ function add() {
         <button @click="act('impact')">按已确认拓扑分析影响范围</button>
         <details v-for="item in impacts" :key="item.id" open>
           <summary>
-            {{ name(item.id) }} · {{ item.depth === 1 ? '直接调用' : '间接调用 · 第 ' + item.depth + ' 层' }} ·
+            {{ name(item.id) }} · {{ item.depth === 1 ? '直接影响' : '间接影响 · 第 ' + item.depth + ' 层' }} ·
             {{ item.owners.join('、') }}
           </summary>
           <code v-for="location in item.locations" :key="location">{{ location }}</code>
         </details>
         <div v-for="(edge, i) in proposals" :key="i" class="link row">
-          <select v-model="edge.from" aria-label="调用方">
+          <select v-model="edge.from" :aria-label="edge.kind === 'message' ? '生产者' : '调用方'">
             <option v-for="m in modules" :key="m.id" :value="m.id">{{ m.name }}</option>
           </select>
           <span>→</span>
-          <select v-model="edge.to" aria-label="提供方">
+          <select v-model="edge.to" :aria-label="edge.kind === 'message' ? '消费者' : '提供方'">
             <option v-for="m in modules" :key="m.id" :value="m.id">{{ m.name }}</option>
           </select>
           <select v-model="edge.kind" aria-label="关系">

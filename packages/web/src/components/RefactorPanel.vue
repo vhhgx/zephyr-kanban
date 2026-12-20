@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { inventoryMapping } from '@zephyr-kanban/core/domain/system'
 import { computed, ref, watch } from 'vue'
 import type { Card, SystemModule } from '@zephyr-kanban/core'
 const props = defineProps<{
@@ -55,7 +56,7 @@ type Epic = {
   limit: number
   history: (Stats & { moduleId: string; coverage: number; violations: number })[]
   batches: Batch[]
-  frozen: Record<string, unknown>
+  frozen: Record<string, { evidence: string[] }>
   sampleApproved: boolean
   locks: string[]
   merged: string[]
@@ -144,11 +145,8 @@ watch(installTarget, () => {
 const epic = computed(() => data.value?.epics.find((e) => e.id === epicId.value))
 const selected = computed(() => props.modules.find((m) => m.id === moduleId.value))
 const active = computed(() => data.value?.conventions.approved.find((c) => c.repoId === selected.value?.repoId))
-const coverage = computed(() =>
-  points.value.length
-    ? Math.floor((100 * points.value.filter((p) => p.manual || p.tests.length).length) / points.value.length)
-    : 0,
-)
+const mapping = computed(() => inventoryMapping(points.value))
+const savedMapping = computed(() => inventoryMapping(epic.value?.inventory ?? []))
 const card = (id: string) => props.cards.find((c) => c.id === id)
 const moduleName = (id: string) => props.modules.find((m) => m.id === id)?.name ?? id
 const cardName = (id: string) => {
@@ -465,7 +463,9 @@ watch(
               placeholder="描述迁移步骤、样板文件与需保持的用户行为"
             ></textarea>
           </label>
-          <h4>业务清单 · {{ points.length }} 项 · 覆盖 {{ coverage }}%</h4>
+          <h4>业务清单 · {{ points.length }} 项 · 业务点映射率 {{ mapping.percent }}%</h4>
+          <p>关联自动测试 {{ mapping.automated }} · 仅人工检查 {{ mapping.manualOnly }} · 待补 {{ mapping.missing }}</p>
+          <p>映射率统计已填写测试路径或人工检查方法的业务点。测试执行结果见批次与验收。</p>
           <details v-for="(p, i) in points" :key="i" class="box">
             <summary>
               {{ p.id }} · {{ p.menu }} · {{ p.action || '待填写' }} ·
@@ -496,7 +496,7 @@ watch(
           </details>
           <button @click="addPoint">增加业务点</button>
           <div class="row">
-            <label>覆盖门槛 %<input v-model.number="settings.coverage" type="number" min="0" max="100" /></label
+            <label>映射率门槛 %<input v-model.number="settings.coverage" type="number" min="0" max="100" /></label
             ><label>单次发现上限<input v-model.number="settings.limit" type="number" min="1" max="100" /></label>
           </div>
           <label><input v-model="settings.taskAcceptance" type="checkbox" />为迁移任务单独生成验收卡</label>
@@ -511,7 +511,7 @@ watch(
         <template v-else-if="!epic.accepted">
           <p>{{ epic.design }}</p>
           <p>
-            {{ epic.inventory.length }} 个业务点，覆盖率 {{ coverage }}%，门槛
+            {{ epic.inventory.length }} 个业务点，映射率 {{ savedMapping.percent }}%，门槛
             {{ epic.coverage }}%。请在重构设计页核对清单和锁定路径。
           </p>
           <label><input v-model="approvedDesign" type="checkbox" />确认目标设计、模块锁和差异处理方式</label>
@@ -531,7 +531,12 @@ watch(
           </button>
         </template>
         <template v-else>
-          <h4>已合并 {{ epic.merged.length }} 项 · 持锁 {{ epic.locks.length }} 项 · 覆盖 {{ coverage }}%</h4>
+          <h4>已合并 {{ epic.merged.length }} 项 · 持锁 {{ epic.locks.length }} 项 · 业务点映射率 {{ savedMapping.percent }}%</h4>
+          <p>关联自动测试 {{ savedMapping.automated }} · 仅人工检查 {{ savedMapping.manualOnly }} · 待补 {{ savedMapping.missing }}</p>
+          <details v-for="(baseline, id) in epic.frozen" :key="id" class="box">
+            <summary>{{ moduleName(String(id)) }} · 冻结基线时通过 {{ baseline.evidence?.length ?? 0 }} 条 L2 命令</summary>
+            <p v-for="(entry, index) in baseline.evidence" :key="index">{{ entry }}</p>
+          </details>
           <div v-for="t in epic.targets" :key="t.moduleId" class="box">
             {{ moduleName(t.moduleId) }} · 引用燃尽
             {{
@@ -553,9 +558,9 @@ watch(
               启动待开发任务
             </button>
             <template v-if="b.kind === 'safety' && !Object.keys(epic.frozen).length">
-              <label><input v-model="tested" type="checkbox" />已核对业务覆盖和角色权限</label>
+              <label><input v-model="tested" type="checkbox" />已核对业务点、人工检查方法和角色权限</label>
               <button
-                :disabled="!tested || coverage < epic.coverage"
+                :disabled="!tested || savedMapping.percent < epic.coverage"
                 @click="act('freeze', { confirmCoverage: tested })"
               >
                 在旧代码运行 L2 并冻结

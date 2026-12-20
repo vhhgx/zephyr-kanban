@@ -447,3 +447,13 @@ it('supports cancelling a card in flight and reaps server and test processes', a
   expect((await api('state')).active).toEqual([])
   await expect(api('cancel', { runId: target.id })).rejects.toThrow('没有正在执行')
 })
+
+it('propagates impact through mixed message and request relationships and deploys consumers first', () => {
+  const edges = [
+    { from: 'checkout', to: 'orders', kind: 'message' as const, detail: 'created' },
+    { from: 'admin', to: 'orders', kind: 'http' as const, detail: 'stats' },
+  ]
+  expect(downstream(edges, ['checkout'])).toEqual(['checkout', 'orders', 'admin'])
+  expect(downstream(edges, ['orders'])).toEqual(['orders', 'admin'])
+  expect(schedule(edges, ['checkout', 'orders', 'admin'])[0]).toBe('orders')
+})

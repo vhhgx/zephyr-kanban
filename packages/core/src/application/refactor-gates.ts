@@ -1,3 +1,4 @@
+import { cardProjectId } from '../domain/card.js'
 import type { Card, KanbanCore } from '../index.js'
 import type { SystemModule } from '../domain/system.js'
 import { invariant } from '../domain/errors.js'
@@ -34,7 +35,7 @@ export function fileHashes(root: string, paths: string[]) {
 }
 function frozenCheck(epic: Epic, target: Target, cwd: string, files: readonly string[]) {
   const snapshot = epic.frozen[target.moduleId]
-  if (!snapshot) return '请先确认覆盖率并冻结测试'
+  if (!snapshot) return '请先确认业务点映射率并冻结测试'
   for (const [path, hash] of Object.entries(snapshot.files)) {
     if (files.includes(path) || digest(readText(cwd, path) ?? '') !== hash) return '冻结测试不得修改或删除 ' + path
   }
@@ -61,13 +62,13 @@ export function progress(core: KanbanCore, epic: Epic, mod: SystemModule, root =
 function acceptanceCheck(core: KanbanCore, epic: Epic, card: Card) {
   if (!epic.accepted) return '尚未批准重构目标和业务清单'
   const batch = epic.batches.find((b) => b.feature === card.id)
-  if (batch?.kind === 'safety' && !Object.keys(epic.frozen).length) return '先确认覆盖并冻结特征测试'
+  if (batch?.kind === 'safety' && !Object.keys(epic.frozen).length) return '先确认业务点映射并冻结特征测试'
   if (batch && batch.tasks.some((id) => !epic.merged.includes(id))) return '请先完成全部迁移任务并合并'
   if (card.id !== epic.id) return null
   if (epic.batches.some((b) => !finished(core, b.feature))) return '请完成全部业务域验收'
   if (epic.problems.some((p) => !p.disposition && !finished(core, p.cardId))) return '请为重构发现分配处理方式'
   for (const target of epic.targets) {
-    const mod = moduleById(core, card.projectId, target.moduleId)
+    const mod = moduleById(core, cardProjectId(card), target.moduleId)
     const current = progress(core, epic, mod)
     if (
       current.references ||
@@ -82,7 +83,7 @@ function acceptanceCheck(core: KanbanCore, epic: Epic, card: Card) {
 }
 function lockWarning(core: KanbanCore, card: Card, files: readonly string[], level: 'warn' | 'freeze') {
   const modules = inScope(core, card)
-  for (const epic of getEpics(core, card.projectId)) {
+  for (const epic of getEpics(core, cardProjectId(card))) {
     for (const id of epic.locks) {
       if (id === card.id) continue
       const holder = core.repository.getCard(id)
@@ -125,7 +126,7 @@ export function refactorGate(
   cwd?: string,
   files?: readonly string[],
 ): string | null {
-  const all = getEpics(core, card.projectId)
+  const all = getEpics(core, cardProjectId(card))
   const epic = belonging(core, card, all)
   const batch = epic?.batches.find((b) => b.tasks.includes(card.id))
   if (phase === 'accept')
@@ -194,7 +195,7 @@ export function refactorGate(
       epic.locks = epic.locks.filter((id) => id !== card.id)
       if (!epic.merged.includes(card.id)) epic.merged.push(card.id)
     }
-    if (phase === 'schedule' || phase === 'merged') persist(core, card.projectId, epic)
+    if (phase === 'schedule' || phase === 'merged') persist(core, cardProjectId(card), epic)
   }
   return null
 }

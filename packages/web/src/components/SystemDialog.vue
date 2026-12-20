@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Network, Plus, RefreshCw, GitBranch } from '@lucide/vue'
-import type { SystemState, SystemRepo, SystemModule } from '@zephyr-kanban/core'
+import { Network, Plus, RefreshCw, GitBranch, FolderOpen, BookOpenText, BookCheck, Users, Bot, PanelsTopLeft, Settings, ChevronRight } from '@lucide/vue'
+import type { ProjectPanel } from './board/useProjectActions.ts'
+import DirectoryPickerDialog from './DirectoryPickerDialog.vue'
+import type { Project, SystemState, SystemRepo, SystemModule } from '@zephyr-kanban/core'
 import { request } from '../api/client.ts'
 import { useBoardStore } from '../stores/board.ts'
 import BaseDialog from './BaseDialog.vue'
@@ -10,10 +12,21 @@ import RegressionPanel from './RegressionPanel.vue'
 import IntegrationPanel from './IntegrationPanel.vue'
 import RefactorPanel from './RefactorPanel.vue'
 
-const props = defineProps<{ initial: string }>()
-defineEmits<{ close: [] }>()
+const props = defineProps<{ initial: string; repos?: boolean }>()
+const emit = defineEmits<{ close: []; changed: []; launch: [panel: ProjectPanel, project: Project] }>()
 const store = useBoardStore()
 const projectId = ref(props.initial)
+const project = computed(() => store.projects.find(p => p.id === projectId.value))
+const projectName = ref('')
+const directoryPicker = ref(false)
+const shortcuts = [
+  { title: 'Git 管理', icon: GitBranch, panel: 'git' },
+  { title: '工作树管理', icon: PanelsTopLeft, panel: 'worktrees' },
+  { title: 'Agent 与模型', icon: Bot, panel: 'collaborationSettings' },
+  { title: '多 Agent 协同', icon: Users, panel: 'collaboration' },
+  { title: '项目知识库', icon: BookOpenText, panel: 'knowledge' },
+  { title: '文档审阅', icon: BookCheck, panel: 'documents' },
+] as const
 const data = ref<SystemState>()
 const tabs = ['仓库与模块', '跨仓库开发', '技术栈与联调', '团队规范与重构', '回归证据']
 const tab = ref(0),
@@ -23,7 +36,14 @@ const tab = ref(0),
 const cards = computed(() => (store.board?.cards ?? []).filter((c) => c.projectId === projectId.value))
 const card = (id: string) => cards.value.find((c) => c.id === id)
 const repoName = (id: string) => data.value?.repos.find((m) => m.id === id)?.name
-const moduleName = (id: string) => data.value?.modules.find((m) => m.id === id)?.name
+const moduleName = (id: string) => {
+  const module = data.value?.modules.find(m => m.id === id)
+  return module ? repoName(module.repoId) + ' / ' + module.name : id
+}
+const oneRepo = computed(() => selected.value.length > 0 && new Set(
+  data.value?.modules.filter(m => selected.value.includes(m.id)).map(m => m.repoId),
+).size === 1)
+const verifyOnly = computed(() => impact.value.filter(id => !selected.value.includes(id)))
 const features = computed(() =>
   cards.value.filter(
     (c) =>
@@ -76,6 +96,7 @@ async function refresh() {
   if (id !== projectId.value) return
   data.value = result
   location.value = result.location
+  projectName.value = project.value?.name ?? ''
 }
 async function perform(fn: () => Promise<void>, message = '') {
   if (busy.value) return
@@ -95,6 +116,7 @@ function change(action: string, input: Record<string, unknown>, message = '已�
   void perform(async () => {
     await run(action, input)
     await refresh()
+    emit('changed')
     editor.value = ''
     if (action === 'rework') delete rework.value[String(input.featureId)]
     if (action === 'split') {
@@ -144,7 +166,14 @@ watch(
     selected.value = []
     feature.value = ''
     editor.value = ''
-    tab.value = 0
+    title.value = ''
+    description.value = ''
+    provider.value = ''
+    contract.value = true
+    migration.value = false
+    rework.value = {}
+    impact.value = []
+    tab.value = props.repos ? 0 : -1
     void perform(refresh)
   },
   { immediate: true },
@@ -164,7 +193,8 @@ watch(tab, () => {
 })
 </script>
 <template>
-  <BaseDialog title="多仓库与重构" content-class="system-dialog" @close="$emit('close')">
+  <BaseDialog title="项目设置" content-class="system-dialog" @close="emit('close')">
+    <template #header-icon><span class="dialog-header-icon"><Settings :size="17" /></span></template>
     <div class="sys-tools">
       <select v-model="projectId" :disabled="busy" aria-label="业务项目">
         <option v-for="p in store.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
@@ -183,16 +213,37 @@ watch(tab, () => {
       </button>
       <span v-if="data">{{ data.repos.length }} 个仓库 · {{ data.modules.length }} 个模块</span>
     </div>
-    <nav class="sys-tabs" aria-label="系统功能">
+    <nav class="sys-tabs" aria-label="项目设置">
+      <button type="button" :aria-pressed="tab === -1" @click="tab = -1">基本信息</button>
       <button v-for="(t, i) in tabs" :key="t" :aria-pressed="i === tab" @click="tab = i">{{ t }}</button>
     </nav>
     <div v-if="error" role="alert" class="sys-error">{{ error }}</div>
     <div v-if="busy || notice" role="status" class="sys-notice">{{ busy ? '处理中…' : notice }}</div>
     <div v-if="data" class="sys-body">
       <fieldset v-if="tab < 2" class="sys-fields" :disabled="busy">
-        <template v-if="tab === 0">
+        <template v-if="tab === -1 && project">
+          <section class="sys-box sys-general">
+            <form class="sys-row" @submit.prevent="change('renameProject', { name: projectName, previous: project.name }, '项目名称已更新')">
+              <label>项目名称<input v-model.trim="projectName" maxlength="120" required /></label>
+              <button class="sys-primary" :disabled="!projectName || projectName === project.name">保存</button>
+            </form>
+            <p>接入目录　{{ project.path }}</p>
+            <p>知识目录　{{ project.knowledgeDirectory }}</p>
+          </section>
+          <button class="sys-box sys-link" type="button" @click="tab = 0">
+            <Network :size="18" />
+            <span><b>仓库与模块</b><span>为 {{ project.name }} 添加本地仓库、划分模块，设置开发分支与负责人</span></span>
+            <ChevronRight :size="15" />
+          </button>
+          <div class="sys-shortcuts">
+            <button v-for="item in shortcuts" :key="item.panel" type="button" @click="emit('launch', item.panel, project)">
+              <component :is="item.icon" :size="15" /> {{ item.title }} <ChevronRight :size="13" />
+            </button>
+          </div>
+        </template>
+        <template v-else-if="tab === 0">
           <div class="sys-row">
-            <h3>项目仓库</h3>
+            <h3>{{ project?.name }} 的仓库</h3>
             <button @click="editRepo()"><Plus :size="14" />添加仓库</button>
           </div>
           <form
@@ -203,7 +254,12 @@ watch(tab, () => {
             "
           >
             <label>仓库名称<input v-model="repository.name" required /></label>
-            <label>本机 Git 根目录<input v-model="repository.path" :disabled="!!repository.id" required /></label>
+            <label>本机 Git 根目录
+              <span class="sys-row">
+                <input v-model="repository.path" :disabled="!!repository.id" required />
+                <button v-if="!repository.id" type="button" @click="directoryPicker = true"><FolderOpen :size="14" /> 浏览</button>
+              </span>
+            </label>
             <label>开发分支<input v-model="repository.devBranch" placeholder="自动识别" /></label>
             <label class="sys-check"><input v-model="repository.isPrimary" type="checkbox" />主仓库</label>
             <label class="sys-check"><input v-model="poolOverride" type="checkbox" />单独设置工作树池</label>
@@ -226,6 +282,7 @@ watch(tab, () => {
             <div class="sys-row">
               <GitBranch :size="16" /><strong>{{ r.name }}</strong
               ><small v-if="r.isPrimary">主仓库</small><span>{{ r.devBranch || '自动识别分支' }}</span>
+              <button v-if="project" @click="emit('launch', 'git', { ...project, repoId: r.id })">Git 管理</button>
               <button @click="editRepo(r)">编辑</button><button @click="editModule(r.id)">添加模块</button
               ><button v-if="r.id !== projectId && !r.isPrimary" @click="remove('removeRepo', r.id)">移除</button>
             </div>
@@ -298,6 +355,7 @@ watch(tab, () => {
         </template>
         <template v-else>
           <h3>按模块拆分功能</h3>
+          <p>勾选需要改代码的模块。分析发现的其他关联模块只参加联调，需要改动时再勾选并重新分析。</p>
           <label
             >待开发功能<select v-model="feature">
               <option value="">新建功能卡</option>
@@ -329,8 +387,8 @@ watch(tab, () => {
           </div>
           <div class="sys-row">
             <button v-if="!feature" :disabled="!title" @click="create()">创建功能</button>
-            <button v-if="!feature" :disabled="!title || selected.length !== 1" @click="create('task')">
-              创建单模块任务
+            <button v-if="!feature" :disabled="!title || !oneRepo" @click="create('task')">
+              创建单仓库任务
             </button>
             <button
               :disabled="!selected.length"
@@ -348,15 +406,18 @@ watch(tab, () => {
               @click="
                 change(
                   'split',
-                  { featureId: feature, modules: selected, contract, migration, providerId: provider },
+                  { featureId: feature, modules: selected, contract, migration, providerId: provider, expectedImpact: impact },
                   '已生成任务和联调卡，尚未开始执行',
                 )
               "
             >
-              按影响范围拆卡
+              按修改范围拆卡
             </button>
           </div>
-          <p v-if="impact.length">涉及 {{ impact.map(moduleName).join('、') }}</p>
+          <div v-if="impact.length" class="sys-box">
+            <p>开发任务 · {{ selected.map(moduleName).join('、') }}</p>
+            <p>仅联调验证 · {{ verifyOnly.map(moduleName).join('、') || '无额外模块' }}</p>
+          </div>
           <section class="sys-box" v-for="p in data.plans" :key="p.featureId">
             <div class="sys-row">
               <h3>{{ card(p.featureId)?.title }}</h3>
@@ -410,6 +471,7 @@ watch(tab, () => {
                 </button>
               </div>
             </details>
+            <p v-if="p.affectedModules?.some(id => !p.modules.includes(id))">仅联调验证 · {{ p.affectedModules.filter(id => !p.modules.includes(id)).map(moduleName).join('、') }}</p>
             <p>发布顺序 {{ p.releaseOrder.map(moduleName).join(' → ') }}</p>
             <div v-for="id in p.cardIds" :key="id" class="sys-row sys-line">
               <strong>#{{ card(id)?.cardNumber }} {{ card(id)?.title || '已归档' }}</strong
@@ -448,6 +510,8 @@ watch(tab, () => {
         :run="run"
       />
     </div>
+    <DirectoryPickerDialog v-model:open="directoryPicker" title="选择仓库根目录" :initial-path="repository.path || project?.path"
+      @confirm="path => { repository.path = path; repository.name ||= path.split(/[\\/]/).filter(Boolean).pop() || '' }" />
   </BaseDialog>
 </template>
 <style>
@@ -557,5 +621,19 @@ watch(tab, () => {
 .system-dialog :is(p, .sys-tools span, .sys-line span) {
   color: var(--ink-muted);
   overflow-wrap: anywhere;
+}
+.system-dialog .sys-general { display: grid; gap: 9px; }
+.system-dialog .sys-general label { display: flex !important; align-items: center; gap: 8px; flex: 1; }
+.system-dialog .sys-row input:not([type=checkbox]) { flex: 1; min-width: 100px; }
+.system-dialog .sys-shortcuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 9px; }
+.system-dialog .sys-shortcuts button, .system-dialog .sys-link { padding: 15px !important; text-align: left; gap: 10px !important; }
+.system-dialog .sys-link > span { display: grid; gap: 5px; }
+.system-dialog .sys-link > span span { color: var(--ink-muted); font-size: 12px; }
+.system-dialog .sys-link svg:last-child, .system-dialog .sys-shortcuts svg:last-child { margin-left: auto; }
+.system-dialog .sys-link:hover, .system-dialog .sys-shortcuts button:hover { background: var(--accent-soft); border-color: #bee9da; }
+@media (max-width: 640px) {
+  .system-dialog .sys-tabs { flex-wrap: nowrap; overflow-x: auto; }
+  .system-dialog .sys-tabs button { flex-shrink: 0; }
+  .system-dialog .sys-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

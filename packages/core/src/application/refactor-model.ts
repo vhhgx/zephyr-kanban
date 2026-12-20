@@ -1,3 +1,5 @@
+import { inventoryMapping } from '../domain/system.js'
+import { cardProjectId } from '../domain/card.js'
 import type { Card, KanbanCore } from '../index.js'
 import { invariant } from '../domain/errors.js'
 import { entries, integer, label, load, moduleById, relativeFile, save, type Input } from './refactor-files.js'
@@ -83,7 +85,7 @@ export function getEpics(core: KanbanCore, project: string) {
 export function persist(core: KanbanCore, project: string, epic: Epic) {
   save(core, 'refactor.v1:' + project, [epic, ...getEpics(core, project).filter((e) => e.id !== epic.id)])
 }
-export function belonging(core: KanbanCore, card: Card, epics = getEpics(core, card.projectId)) {
+export function belonging(core: KanbanCore, card: Card, epics = card.projectId && card.mode !== 'work' ? getEpics(core, card.projectId) : []) {
   let current: Card | null = card
   for (let depth = 0; current && depth < 4; depth++) {
     const id: string = current.id
@@ -96,12 +98,12 @@ export function belonging(core: KanbanCore, card: Card, epics = getEpics(core, c
   return undefined
 }
 export function inScope(core: KanbanCore, card: Card) {
-  const modules = core.system.modules(card.projectId)
+  const modules = core.system.modules(cardProjectId(card))
   const ids = card.repoScope
-  return ids?.length ? ids.map((id) => moduleById(core, card.projectId, id)) : modules.slice(0, 1)
+  return ids?.length ? ids.map((id) => moduleById(core, cardProjectId(card), id)) : modules.slice(0, 1)
 }
 export function coverage(points: Point[]) {
-  return points.length ? Math.floor((100 * points.filter((p) => p.tests.length || p.manual).length) / points.length) : 0
+  return inventoryMapping(points).percent
 }
 export function list(value: unknown) {
   invariant(Array.isArray(value) && value.length <= 500, 'validation', '请提供有效列表')

@@ -13,6 +13,7 @@ import {
   refactorVerify,
   conventionReview,
 } from '../src/application/refactor.js'
+import { inventoryMapping } from '../src/domain/system.js'
 import type { Epic } from '../src/application/refactor-model.js'
 
 const cleanup: (() => void)[] = []
@@ -103,7 +104,7 @@ it('requires explicit design approval, role baselines, scope, coverage and a pas
   const { epic, approve, task, freeze } = await begin('')
   expect(core.repository.getCard(epic.id)?.columnKey).toBe('ready')
   await expect(run('approve', approve)).rejects.toThrow('已经审批')
-  await expect(freeze()).rejects.toThrow('覆盖率')
+  await expect(freeze()).rejects.toThrow('映射率')
   expect(refactorGate(core, task, 'schedule')).toContain('冻结')
   expect(refactorAcceptance(core, task)).toBeNull()
   expect(refactorAcceptance(core, core.repository.getCard(task.sourceCardId!)!)).toContain('ORD-01')
@@ -221,4 +222,12 @@ it('keeps suggested replacements read-only and checks the approved file list', a
   expect(worker.mock.calls[0]?.[3].readOnly).toBe(true)
   await expect(run('suggestCodemod', input)).rejects.toThrow('建议超出卡片范围')
   expect(read('page.ts')).toContain('oldService')
+})
+
+it('distinguishes mapped automated tests, manual-only checks and missing evidence', () => {
+  expect(inventoryMapping([
+    { tests: ['order.spec.ts'], manual: '查看结果' },
+    { tests: [], manual: '对比账单' },
+    { tests: [' '], manual: '' },
+  ])).toEqual({ automated: 1, manualOnly: 1, missing: 1, percent: 66 })
 })
