@@ -1,6 +1,7 @@
 import type { KanbanCore } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
 import { spawnSync } from 'node:child_process'
+import { assistantMemoryIsolation } from '../../agents/assistant-memory.js'
 import { listAdapterModels, type AdapterModelsResult } from '../../agents/model-catalog.js'
 
 const PROBE_COMMANDS: Readonly<Record<string, string>> = {
@@ -66,13 +67,23 @@ export function registerRuntimeRoutes(server: FastifyInstance, core: KanbanCore)
 
   const modelCache = new Map<string, { at: number; result: AdapterModelsResult }>()
 
-  server.get('/api/v1/runtime', async () => ({
-    defaultAdapter: core.workflow.defaultAdapterType(),
-    adapters: core.workflow.adapterConfigurations().map(adapter => ({
-      ...adapter,
-      ...probeOnce(adapter.type),
-    })),
-  }))
+  server.get<{ Querystring: { adapterType?: string } }>('/api/v1/runtime/assistant-memory', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    core.workflow.checkAssistantMemory(request.query.adapterType)
+    return { ok: true }
+  })
+
+  server.get('/api/v1/runtime', async () => {
+    const adapters = core.workflow.adapterConfigurations()
+    return {
+      defaultAdapter: core.workflow.defaultAdapterType(),
+      assistantMemoryIsolation: adapters.some(adapter => adapter.supportsAssistantMemory) && assistantMemoryIsolation(),
+      adapters: adapters.map(adapter => ({
+        ...adapter,
+        ...probeOnce(adapter.type),
+      })),
+    }
+  })
 
   server.get<{ Params: { type: string }; Querystring: { refresh?: string } }>('/api/v1/runtime/adapters/:type/models', async request => {
     const adapterType = request.params.type

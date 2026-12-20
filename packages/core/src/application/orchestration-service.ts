@@ -7,7 +7,7 @@ import type { KanbanRepository } from '../storage/repositories.js'
 import type { RoutingService } from './routing-service.js'
 import type { OrchestrationRuntimeConfig } from './workflow-engine.js'
 import { outOfScope } from './path-scope.js'
-import { DANGEROUS_PERMISSION_MODES } from './settings-service.js'
+import { DANGEROUS_PERMISSION_MODES, orchestrationAllowsDangerousPermissionModes } from './settings-service.js'
 import { extractReferencedFilePaths } from './code-context-extractor.js'
 
 /** 单个 worker 的执行结果。 */
@@ -384,12 +384,13 @@ export class OrchestrationService {
     // 用户显式指定 CLI 时锁定：Master 不得擅自改派给别的 CLI。
     const locked = config.lockedAdapter ?? null
     const adapter = locked !== null && locked !== '' ? locked : resolved
-    // 权限档归一：拒绝模型下发的危险权限档，且仅保留目标 CLI 支持的档位。
+    // 权限档归一：默认拒绝模型下发的危险权限档（设置允许时放行），且仅保留目标 CLI 支持的档位。
     const requested = worker.permissionMode
     const supported = supportedMap[adapter]
     const fallback = config.workerDefaultMode[adapter]
+    const allowDangerous = orchestrationAllowsDangerousPermissionModes(this.repository)
     const permissionMode = requested !== undefined
-      && !DANGEROUS_PERMISSION_MODES.has(requested)
+      && (allowDangerous || !DANGEROUS_PERMISSION_MODES.has(requested))
       && (supported === undefined || supported.includes(requested))
       ? requested
       : fallback
@@ -657,14 +658,15 @@ export class OrchestrationService {
     const limit = Math.min(maxWorkers, 5)
     const supported = this.supportedModes()
     const hasRegistered = Object.keys(supported).length > 0
+    const allowDangerous = orchestrationAllowsDangerousPermissionModes(this.repository)
     const kept = plan.workers.slice(0, limit).map(worker => {
-      // 计划里的权限档若是危险档或目标 CLI 不认识，直接丢弃，
+      // 计划里的权限档若是危险档（设置允许时放行）或目标 CLI 不认识，直接丢弃，
       // 让执行侧回落该 CLI 自己的默认执行档 —— 不把非法/危险值留给下游。
       const mode = worker.permissionMode
       const allowed = supported[worker.adapter]
       const adapterRegistered = !hasRegistered || worker.adapter in supported
       const keepMode = mode !== undefined
-        && !DANGEROUS_PERMISSION_MODES.has(mode)
+        && (allowDangerous || !DANGEROUS_PERMISSION_MODES.has(mode))
         && adapterRegistered
         && (allowed === undefined || allowed.includes(mode))
       const { permissionMode: _dropped, ...rest } = worker

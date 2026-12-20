@@ -12,6 +12,10 @@ export function registerSettingsRoutes(server: FastifyInstance, core: KanbanCore
     if (request.body === null || request.body === undefined || typeof request.body !== 'object' || Array.isArray(request.body)) {
       throw new DomainError('validation', 'Settings payload must be an object')
     }
+    if ('acceptancePolicy' in request.body && !isPrivilegedRequest(request))
+      throw new DomainError('forbidden', '验收试运行方式仅限本机或管理员修改')
+    if ('assistantMemory' in request.body && !isPrivilegedRequest(request))
+      throw new DomainError('forbidden', 'AI 助手内存保护仅限本机或管理员修改')
     return {
       settings: core.settings.update(request.body, {
         allowDangerousPermissionModes: isPrivilegedRequest(request),

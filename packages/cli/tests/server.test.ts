@@ -418,6 +418,7 @@ describe('HTTP server', () => {
       masterAdapter: null,
       masterModel: null,
       orchestrationEnabled: true,
+      orchestrationAllowDangerousPermissionModes: false,
       orchestrationMaxWorkers: 3,
       orchestrationTimeoutMinutes: 60,
       overLimitBehavior: 'reject',
@@ -429,6 +430,9 @@ describe('HTTP server', () => {
       terminalFontSize: null,
       terminalLineHeight: null,
       worktreeRetention: 'keep',
+      acceptancePolicy: 'guided',
+      assistantMemory: { enabled: true, reserveMB: expect.any(Number), maxMB: 6144 },
+      branchMerge: { timing: 'on-acceptance', method: 'rebase-merge', cleanup: 'keep' },
       systemPrompt: '',
       promptProfiles: [],
       autoLoadRepoRules: true,
@@ -689,7 +693,7 @@ describe('HTTP server', () => {
     })
     expect(registered.statusCode).toBe(200)
     expect((await server.inject({ method: 'GET', url: '/api/v1/runtime' })).json())
-      .toMatchObject({ adapters: [expect.objectContaining({ type: 'harness', available: true })] })
+      .toMatchObject({ assistantMemoryIsolation: false, adapters: [expect.objectContaining({ type: 'harness', available: true })] })
 
     // 该用例专门测试 Harness 单 Agent 桥接执行，显式关闭默认开启的编排模式
     await server.inject({ method: 'PUT', url: '/api/v1/settings', payload: { orchestrationEnabled: false } })
@@ -804,6 +808,29 @@ describe('HTTP server', () => {
     await server.close()
   })
 
+  it('only lets administrators and loopback clients change assistant memory protection', async () => {
+    const { databaseFile } = fixture()
+    const core = createKanbanCore(databaseFile)
+    const writer = core.auth.issue(['read', 'write'], 'writer')
+    const admin = core.auth.issue(['admin'], 'administrator')
+    core.close()
+    const server = await createServer({ databaseFile })
+    try {
+      const put = (token: string, maxMB: number) => server.inject({
+        method: 'PUT', url: '/api/v1/settings', remoteAddress: '10.0.0.10',
+        headers: { authorization: `Bearer ${token}` },
+        payload: { assistantMemory: { enabled: false, reserveMB: 3072, maxMB } },
+      })
+      expect((await put(writer.token, 4096)).statusCode).toBe(403)
+      expect((await put(admin.token, -1)).statusCode).toBe(400)
+      expect((await put(admin.token, 4096)).json().settings.assistantMemory)
+        .toEqual({ enabled: false, reserveMB: 3072, maxMB: 4096 })
+      const preflight = await server.inject({ method: 'GET', url: '/api/v1/runtime/assistant-memory' })
+      expect(preflight.statusCode).toBe(200)
+      expect(preflight.headers['cache-control']).toBe('no-store')
+    } finally { await server.close() }
+  })
+
   it('reserves dangerous default permission modes for loopback or admin callers', async () => {
     const { databaseFile } = fixture()
     const core = createKanbanCore(databaseFile)
@@ -826,6 +853,12 @@ describe('HTTP server', () => {
       payload: { codexSandbox: 'danger-full-access' },
     })
     expect(writerSandbox.statusCode).toBe(403)
+    const writerOrchestrationDanger = await server.inject({
+      method: 'PUT', url: '/api/v1/settings', remoteAddress,
+      headers: { authorization: `Bearer ${writer.token}` },
+      payload: { orchestrationAllowDangerousPermissionModes: true },
+    })
+    expect(writerOrchestrationDanger.statusCode).toBe(403)
 
     // 非危险档不受限制
     const writerSafe = await server.inject({
@@ -844,6 +877,14 @@ describe('HTTP server', () => {
       payload: { defaultPermissionModes: { codex: 'danger-full-access' } },
     })
     expect(adminDanger.statusCode).toBe(200)
+    const adminOrchestrationDanger = await server.inject({
+      method: 'PUT', url: '/api/v1/settings', remoteAddress,
+      headers: { authorization: `Bearer ${admin.token}` },
+      payload: { orchestrationAllowDangerousPermissionModes: true },
+    })
+    expect(adminOrchestrationDanger.statusCode).toBe(200)
+    expect((adminOrchestrationDanger.json() as { settings: { orchestrationAllowDangerousPermissionModes: boolean } })
+      .settings.orchestrationAllowDangerousPermissionModes).toBe(true)
 
     // 回环请求（无令牌）同样可以写入
     const loopbackDanger = await server.inject({
@@ -1289,6 +1330,7 @@ describe('system administration and collaboration permissions',()=>{
     const core=createKanbanCore(databaseFile)
     const project=core.projects.create({name:'Permissions',path:projectPath})
     const approve=core.auth.issue(['read','approve'],'reviewer')
+    const writeOnly=core.auth.issue(['read','write'],'developer')
     const writer=core.auth.issue(['read','write','approve'],'writer')
     const source=core.cards.create({projectId:project.id,type:'task',columnKey:'test',title:'Code'})
     const review=core.cards.create({projectId:project.id,type:'acceptance',title:'Acceptance',sourceCardId:source.id})
@@ -1301,6 +1343,19 @@ describe('system administration and collaboration permissions',()=>{
       expect(res.statusCode).toBe(403)
     }
     expect((await call(approve.token,'/api/v1/cards/'+review.id+'/approve',{requestId:'low'})).statusCode).toBe(403)
+    for (const path of ['merge', 'reopen']) {
+      const action = '/api/v1/cards/' + source.id + '/approve/' + path
+      expect((await call(approve.token, action, {})).statusCode).toBe(403)
+      expect((await call(writeOnly.token, action, {})).statusCode).toBe(403)
+      expect((await call(writer.token, action, {})).statusCode).toBe(409)
+    }
+    const preview = await server.inject({ method:'GET', url:'/api/v1/cards/'+review.id+'/delivery',
+      headers:{ authorization:'Bearer '+approve.token }, remoteAddress:'10.0.0.8' })
+    expect(preview.statusCode).toBe(200)
+    expect(preview.json()).toMatchObject({ plan:{ kind:'direct', trial:{policy:'guided'} } })
+    expect((await call(approve.token,'/api/v1/cards/'+review.id+'/approve/trial',{
+      method:'external',version:preview.json().plan.trial.version,note:'Read-only',
+    })).statusCode).toBe(403)
     expect((await call(writer.token,'/api/v1/cards/'+team.id+'/approve',{requestId:'policy'})).statusCode).toBe(403)
     const url='/api/v1/admin/systems/'+project.id+'/'
     expect((await call(writer.token,url+'state',{})).statusCode).toBe(403)

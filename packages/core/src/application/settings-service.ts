@@ -1,4 +1,5 @@
 import { invariant } from '../domain/errors.js'
+import { assistantMemorySettings, parseAssistantMemory, type AssistantMemorySettings } from './assistant-memory.js'
 import type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 import type { WriteClass } from '../domain/routing.js'
 import type { KanbanRepository } from '../storage/repositories.js'
@@ -7,6 +8,34 @@ export type { GitSplitGranularity, WorktreeRetention } from '../domain/git.js'
 
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 export type TerminalCursorStyle = 'block' | 'underline' | 'bar'
+export type AcceptancePolicy = 'guided' | 'launcher'
+
+export function acceptancePolicy(repository: Pick<KanbanRepository, 'getSetting'>): AcceptancePolicy {
+  return repository.getSetting('acceptancePolicy') === 'launcher' ? 'launcher' : 'guided'
+}
+
+export interface BranchMerge {
+  timing: 'on-acceptance' | 'manual'
+  method: 'rebase-merge' | 'ff-only'
+  cleanup: 'keep' | 'delete'
+}
+
+export function parseBranchMerge(value: unknown): BranchMerge {
+  invariant(value && typeof value === 'object' && !Array.isArray(value), 'validation', '无效的合并设置')
+  const { timing, method, cleanup } = value as Partial<BranchMerge>
+  invariant(timing === 'on-acceptance' || timing === 'manual', 'validation', '请选择合并时机')
+  invariant(method === 'rebase-merge' || method === 'ff-only', 'validation', '请选择合并方式')
+  invariant(cleanup === 'keep' || cleanup === 'delete', 'validation', '请选择合并后是否保留分支')
+  return { timing, method, cleanup }
+}
+
+export function branchMergeDefaults(repository: Pick<KanbanRepository, 'getSetting'>): BranchMerge {
+  const value = repository.getSetting('branchMerge')
+  if (value) return parseBranchMerge(JSON.parse(value))
+  // 升级前协同任务均在验收后合并，留存设置只决定是否删除源分支。
+  return { timing: 'on-acceptance', method: 'rebase-merge',
+    cleanup: repository.getSetting('worktreeRetention') === 'merge-and-delete' ? 'delete' : 'keep' }
+}
 
 /** 技术栈/场景自动匹配提示词模板：命中项目依赖或特征文件时自动注入上下文。 */
 export interface PromptProfile {
@@ -64,12 +93,20 @@ export function isDangerousPermissionMode(permissionMode: string | null | undefi
   return false
 }
 
+/** 编排是否允许危险权限档：读取全局设置开关，供编排/协同链路统一判定。 */
+export function orchestrationAllowsDangerousPermissionModes(repository: Pick<KanbanRepository, 'getSetting'>): boolean {
+  return repository.getSetting(ORCHESTRATION_ALLOW_DANGEROUS_PERMISSION_MODES_KEY) === 'true'
+}
+
 export interface GlobalSettings {
+  readonly assistantMemory: AssistantMemorySettings
   readonly codexSandbox: CodexSandboxMode | null
   readonly defaultAdapter: string | null
   readonly gitSplitGranularity: GitSplitGranularity
   readonly gitGuideDismissed: boolean
   readonly worktreeRetention: WorktreeRetention
+  readonly branchMerge: BranchMerge
+  readonly acceptancePolicy: AcceptancePolicy
   /** 每个 CLI 的默认权限模式（按 adapter 类型名索引）；缺省时跟随适配器声明。 */
   readonly defaultPermissionModes: Readonly<Record<string, string>>
   /** 每个 CLI 的默认模型（按 adapter 类型名索引）；缺省时跟随 CLI 自身默认。 */
@@ -95,6 +132,8 @@ export interface GlobalSettings {
   // ---- 编排与路由（文档 §8 四分区）----
   /** 编排总开关：关闭时所有交互只走单 agent，不产生 master/worker。 */
   readonly orchestrationEnabled: boolean
+  /** 编排是否允许危险权限档（bypassPermissions / danger-full-access / yolo 等）；默认关闭。 */
+  readonly orchestrationAllowDangerousPermissionModes: boolean
   /** 主 agent 使用的 CLI；null 表示跟随 defaultAdapter。 */
   readonly masterAdapter: string | null
   /** 主 agent 使用的模型；null 表示跟随 CLI 默认。 */
@@ -128,11 +167,14 @@ export interface GlobalSettings {
 }
 
 export interface UpdateSettingsInput {
+  readonly assistantMemory?: AssistantMemorySettings
   readonly codexSandbox?: CodexSandboxMode | null
   readonly defaultAdapter?: string | null
   readonly gitSplitGranularity?: GitSplitGranularity
   readonly gitGuideDismissed?: boolean
   readonly worktreeRetention?: WorktreeRetention
+  readonly branchMerge?: BranchMerge
+  readonly acceptancePolicy?: AcceptancePolicy
   readonly defaultPermissionModes?: Readonly<Record<string, string>>
   readonly defaultModels?: Readonly<Record<string, string>>
   readonly defaultThinkingEfforts?: Readonly<Record<string, string>>
@@ -145,6 +187,7 @@ export interface UpdateSettingsInput {
   readonly terminalCursorStyle?: TerminalCursorStyle | null
   readonly terminalCursorBlink?: boolean | null
   readonly orchestrationEnabled?: boolean
+  readonly orchestrationAllowDangerousPermissionModes?: boolean
   readonly masterAdapter?: string | null
   readonly masterModel?: string | null
   readonly orchestrationMaxWorkers?: number
@@ -189,6 +232,7 @@ export const TERMINAL_LINE_HEIGHT_KEY = 'terminalLineHeight'
 export const TERMINAL_CURSOR_STYLE_KEY = 'terminalCursorStyle'
 export const TERMINAL_CURSOR_BLINK_KEY = 'terminalCursorBlink'
 export const ORCHESTRATION_ENABLED_KEY = 'orchestrationEnabled'
+export const ORCHESTRATION_ALLOW_DANGEROUS_PERMISSION_MODES_KEY = 'orchestrationAllowDangerousPermissionModes'
 export const MASTER_ADAPTER_KEY = 'masterAdapter'
 export const MASTER_MODEL_KEY = 'masterModel'
 export const ORCHESTRATION_MAX_WORKERS_KEY = 'orchestrationMaxWorkers'
@@ -282,6 +326,9 @@ export class SettingsService {
       gitSplitGranularity: GIT_SPLIT_GRANULARITIES.find(item => item === granularity) ?? 'feature',
       gitGuideDismissed: guideDismissed === 'true',
       worktreeRetention: WORKTREE_RETENTIONS.find(item => item === retention) ?? 'keep',
+      branchMerge: branchMergeDefaults(this.repository),
+      acceptancePolicy: acceptancePolicy(this.repository),
+      assistantMemory: assistantMemorySettings(this.repository),
       defaultPermissionModes: this.readPermissionModes(),
       defaultModels: this.readJsonRecord<string>(DEFAULT_MODELS_KEY),
       defaultThinkingEfforts: this.readJsonRecord<string>(DEFAULT_THINKING_EFFORTS_KEY),
@@ -294,6 +341,7 @@ export class SettingsService {
       terminalCursorStyle: this.readTerminalCursorStyle(),
       terminalCursorBlink: this.readTerminalCursorBlink(),
       orchestrationEnabled: this.repository.getSetting(ORCHESTRATION_ENABLED_KEY) !== 'false',
+      orchestrationAllowDangerousPermissionModes: orchestrationAllowsDangerousPermissionModes(this.repository),
       masterAdapter: this.readOptionalString(MASTER_ADAPTER_KEY),
       masterModel: this.readOptionalString(MASTER_MODEL_KEY),
       orchestrationMaxWorkers: this.readBoundedInt(ORCHESTRATION_MAX_WORKERS_KEY, 3, 1, MAX_WORKERS_HARD_LIMIT),
@@ -471,6 +519,16 @@ export class SettingsService {
       invariant(typeof input.gitGuideDismissed === 'boolean', 'validation', 'gitGuideDismissed 必须是布尔值')
       this.repository.setSetting(GIT_GUIDE_DISMISSED_KEY, input.gitGuideDismissed ? 'true' : 'false')
     }
+    if ('assistantMemory' in input) {
+      this.repository.setSetting('assistantMemory', JSON.stringify(parseAssistantMemory(input.assistantMemory)))
+    }
+    if ('acceptancePolicy' in input) {
+      invariant(input.acceptancePolicy === 'guided' || input.acceptancePolicy === 'launcher', 'validation', '无效的验收试运行方式')
+      this.repository.setSetting('acceptancePolicy', input.acceptancePolicy)
+    }
+    if ('branchMerge' in input) {
+      this.repository.setSetting('branchMerge', JSON.stringify(parseBranchMerge(input.branchMerge)))
+    }
     if ('worktreeRetention' in input) {
       invariant(WORKTREE_RETENTIONS.includes(input.worktreeRetention as WorktreeRetention), 'validation', '工作树留存策略必须是 keep 或 merge-and-delete')
       this.repository.setSetting(WORKTREE_RETENTION_KEY, input.worktreeRetention as WorktreeRetention)
@@ -551,6 +609,13 @@ export class SettingsService {
     if ('orchestrationEnabled' in input) {
       invariant(typeof input.orchestrationEnabled === 'boolean', 'validation', 'orchestrationEnabled 必须是布尔值')
       this.repository.setSetting(ORCHESTRATION_ENABLED_KEY, input.orchestrationEnabled ? 'true' : 'false')
+    }
+    if ('orchestrationAllowDangerousPermissionModes' in input) {
+      const value = input.orchestrationAllowDangerousPermissionModes
+      invariant(typeof value === 'boolean', 'validation', 'orchestrationAllowDangerousPermissionModes 必须是布尔值')
+      // 放开编排中的危险权限档等同于允许无沙箱执行，写入同样只限本机或管理员令牌。
+      invariant(!value || allowDangerous, 'forbidden', '该权限模式仅限本机或管理员令牌使用')
+      this.repository.setSetting(ORCHESTRATION_ALLOW_DANGEROUS_PERMISSION_MODES_KEY, value ? 'true' : 'false')
     }
     if ('masterAdapter' in input) {
       const value = input.masterAdapter?.trim() ?? ''
