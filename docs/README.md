@@ -1,6 +1,9 @@
 # 项目文档
 
 - [架构说明](architecture.md)
+- [项目归属、工作模式与缺陷复查](board.md)
+- [项目总览、启动器与批次验收](project-overview.md)
+- [项目 Git 管理](git-management.md)
 - [HTTP 与 WebSocket API](api.md)
 - [多 Agent 协同设计（草案）](design/multi-agent-collaboration.md)
 - [多 Agent 协同实现与验收](design/multi-agent-implementation.md)

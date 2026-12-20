@@ -69,8 +69,13 @@
 
 ## Key Features
 
-- **Multi-Project Task & Delivery Board**: Track multiple local repositories from one unified board with global overview and per-project filtering. Cards preserve IDs, priorities, labels, due dates, acceptance criteria, discussion threads, and execution history across `Project → Backlog → Review → Ready → Dev → Test → Release → Done`, with **Version Containers** for batch releases.
-- **Git Worktree Isolation & Built-in Diff Review**: Automatically isolates tasks, features, and doc edits in dedicated Git worktrees to prevent cross-task conflicts, paired with a resizable **Git Diff Drawer** (split/unified views, current-run vs. full-workspace scope) and one-click merge back.
+- **Multi-Project Task & Delivery Board**: Manage several projects on a shared board. Each project can contain multiple repositories and modules. Hover over a project to inspect progress and branches, or use the context menu to open project settings. Global chat creates unassigned cards until a project is selected. Cards preserve IDs, priorities, labels, due dates, acceptance criteria, discussion threads, and execution history across `Project → Backlog → Review → Ready → Dev → Test → Release → Done`, with **Version Containers** for batch releases.
+- **Compact cards and work mode** let you switch density, import a work document, review a plan, create linked Todos, check deliverables, and record a retrospective. Work mode also works without a project.
+- **Batch review fixes** groups findings by project in Ready. Drag the group to Development or choose Batch fix, then select the issues. Run them in order on one shared worktree (default) or on the current branch, or use independent worktrees for parallel fixes. Answer questions and retry individual issues before a single acceptance review.
+- **Single-issue review** checks a project review finding against the current working copy, including uncommitted fixes by another CLI. Confirmed fixes advance to testing with the evidence recorded on the card.
+- **Project Git management** — Right-click a project card and choose **Git 管理** to fetch, pull, push, track remote branches, preview merges, stage files, commit, browse history, and manage worktrees, stashes, tags, and remotes.
+- **[Worktree previews and guided merges](docs/project-overview.md#把多个需求合到一个版本)** let you test one reviewed commit or combine several branches in an isolated checkout. Check each card’s criteria and record the trial before approving it, or send it back for rework. Confirm each merge, then start the updated target. Each working directory has its own service controls and logs.
+- **Git Diff Drawer** supports split and unified views for the current run or the full workspace.
 - **Project Knowledge Base & Document Review**: Store Git-trackable long-term project memory under `.zephyr/knowledge/` with visual injection previews; browse Markdown docs read-only by default, or opt into review with inline line-referenced annotations that dispatch fixes straight to an agent.
 - **8 Swappable Local CLI Agent Adapters**: Plug **Claude Code, Codex, Command Code, Kimi Code, OpenCode, Pi, Antigravity (`agy`), and DeepSeek Harness** into the same project management workflow without losing task context or project memory; supports live model discovery and per-CLI default model & thinking effort.
 - **Multi-Agent Orchestration & Speedups**:
@@ -86,13 +91,13 @@ zephyr-kanban separates **read-only exploration** from **card-bound code executi
 
 | Entry Point | Scope & Default Mode | Best For |
 | --- | --- | --- |
-| **AI Assistant** (`⌘K` / `Ctrl+K`) | **Global drawer · Read-only by default** (board-wide or single project) | Brainstorming before creating a card, cross-project Q&A, `@`-referencing cards/docs, and turning conclusions into Requirement/Memo cards in one click |
+| **AI Assistant** (`⌘K` / `Ctrl+K`) | **Global drawer · Read-only by default** (board-wide or single project) | Brainstorming, cross-project Q&A, `@`-referencing cards/docs, saving memos and creating requirements |
 | **Task Session** (Card detail / Dock) | **Card-bound floating window · Read-write by default**, supports multi-window tiling & background minimize | Multi-turn coding on a specific card/project with execution logs, token/speed metrics, diff follow-ups, and `.zephyr/knowledge/` memory writes |
 
 - **What you can ask the AI Assistant**:
   - Cross-project comparison: *"Compare auth handling across `api` and `cli` — what can be extracted into a shared module?"*
   - Design review with `@card` & `@doc`: *"Does this webhook retry design risk thundering herds on HTTP 429? Help complete the acceptance criteria."*
-  - One-click card creation: click **Convert to Requirement / Memo** directly under any reply to drop structured cards into the Backlog.
+  - Choose **Save as memo** under a reply to keep it in the separate [memo workspace](docs/board.md#独立备忘). Open Memos from the toolbar for the sidebar, full page, or quick capture. Convert a memo to a requirement or work goal when you want it on the board. The original text and checklist stay available.
 - **What you can do in a Task Session**:
   - Plan-then-code loop: *"Inspect the module and propose a change plan first"* → follow up in the same session with *"Go with option B and add unit tests."*
   - Quick follow-up after Diff review: *"Edge cases for empty input and timeouts are missing — please add them."*
