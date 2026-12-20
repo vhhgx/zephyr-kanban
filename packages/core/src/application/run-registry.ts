@@ -12,6 +12,7 @@ interface Row {
   status: Status
   outcome: string | null
   plan: string | null
+  started_at: number
   ended_at: number | null
   error: string | null
 }
@@ -53,10 +54,10 @@ export class RunRegistry {
     return Number(
       this.db
         .prepare(
-          'SELECT coalesce(sum(ended_at-started_at),0) FROM collaboration_runs WHERE card_id=? AND started_at>=? AND ended_at IS NOT NULL',
+          'SELECT coalesce(sum(max(0,coalesce(ended_at,?)-started_at)),0) FROM collaboration_runs WHERE card_id=? AND started_at>=?',
         )
         .pluck()
-        .get(cardId, since),
+        .get(this.now(), cardId, since),
     )
   }
 

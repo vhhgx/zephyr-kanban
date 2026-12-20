@@ -1,3 +1,4 @@
+import { requireDevelopmentCard } from '../domain/card.js'
 import type { KanbanDatabase } from '../storage/database.js'
 import type { KanbanRepository } from '../storage/repositories.js'
 import type { Card } from '../domain/card.js'
@@ -15,7 +16,9 @@ export type Phase =
   | 'blocked'
   | 'verified'
   | 'in_acceptance'
+  | 'reworking'
   | 'rejected'
+  | 'awaiting_merge'
   | 'merging'
   | 'merged'
   | 'cancelled'
@@ -27,7 +30,13 @@ export type Reason =
   | 'answer_timeout'
   | 'protocol_error'
   | 'locate_failed'
+  | 'scope_limit'
   | 'environment'
+  | 'write_permission'
+  | 'review_modified'
+  | 'no_changes'
+  | 'no_checks'
+  | 'timeout'
 export interface Criterion {
   id: string
   type: 'manual' | 'command' | 'ui' | 'api' | 'equivalence' | 'metric' | 'permission'
@@ -41,6 +50,8 @@ export interface Step {
   role: 'backend' | 'frontend' | 'docs' | 'test'
   instruction: string
   scope: string[]
+  /** 多个测试都导入同一模块时，只在实际修改后按策略纳入范围。 */
+  testCandidates?: string[]
   dependsOn: string[]
   adapter: string
   model?: string
@@ -53,6 +64,7 @@ export interface Plan {
   base: string
   steps: Step[]
   risks: string[]
+  sensitiveFiles?: string[]
   contract: unknown
 }
 export interface Flow {
@@ -61,11 +73,14 @@ export interface Flow {
   group?: string
   plan?: Plan
   approved?: boolean
+  /** 旧计划获得审批后，实际检出版本上的相关文件已有变化。 */
+  approvalStale?: boolean
   note?: string
   reason?: Reason
   refs?: string[]
   answer?: string
   question?: string
+  pendingVerification?: { step: string; base: string; tasks: import('./verification-policy.js').TargetedCheck[] }
   suggestion?: { adapter: string; rule: string }
   repairOf?: string
   repairs?: number
@@ -74,6 +89,8 @@ export interface Flow {
   branch?: string
   target?: string
   inPlace?: boolean
+  /** 明确选择当前分支时只记住名称用于校验，不作为待合并的验收分支。 */
+  directBranch?: string
   featureBranch?: string
   requiresAcceptance?: boolean
   attempts?: number
@@ -81,16 +98,38 @@ export interface Flow {
   owner?: string
   head?: string
   approvedHead?: string
+  mergeChoice?: import('./git/delivery.js').MergeChoice
   pendingL3?: boolean
+  manualChecks?: boolean
+  reworkSteps?: string[]
+  resumeRequested?: boolean
+  /** 本轮与累计运行时间独立于等待用户答复的时长。 */
+  roundStarted?: number
+  checkpoint?: { head: string; files: Record<string, string>; done: string[]; input: string; writes: string[] }
+  deferredCheck?: { targets: string[]; failure: string; files: string[] }
   appliedCodemod?: { hash: string; files: string[]; fingerprints: Record<string, string> }
   writeBase?: string
   writeScope?: string[]
+  /** 本卡各步骤已经动过的文件，串行批次调度时供其他卡避让。 */
+  pendingFiles?: string[]
+  /** 同一目录的其他暂停项留下了失败测试。保留本卡进度，待其验证通过后再验收。 */
+  waitingForTests?: { owners: string[]; files: string[] }
+  /** 上次只因文件范围失败的批次，重试时先核对已有交付。 */
+  scopeRetryGroup?: string
+  /** 已审批计划出现额外文件时，等用户核对后再更新实际写入范围。 */
+  scopeReview?: string
+  retryAdapter?: string
   integratedHead?: string
   feedback?: string
   started?: number
   failures?: string[]
   sessions?: Record<string, { session: string; cwd: string; adapter: string }>
 }
+// 旧版会把工作区写入失败保存成待回答。只识别实际写入故障，避免误吞业务问题。
+export function writePermissionFailure(text: string): boolean {
+  return /approval request failed|read-only file system|(?:apply_patch|写入|编辑文件|补丁).{0,45}(?:未获批准|权限不足|权限被拒绝|permission denied|EACCES|EROFS)|(?:当前.{0,12}只读|没有写入权限|无法写入项目文件).{0,60}(?:补丁|写入|写权限|重试)/i.test(text)
+}
+
 export interface Part {
   title: string
   body: string
@@ -152,6 +191,7 @@ export class CollaborationStore {
   card(id: string) {
     const card = this.repo.getCard(id)
     invariant(card && card.archivedAt === null, 'not_found', '卡片不存在或已归档')
+    requireDevelopmentCard(card)
     return card
   }
 
@@ -236,6 +276,7 @@ export class CollaborationStore {
     return (
       this.db.prepare('SELECT * FROM collaboration_artifacts WHERE card_id=? ORDER BY id DESC LIMIT 200').all(id) as {
         id: number
+        group_id: string | null
         kind: string
         payload: string
         created_at: number
@@ -243,11 +284,20 @@ export class CollaborationStore {
     ).map((x) => ({ ...x, payload: JSON.parse(x.payload) as unknown }))
   }
 
-  latest<T>(id: string, kind: string): T | undefined {
+  isWriteBlocked(id: string, state: Flow): boolean {
+    if (state.phase === 'blocked') return state.reason === 'write_permission'
+    if (state.phase !== 'awaiting_answer') return false
+    // 旧版把实现错误存成了问题。只迁移原始记录匹配的实现问题，保留需求决策和选项。
+    const q = this.latest<{ kind: string; question: string; options: string[] }>(id, 'QUESTION')
+    return q?.kind === 'implementation' && typeof q.question === 'string' && Array.isArray(q.options) &&
+      [q.question, ...q.options].join('\n') === state.question && writePermissionFailure(q.question)
+  }
+
+  latest<T>(id: string, kind: string, group?: string): T | undefined {
     const data = this.db
-      .prepare('SELECT payload FROM collaboration_artifacts WHERE card_id=? AND kind=? ORDER BY id DESC LIMIT 1')
+      .prepare('SELECT payload FROM collaboration_artifacts WHERE card_id=? AND kind=? AND (? IS NULL OR group_id=?) ORDER BY id DESC LIMIT 1')
       .pluck()
-      .get(id, kind)
+      .get(id, kind, group ?? null, group ?? null)
     return typeof data === 'string' ? (JSON.parse(data) as T) : undefined
   }
 
@@ -408,7 +458,7 @@ export class CollaborationStore {
       return { card: this.card(main.id), criteria: items, dependencies: this.deps(main.id) }
     })
     this.emit(edit.primaryId)
-    if (result.card.columnKey === 'dev') this.wake?.(result.card.projectId)
+    if (result.card.columnKey === 'dev' && result.card.projectId) this.wake?.(result.card.projectId)
     return result
   }
 

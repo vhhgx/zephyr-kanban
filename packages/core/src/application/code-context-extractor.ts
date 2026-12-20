@@ -30,6 +30,23 @@ function isInsideRoot(root: string, candidate: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
 }
 
+/** 来源文档默认仅供参考。只有验收明确要求更新、且能唯一确定仓库内的审计文档时才加入计划。 */
+export function requestedAuditDocument(root: string, body: string, criteria: string): string | undefined {
+  const update = /(?:更新|同步|修订|回填|标记)(?:该|本次|原)?审[查计](?:文档|报告|清单)/
+  if (!root || !update.test(criteria) || /(?:不|勿|禁止|无需|仅供参考|只读)[^，,。；;\n]{0,24}审[查计](?:文档|报告|清单)/.test(criteria)) return
+  const docs = new Set<string>()
+  for (const [, path] of (body + '\n' + criteria).matchAll(/`((?:[\p{L}\p{N}_@-]+\/)*docs\/(?:[\p{L}\p{N}_@-]+\/)*[\p{L}\p{N}_.-]+\.md)`/gu)) {
+    if (path && /审计|审查|audit|review/i.test(path)) docs.add(path)
+  }
+  const [path] = docs
+  if (docs.size !== 1 || !path || path.split('/').includes('node_modules')) return
+  try {
+    const candidate = resolve(realpathSync(root), path)
+    if (realpathSync(candidate) === candidate && statSync(candidate).isFile()) return path
+  } catch { /* 缺失或不可读的文件不能作为写入目标。 */ }
+  return undefined
+}
+
 /** 从卡片标题/正文/指令中提取仓库内真实存在的相对文件路径（去重、限流、防越界）。 */
 export function extractReferencedFilePaths(repoRoot: string, text: string, limit = MAX_FILES): readonly string[] {
   if (!repoRoot || !text) return []

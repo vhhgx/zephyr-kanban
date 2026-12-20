@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createKanbanCore } from '../src/index.js'
-import { extractCodeContextBrief, extractReferencedFilePaths } from '../src/application/code-context-extractor.js'
+import { extractCodeContextBrief, extractReferencedFilePaths, requestedAuditDocument } from '../src/application/code-context-extractor.js'
 import type { AgentAdapter, AgentContext, AgentEventHandler, AgentSessionHandle, AgentTask } from '../src/domain/agent.js'
 
 const dirs: string[] = []
@@ -12,6 +12,25 @@ afterEach(() => {
 })
 
 describe('code-context-extractor and orchestration speedups', () => {
+  it('requires an unambiguous, explicitly requested audit update under docs', () => {
+    const root = mkdtempSync(join(tmpdir(), 'zephyr-audit-doc-'))
+    dirs.push(root)
+    mkdirSync(join(root, 'docs'))
+    const name = 'docs/api-接口盘点与问题审计.md'
+    const source = '来源 `' + name + '` · BUG-04'
+    const update = '补充回归测试，更新审计文档中 BUG-04 的状态。'
+    writeFileSync(join(root, name), '# 本次审计')
+    expect(requestedAuditDocument(root, source, update)).toBe(name)
+    for (const criteria of ['参考审计文档。', '不更新审计文档', '禁止自动更新审计文档', '无需更新审计文档。']) {
+      expect(requestedAuditDocument(root, source, criteria)).toBeUndefined()
+    }
+    for (const body of [source + ' `docs/other-audit.md`', '`docs/不存在的审计.md`', '`../docs/审计.md`', '`.zephyr/docs/审计.md`']) {
+      expect(requestedAuditDocument(root, body, update)).toBeUndefined()
+    }
+    symlinkSync(name.slice(5), join(root, 'docs/audit-link.md'))
+    expect(requestedAuditDocument(root, '`docs/audit-link.md`', update)).toBeUndefined()
+  })
+
   it('extracts numbered code slices and symbol index for large files while blocking path traversal', () => {
     const root = mkdtempSync(join(tmpdir(), 'zephyr-ctx-'))
     dirs.push(root)

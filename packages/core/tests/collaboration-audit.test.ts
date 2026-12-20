@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { recordTestTrial } from './trial-helpers.js'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -94,6 +95,7 @@ function fixture(
     })
   const acceptance = (card: Card) => core.repository.findCardsBySource(card.id, 'acceptance')[0]
   const approve = async (card: Card, key: string) => {
+    await recordTestTrial(core.workflow,acceptance(card)!.id)
     core.workflow.approve(acceptance(card)!.id, key)
     await core.workflow.waitForIdle()
   }
@@ -388,8 +390,14 @@ it('F5 blocks a candidate missing a task commit even after renewed acceptance', 
   await start(parent, 'task')
   await core.workflow.waitForIdle()
   const branch = state(parent)!.branch!
-  // Build a separate candidate containing neither task and point the acceptance branch to it.
-  git(path, 'update-ref', 'refs/heads/' + branch, head(path, 'main'), state(parent)!.head!)
+  // Change the tip after the trial and approval checks, to exercise the
+  // independent merge-time guard even for an already accepted candidate.
+  const engine = core.workflow.collaboration
+  const merge = engine.merge.bind(engine)
+  vi.spyOn(engine,'merge').mockImplementationOnce((...args) => {
+    git(path, 'update-ref', 'refs/heads/' + branch, head(path, 'main'), state(parent)!.head!)
+    return merge(...args)
+  })
   await approve(parent, 'stale')
   expect(acceptance(parent)?.columnKey).toBe('test')
   await approve(parent, 'renewed')

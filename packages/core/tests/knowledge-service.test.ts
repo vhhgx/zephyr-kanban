@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createKanbanCore } from '../src/index.js'
+import { createKanbanCore, knowledgeProposalText } from '../src/index.js'
 
 const directories: string[] = []
 
@@ -11,6 +11,31 @@ afterEach(() => {
 })
 
 describe('KnowledgeService', () => {
+  it('restores legacy checkbox-wrapped proposals only if the target and addition agree with the diff', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-legacy-knowledge-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:')
+    try {
+      const project = core.projects.create({ name: 'Legacy', path: directory })
+      const result = core.knowledge.memoryWrite(project.id, {
+        type: 'convention', targetFile: 'CONVENTIONS.md', title: '测试约定', content: '只在隔离库运行测试。',
+      })
+      if (result.status !== 'proposed') throw new Error('proposal expected')
+      const original = core.repository.getCard(result.reviewCardId)!.body
+      const boxed = original.split('\n').filter(Boolean).map(line => '- [ ] ' + line).join('\n')
+      expect(knowledgeProposalText(original)).toBe(original)
+      expect(knowledgeProposalText(boxed)).toBe(original)
+      expect(knowledgeProposalText(boxed + '不同')).toBe(boxed + '不同')
+      const wrong = boxed.replace('Target: CONVENTIONS.md', 'Target: UI-SPEC.md')
+      expect(knowledgeProposalText(wrong)).toBe(wrong)
+      core.cards.update(result.reviewCardId, { body: wrong })
+      expect(() => core.knowledge.applyProposal(result.reviewCardId)).toThrow('malformed')
+      core.cards.update(result.reviewCardId, { body: boxed })
+      expect(core.knowledge.applyProposal(result.reviewCardId)).toMatchObject({ status: 'appended' })
+      expect(core.knowledge.read(project.id, 'CONVENTIONS.md')).toContain('## 测试约定\n\n只在隔离库运行测试。')
+      expect(core.repository.getCard(result.reviewCardId)?.body).toBe(boxed)
+    } finally { core.close() }
+  })
   it('keeps a manually disabled injection flag across reindex and refuses INDEX injection', () => {
     const directory = mkdtempSync(join(tmpdir(), 'zephyr-knowledge-inject-'))
     directories.push(directory)

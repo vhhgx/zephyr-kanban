@@ -18,7 +18,7 @@ import {
   type Template,
 } from '@zephyr-kanban/core'
 import type { FastifyInstance } from 'fastify'
-import { isPrivilegedRequest } from '../permissions.js'
+import { assertPermissionModeAllowed, isPrivilegedRequest } from '../permissions.js'
 
 interface Params {
   id: string
@@ -120,6 +120,18 @@ export function registerCollaborationRoutes(server: FastifyInstance, core: Kanba
     return item
   }
   const prefix = '/api/v1/collaboration'
+  server.get<{ Querystring: Scope }>(prefix + '/config', async req => {
+    const { project: id, card } = req.query
+    if (id) project(id)
+    if (card) invariant(store.card(card).projectId === id, 'validation', '项目不匹配')
+    return config.get(id, card)
+  })
+  server.patch<{ Body: Partial<Config> }>(prefix + '/config', async req => {
+    invariant(isPrivilegedRequest(req), 'forbidden', '请在本机或以管理员身份设置全局策略')
+    invariant(req.body && typeof req.body === 'object' && !Array.isArray(req.body), 'validation', '无效设置')
+    const overrides = JSON.parse(core.repository.getSetting('collaboration:global') ?? '{}')
+    return config.save(undefined, undefined, { ...overrides, ...req.body })
+  })
   server.get<{ Querystring: Scope }>(prefix, async (req) => {
     const id = req.query.project
     const card = req.query.card
@@ -133,11 +145,14 @@ export function registerCollaborationRoutes(server: FastifyInstance, core: Kanba
           .pluck()
           .all(id) as string[])
       : []
+    const states = id ? store.states(id) : {}
     return {
       config: config.get(id, card),
       overrides: JSON.parse(core.repository.getSetting('collaboration:' + (card ?? id ?? 'global')) ?? '{}'),
       adapters: core.workflow.capabilityMatrix(),
-      states: id ? store.states(id) : {},
+      states,
+      timings: Object.fromEntries(ids.filter(key => states[key]?.started !== undefined)
+        .map(key => [key, core.workflow.executionBudget(key)])),
       slots: id ? pool.list(id) : [],
       cards: ids.map((key) => {
         const c = store.card(key)
@@ -300,7 +315,7 @@ export function registerCollaborationRoutes(server: FastifyInstance, core: Kanba
       return { cards: tasks }
     },
   )
-  server.post<{ Params: { action: Control }; Body: { ids: string[]; text?: string; steps?: Step[] } }>(
+  server.post<{ Params: { action: Control }; Body: { ids: string[]; text?: string; steps?: Step[]; expectedSince?: number; expectedPlans?: Record<string, number>; adapterType?: string; permissionMode?: string } }>(
     prefix + '/:action',
     async (req) => {
       const action = req.params.action
@@ -324,6 +339,26 @@ export function registerCollaborationRoutes(server: FastifyInstance, core: Kanba
         'conflict',
         '只能批量批准待审批计划',
       )
+      if (req.body.expectedPlans !== undefined && ['approve', 'reject', 'solo'].includes(action)) {
+        const expected = req.body.expectedPlans
+        invariant(expected && ids.every(id => {
+          const state = store.state(id)
+          return state?.phase === 'awaiting_approval' && state.since === expected[id]
+        }), 'conflict', '计划已更新，请刷新后重新确认')
+      }
+      if (action === 'retry' && (req.body.adapterType !== undefined || req.body.permissionMode !== undefined)) {
+        const { adapterType, permissionMode, expectedSince } = req.body
+        invariant(typeof adapterType === 'string' && adapterType.trim() && typeof permissionMode === 'string' &&
+          permissionMode.trim() && typeof expectedSince === 'number', 'validation', '请提供 Agent、权限和阻塞时间')
+        assertPermissionModeAllowed(req, permissionMode.trim(), adapterType.trim())
+        core.workflow.retryWrite(ids[0]!, expectedSince, adapterType.trim(), permissionMode.trim())
+        return { ids }
+      }
+      if (action === 'answer' && req.body.expectedSince !== undefined) {
+        const state = store.state(ids[0]!)
+        invariant(state?.phase === 'awaiting_answer' && state.since === req.body.expectedSince,
+          'conflict', '问题已更新，请重新确认后回答')
+      }
       for (const id of ids) core.workflow.collaboration.act(id, action, req.body.text, req.body.steps)
       return { ids }
     },

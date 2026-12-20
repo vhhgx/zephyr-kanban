@@ -1,9 +1,11 @@
+import { cardProjectId } from '../domain/card.js'
 import { lstatSync, realpathSync, appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DomainError, invariant } from '../domain/errors.js'
 import {
   KNOWLEDGE_FILES,
+  knowledgeProposalText,
   type ContextPackage,
   type KnowledgeEntry,
   type KnowledgeFile,
@@ -179,6 +181,17 @@ export class KnowledgeService {
     return this.repository.listKnowledgeEntries(projectId)
   }
 
+  /** 仅控制审查流程附带的概览提案。手动提交的知识修改仍各自独立。 */
+  proposeReviewOverview(projectId: string, title: string, overview: string, policy: 'when-clear' | 'each' | 'off') {
+    if (policy === 'off') return
+    if (policy === 'when-clear' && this.repository.getBoard(projectId)?.cards.some(card =>
+      card.reviewKind === 'knowledge_change' && card.columnKey === 'review' && !card.archivedAt &&
+      knowledgeProposalText(card.body).startsWith('Target: OVERVIEW.md\n'))) return
+    this.memoryWrite(projectId, {
+      type: 'finding', targetFile: 'OVERVIEW.md', title, content: Array.from(overview).slice(0, 500).join(''),
+    })
+  }
+
   memoryWrite(projectId: string, request: MemoryWriteRequest): MemoryWriteResult {
     this.validateMemoryWrite(request)
     this.initialize(projectId)
@@ -234,23 +247,24 @@ export class KnowledgeService {
     const card = this.repository.getCard(cardId)
     if (card === null) throw new DomainError('not_found', 'Review card not found', { cardId })
     invariant(card.reviewKind === 'knowledge_change', 'validation', 'Card is not a knowledge review')
-    const targetMatch = /^Target: (.+)$/m.exec(card.body)
-    const contentMatch = /\nProposed addition:\n([\s\S]+)$/.exec(card.body)
+    const body = knowledgeProposalText(card.body)
+    const targetMatch = /^Target: (.+)$/m.exec(body)
+    const contentMatch = /\nProposed addition:\n([\s\S]+)$/.exec(body)
     invariant(targetMatch !== null && contentMatch !== null, 'validation', 'Knowledge proposal is malformed')
     const target = targetMatch[1]!.trim()
     this.assertKnowledgeFile(target)
     invariant(target !== 'INDEX.md', 'validation', 'Knowledge proposal target is invalid')
     const targetFile = target
-    const project = this.requireProject(card.projectId)
-    const current = this.read(card.projectId, targetFile)
+    const project = this.requireProject(cardProjectId(card))
+    const current = this.read(cardProjectId(card), targetFile)
     const extracted = contentMatch[1]!.trim()
     invariant(extracted.length > 0, 'validation', 'Knowledge proposal content is empty')
     invariant(Array.from(extracted).length <= 4_096, 'validation', 'Knowledge proposal content must not exceed 4096 characters')
     const addition = `\n${extracted}\n`
     if (current.includes(extracted)) return { status: 'duplicate', file: targetFile }
     appendFileSync(join(project.knowledgeDirectory, targetFile), addition, 'utf8')
-    this.archiveIfNeeded(card.projectId, targetFile)
-    this.reindex(card.projectId)
+    this.archiveIfNeeded(cardProjectId(card), targetFile)
+    this.reindex(cardProjectId(card))
     return { status: 'appended', file: targetFile }
   }
 
@@ -258,7 +272,7 @@ export class KnowledgeService {
     const card = this.repository.getCard(cardId)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId })
     const scoped=this.repository.projectForCard(card)
-    const { stablePrefix } = this.injectionPreview(card.projectId, readOnly, scoped.repoId && scoped.repoId!==card.projectId ? scoped : undefined)
+    const { stablePrefix } = this.injectionPreview(cardProjectId(card), readOnly, scoped.repoId && scoped.repoId!==cardProjectId(card) ? scoped : undefined)
     const comments = this.repository.listComments(card.id)
     const checklist = this.repository.listChecklistItems(card.id)
     const executions = this.repository.listExecutions(card.id)
