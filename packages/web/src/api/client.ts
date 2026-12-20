@@ -1,7 +1,16 @@
 import { uuid } from '../uuid.ts'
 import type {
   BoardSnapshot,
+  DeliveryPlan,
+  TrialInput,
+  TrialReceipt,
+  MergeChoice,
+  Flow,
+  Step,
+  Plan,
   GlobalBoardSnapshot,
+  MemoNotice,
+  ReviewFixRequest,
   Card,
   CardTreeNode,
   CardType,
@@ -27,6 +36,10 @@ import type {
   DocumentRoot,
   RequirementSession,
   RequirementSessionMessage,
+  SessionFeatureInput,
+  SessionFeatureLink,
+  SessionFeaturePreview,
+  SessionSnapshot,
   Transition,
   GitInfo,
   GitDiffFilePatch,
@@ -36,9 +49,37 @@ import type {
 
 export type { RequirementSession, RequirementSessionMessage }
 
+export interface PendingPlan {
+  readonly since: number
+  readonly mode: Plan['mode']
+  readonly steps: readonly Step[]
+  readonly sensitiveFiles?: readonly string[]
+  readonly extraFiles?: readonly string[]
+  readonly branch?: string | undefined
+  readonly workspace: string
+}
+
+export type PlanDecision =
+  | { action: 'approve'; steps?: Step[] }
+  | { action: 'reject'; text: string }
+  | { action: 'solo' }
+
 export interface CardDetail {
+  readonly sourceMemo?: MemoNotice | null
+  readonly pendingPlan?: PendingPlan | null
+  readonly canAssign?: boolean
+  readonly canSetScope?: boolean
   readonly moduleProgress?: ReturnType<import('@zephyr-kanban/core').KanbanCore['system']['summary']>
   readonly card: Card
+  readonly collaborationState?: {
+    readonly phase: NonNullable<Card['phase']>
+    readonly manualChecks?: boolean
+    readonly since?: number
+    readonly question?: string
+    readonly options?: readonly string[]
+    readonly note: string | null
+    readonly reason: string | null
+  } | null
   readonly comments: readonly Comment[]
   readonly executions: readonly Execution[]
   readonly checklist: readonly ChecklistItem[]
@@ -81,10 +122,12 @@ export interface ApprovalNotification {
   readonly projectId: string
   readonly projectName: string
   readonly card: Card
-  readonly kind: 'review' | 'acceptance'
+  readonly kind: 'review' | 'acceptance' | 'plan'
 }
 
 export interface ManagedWorktree {
+  readonly repoId: string
+  readonly repoName: string
   readonly projectId: string
   readonly projectName: string
   readonly projectPath: string
@@ -106,7 +149,7 @@ export interface GitBranch {
 }
 
 export interface ProjectWorktree {
-  readonly cardId: string
+  readonly cardId: string | null
   readonly cardTitle: string
   readonly branch: string
   readonly worktreePath: string | null
@@ -114,6 +157,8 @@ export interface ProjectWorktree {
 }
 
 export interface RuntimeAdapter {
+  readonly supportsBoardAnalysis?: boolean
+  readonly supportsAssistantMemory?: boolean
   readonly type: string
   readonly permissionModes: readonly string[]
   readonly defaultPermissionMode: string | null
@@ -124,6 +169,7 @@ export interface RuntimeAdapter {
 
 export interface RuntimeInfo {
   readonly defaultAdapter: string
+  readonly assistantMemoryIsolation?: boolean
   readonly adapters: readonly RuntimeAdapter[]
 }
 
@@ -276,8 +322,22 @@ export const api = {
     })).project
   },
 
+  async boardAction(card: Card, action: import('@zephyr-kanban/core').BoardAction, adapterType?: string) {
+    return request<import('@zephyr-kanban/core').BoardActionResult>(`/api/v1/cards/${encodeURIComponent(card.id)}/board-action`, {
+      method: 'POST', body: JSON.stringify({ action, expectedUpdatedAt: card.updatedAt, adapterType }),
+    })
+  },
+
+  async assignProject(card: Card, projectId: string | null): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(card.id)}/project`, {
+      method: 'PUT', body: JSON.stringify({ projectId, expectedUpdatedAt: card.updatedAt }),
+    })).card
+  },
+
   async createCard(input: {
-    projectId: string
+    repoScope?: readonly string[]
+    projectId: string | null
+    mode?: 'development' | 'work'
     type: Exclude<CardType, 'project'>
     title: string
     body?: string
@@ -298,6 +358,8 @@ export const api = {
   },
 
   async updateCard(cardId: string, input: {
+    repoScope?: readonly string[]
+    expectedUpdatedAt?: number
     title?: string
     body?: string
     acceptanceCriteria?: string
@@ -356,6 +418,12 @@ export const api = {
     })
   },
 
+  async startReviewFixes(projectId: string, input: ReviewFixRequest): Promise<Card> {
+    return (await request<{ card: Card }>(`/api/v1/projects/${encodeURIComponent(projectId)}/review-fixes`, {
+      method: 'POST', body: JSON.stringify(input),
+    })).card
+  },
+
   async reorderCard(cardId: string, beforeCardId?: string): Promise<Card> {
     return (await request<{ card: Card }>(`/api/v1/cards/${encodeURIComponent(cardId)}/reorder`, {
       method: 'POST',
@@ -377,7 +445,33 @@ export const api = {
   },
 
   async card(cardId: string): Promise<CardDetail> {
-    return await request<CardDetail>(`/api/v1/cards/${encodeURIComponent(cardId)}`)
+    const path = `/api/v1/cards/${encodeURIComponent(cardId)}`
+    const detail = await request<CardDetail>(path)
+    const state = detail.collaborationState
+    // 兼容正在跑任务、尚未重启的旧服务，仅为待审批卡读取缺少的计划。
+    if (state?.phase === 'awaiting_approval' && detail.card.type !== 'integration' &&
+        detail.card.projectId && detail.pendingPlan === undefined) {
+      const query = new URLSearchParams({ project: detail.card.projectId, card: cardId })
+      const legacy = await request<{ states: Record<string, Flow> }>(
+        '/api/v1/collaboration?' + query,
+      ).catch(() => null)
+      const flow = legacy?.states[cardId]
+      if (flow?.phase !== 'awaiting_approval' || !flow.plan ||
+          (state.since !== undefined && state.since !== flow.since)) return detail
+      return { ...detail, pendingPlan: {
+        since: flow.since, mode: flow.plan.mode, steps: flow.plan.steps,
+        branch: flow.directBranch ?? flow.branch,
+        workspace: flow.directBranch ? '当前分支' : flow.inPlace || !flow.branch ? '项目目录' : '工作树',
+      } }
+    }
+    if (state?.phase !== 'awaiting_answer' || state.options !== undefined) return detail
+    // 旧服务的 note 将问题和选项拼在一起。只使用与当前问题吻合的原始记录，保留多行问题。
+    type Artifact = { kind: string; payload: { question?: string; options?: string[] } }
+    const history = await request<{ artifacts: Artifact[] }>(path + '/artifacts').catch(() => null)
+    const pending = history?.artifacts.find(item => item.kind === 'QUESTION')?.payload
+    if (!pending?.question || !Array.isArray(pending.options) ||
+      [pending.question, ...pending.options].join('\n') !== state.note) return detail
+    return { ...detail, collaborationState: { ...state, question: pending.question, options: pending.options } }
   },
 
   async cardContext(cardId: string): Promise<ContextPreview> {
@@ -403,16 +497,18 @@ export const api = {
     return (await request<{ file: GitDiffFilePatch }>(`/api/v1/cards/${encodeURIComponent(cardId)}/git-diff?${params.toString()}`)).file
   },
 
-  async projectGitDiffSummary(projectId: string, options: { scope?: GitDiffScope; base?: string } = {}): Promise<{ cwd: string; summary: GitDiffSummary }> {
+  async projectGitDiffSummary(projectId: string, options: { scope?: GitDiffScope; base?: string; repoId?: string | undefined } = {}): Promise<{ cwd: string; summary: GitDiffSummary }> {
     const params = new URLSearchParams()
+    if (options.repoId) params.set('repoId', options.repoId)
     if (options.scope) params.set('scope', options.scope)
     if (options.base) params.set('base', options.base)
     const qs = params.toString()
     return await request<{ cwd: string; summary: GitDiffSummary }>(`/api/v1/projects/${encodeURIComponent(projectId)}/git-diff${qs ? `?${qs}` : ''}`)
   },
 
-  async projectGitDiffFile(projectId: string, file: string, options: { scope?: GitDiffScope; base?: string } = {}): Promise<GitDiffFilePatch> {
+  async projectGitDiffFile(projectId: string, file: string, options: { scope?: GitDiffScope; base?: string; repoId?: string | undefined } = {}): Promise<GitDiffFilePatch> {
     const params = new URLSearchParams({ file })
+    if (options.repoId) params.set('repoId', options.repoId)
     if (options.scope) params.set('scope', options.scope)
     if (options.base) params.set('base', options.base)
     return (await request<{ file: GitDiffFilePatch }>(`/api/v1/projects/${encodeURIComponent(projectId)}/git-diff?${params.toString()}`)).file
@@ -425,10 +521,32 @@ export const api = {
     })).comment
   },
 
-  async approve(cardId: string): Promise<void> {
+  async deliveryPlan(cardId: string, signal: AbortSignal): Promise<DeliveryPlan | null> {
+    return (await request<{ plan: DeliveryPlan | null }>('/api/v1/cards/' + encodeURIComponent(cardId) + '/delivery', { signal })).plan
+  },
+
+  async recordTrial(cardId: string, input: TrialInput): Promise<TrialReceipt> {
+    return (await request<{ receipt: TrialReceipt }>('/api/v1/cards/' + encodeURIComponent(cardId) + '/approve/trial', {
+      method: 'POST', body: JSON.stringify(input),
+    })).receipt
+  },
+
+  async reopenAcceptance(cardId: string, previousOid: string, sourceOid: string): Promise<void> {
+    await request('/api/v1/cards/' + encodeURIComponent(cardId) + '/approve/reopen', {
+      method: 'POST', body: JSON.stringify({ previousOid, sourceOid }),
+    })
+  },
+
+  async confirmMerge(cardId: string, merge: MergeChoice): Promise<void> {
+    await request('/api/v1/cards/' + encodeURIComponent(cardId) + '/approve/merge', {
+      method: 'POST', body: JSON.stringify({ merge }),
+    })
+  },
+
+  async approve(cardId: string, merge?: MergeChoice): Promise<void> {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ requestId: uuid() }),
+      body: JSON.stringify({ requestId: uuid(), merge }),
     })
   },
 
@@ -444,10 +562,10 @@ export const api = {
     })
   },
 
-  async reject(cardId: string, feedback: string): Promise<void> {
+  async reject(cardId: string, feedback: string, targetCardId?: string): Promise<void> {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/reject`, {
       method: 'POST',
-      body: JSON.stringify({ requestId: uuid(), feedback }),
+      body: JSON.stringify({ requestId: uuid(), feedback, targetCardId }),
     })
   },
 
@@ -460,6 +578,28 @@ export const api = {
 
   async stopCard(cardId: string): Promise<void> {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/stop`, { method: 'POST' })
+  },
+
+  async decidePlans(expectedPlans: Record<string, number>, decision: PlanDecision): Promise<void> {
+    const { action, ...payload } = decision
+    await request('/api/v1/collaboration/' + action, {
+      method: 'POST',
+      body: JSON.stringify({ ids: Object.keys(expectedPlans), expectedPlans, ...payload }),
+    })
+  },
+
+  async answerCard(cardId: string, text: string, expectedSince?: number): Promise<void> {
+    await request('/api/v1/collaboration/answer', {
+      method: 'POST',
+      body: JSON.stringify({ ids: [cardId], text, expectedSince }),
+    })
+  },
+
+  async retryBlockedCard(cardId: string, selection?: { adapterType: string; permissionMode: string; expectedSince: number }): Promise<void> {
+    await request('/api/v1/collaboration/retry', {
+      method: 'POST',
+      body: JSON.stringify({ ids: [cardId], ...selection }),
+    })
   },
 
   async cancelQueued(cardId: string): Promise<number> {
@@ -505,6 +645,10 @@ export const api = {
 
   async runtime(): Promise<RuntimeInfo> {
     return await request<RuntimeInfo>('/api/v1/runtime')
+  },
+
+  async checkAssistantMemory(adapterType: string): Promise<void> {
+    await request('/api/v1/runtime/assistant-memory?adapterType=' + encodeURIComponent(adapterType))
   },
 
   async adapterModels(type: string, refresh = false): Promise<AdapterModelsResult> {
@@ -561,8 +705,11 @@ export const api = {
     return (await request<{ output: string }>(`/api/v1/executions/${encodeURIComponent(executionId)}/output`)).output
   },
 
-  async gitInfo(projectId: string): Promise<GitInfo> {
-    return await request<GitInfo>(`/api/v1/projects/${encodeURIComponent(projectId)}/git-info`)
+  async gitInfo(projectId: string, repoId?: string, cardId?: string): Promise<GitInfo & { systemPlan?: boolean }> {
+    const query = new URLSearchParams()
+    if (repoId) query.set('repoId', repoId)
+    if (cardId) query.set('cardId', cardId)
+    return await request(`/api/v1/projects/${encodeURIComponent(projectId)}/git-info?${query}`)
   },
 
   async projectBranches(projectId: string): Promise<{ branches: readonly GitBranch[]; devBranch: string | null }> {
@@ -595,8 +742,8 @@ export const api = {
     await request(`/api/v1/cards/${encodeURIComponent(cardId)}/git-worktree`, { method: 'DELETE' })
   },
 
-  async projectWorktrees(projectId: string): Promise<readonly ProjectWorktree[]> {
-    return (await request<{ worktrees: ProjectWorktree[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/worktrees`)).worktrees
+  async projectWorktrees(projectId: string, cardId?: string): Promise<readonly ProjectWorktree[]> {
+    return (await request<{ worktrees: ProjectWorktree[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/worktrees${cardId ? '?cardId=' + encodeURIComponent(cardId) : ''}`)).worktrees
   },
 
   async attachWorktree(cardId: string, branch: string): Promise<Card> {
@@ -642,8 +789,19 @@ export const api = {
     return (await request<{ sessions: RequirementSession[] }>(`/api/v1/requirement-sessions${query}`)).sessions
   },
 
-  async getRequirementSession(id: string): Promise<{ session: RequirementSession; messages: readonly RequirementSessionMessage[]; running?: boolean }> {
+  async getRequirementSession(id: string): Promise<{ session: RequirementSession; messages: readonly RequirementSessionMessage[]; running?: boolean; turn?: SessionSnapshot | null }> {
     return await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}`)
+  },
+
+  async previewSessionFeatures(sessionId: string, messageId: string): Promise<SessionFeaturePreview> {
+    return request(`/api/v1/requirement-sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/features`)
+  },
+
+  async createSessionFeatures(sessionId: string, messageId: string, input: SessionFeatureInput): Promise<{
+    created: readonly Card[]; links: readonly SessionFeatureLink[]
+  }> {
+    return request(`/api/v1/requirement-sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/features`,
+      { method: 'POST', body: JSON.stringify(input) })
   },
 
   async updateRequirementSessionMeta(id: string, patch: { title?: string; projectId?: string | null }): Promise<RequirementSession> {
@@ -657,15 +815,28 @@ export const api = {
     await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
+  async uploadSessionImage(
+    id: string,
+    input: { readonly filename: string; readonly mimeType: string; readonly dataBase64: string },
+  ): Promise<Pick<ProjectAttachment, 'filename' | 'originalName'>> {
+    return (await request<{ attachment: Pick<ProjectAttachment, 'filename' | 'originalName'> }>(
+      `/api/v1/requirement-sessions/${encodeURIComponent(id)}/attachments`,
+      { method: 'POST', body: JSON.stringify(input) },
+    )).attachment
+  },
+
   async runRequirementSession(
     id: string,
     input: {
       content: string
+      reviewMessageId?: string
+      boardMode?: 'development' | 'work'
       adapterType?: string
       permissionMode?: string
       projectId?: string | null
       attachedCardIds?: readonly string[]
       attachedDocumentPaths?: readonly string[]
+      images?: readonly Pick<ProjectAttachment, 'filename' | 'originalName'>[]
     },
   ): Promise<{ session: RequirementSession; userMessage: RequirementSessionMessage; adapterType: string; permissionMode: string | null; running: true }> {
     return await request(`/api/v1/requirement-sessions/${encodeURIComponent(id)}/run`, {

@@ -15,6 +15,10 @@ export * from './application/document-review-service.js'
 export * from './application/environment-probe.js'
 export * from './application/execution-output-service.js'
 export * from './application/git-service.js'
+export * from './application/git/manager.js'
+export * from './application/git/overview.js'
+export { installArgs } from './application/verification-policy.js'
+export type { DeliveryPlan, MergeChoice, AcceptanceTrial, TrialReceipt } from './application/git/delivery.js'
 export * from './application/knowledge-service.js'
 export * from './application/project-layout.js'
 export * from './application/project-migration.js'
@@ -26,7 +30,12 @@ export * from './application/routing-service.js'
 export * from './application/orchestration-service.js'
 export * from './application/path-scope.js'
 export * from './contracts/board.js'
+export * from './contracts/launcher.js'
+export * from './contracts/trial.js'
+export { localEditsFingerprint } from './application/acceptance-trial.js'
 export * from './domain/card.js'
+export * from './domain/memo.js'
+export * from './application/memo-service.js'
 export * from './domain/agent.js'
 export * from './domain/auth.js'
 export * from './domain/column.js'
@@ -34,6 +43,7 @@ export * from './domain/errors.js'
 export * from './domain/document.js'
 export * from './domain/execution.js'
 export * from './domain/git.js'
+export * from './domain/git-manager.js'
 export * from './domain/knowledge.js'
 export * from './domain/project.js'
 export * from './domain/system.js'
@@ -46,6 +56,7 @@ export * from './storage/database.js'
 export * from './storage/repositories.js'
 
 import { CardService } from './application/card-service.js'
+import { MemoService } from './application/memo-service.js'
 import { AuthService, type AuthDependencies } from './application/auth-service.js'
 import { AuthMiddleware } from './application/auth-middleware.js'
 import { CommentService } from './application/comment-service.js'
@@ -69,6 +80,7 @@ export interface KanbanCore {
   readonly repository: SqliteKanbanRepository
   readonly projects: ProjectService
   readonly cards: CardService
+  readonly memos: MemoService
   readonly comments: CommentService
   readonly knowledge: KnowledgeService
   readonly documents: DocumentReviewService
@@ -129,6 +141,7 @@ export function createKanbanCore(filename: string, dependencies: CreateKanbanCor
     database,
     repository,
     projects: new ProjectService(repository, dependencies),
+    memos: new MemoService(database, cards, now, newId),
     cards,
     comments,
     knowledge,

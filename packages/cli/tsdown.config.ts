@@ -10,7 +10,7 @@ export default defineConfig({
   clean: true,
   platform: 'node',
   deps: {
-    alwaysBundle: ['@zephyr-kanban/core'],
+    alwaysBundle: ['@zephyr-kanban/core', '@babel/parser'],
     neverBundle: ['argon2'],
   },
 })
