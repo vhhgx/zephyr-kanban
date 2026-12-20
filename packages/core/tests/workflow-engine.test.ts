@@ -1,3 +1,4 @@
+import { recordTestTrial } from './trial-helpers.js'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -330,14 +331,48 @@ describe('WorkflowEngine', () => {
   it('reviews a project, updates the project card and creates defect cards', async () => {
     const { core, project } = fixture()
 
+    expect(core.projects.list()[0]?.lastReviewedAt).toBeUndefined()
     core.workflow.reviewProject(project.id, 'project-review')
     await core.workflow.waitForIdle()
+    expect(core.projects.globalBoard().projects[0]?.lastReviewedAt).toEqual(expect.any(Number))
 
     const board = core.projects.board(project.id)
     expect(board.cards.find(card => card.type === 'project')?.body).toBe('Atlas service overview')
     expect(board.cards).toContainEqual(expect.objectContaining({ type: 'bug', title: 'Unsafe cache', columnKey: 'ready' }))
     expect(board.cards).toContainEqual(expect.objectContaining({ reviewKind: 'knowledge_change', columnKey: 'review' }))
     core.close()
+  })
+
+  it('keeps one pending overview by default and respects project overrides without dropping review results', async () => {
+    const { core, project, adapter } = fixture()
+    const config = core.workflow.collaboration.config
+    const proposals = () => core.projects.board(project.id).cards.filter(card =>
+      card.reviewKind === 'knowledge_change' && card.columnKey === 'review')
+    const review = async (overview: string) => {
+      adapter.summaryOverride = '<<<PROJECT_REVIEW>>>' + JSON.stringify({ overview, bugs: [{ title: overview }] }) + '<<<END_PROJECT_REVIEW>>>'
+      core.workflow.reviewProject(project.id, 'review-' + overview)
+      await core.workflow.waitForIdle()
+      const board = core.projects.board(project.id)
+      expect(board.cards.find(c => c.type === 'project')?.body).toBe(overview)
+      expect(board.cards.some(c => c.type === 'bug' && c.title === overview)).toBe(true)
+    }
+    try {
+      await review('first')
+      const first = proposals()[0]!
+      await review('second')
+      expect(proposals()).toEqual([first])
+      config.save(undefined, undefined, { reviewOverview: 'off' })
+      config.save(project.id, undefined, { reviewOverview: 'each' })
+      await review('third')
+      expect(proposals()).toHaveLength(2)
+      config.save(project.id, undefined, {})
+      await review('fourth')
+      expect(proposals()).toHaveLength(2)
+      expect(core.knowledge.memoryWrite(project.id, { type: 'finding', title: 'manual', content: 'explicit', targetFile: 'OVERVIEW.md' }).status).toBe('proposed')
+      expect(proposals()).toHaveLength(3)
+      expect(proposals()).toContainEqual(first)
+      expect(core.knowledge.read(project.id, 'OVERVIEW.md')).not.toContain('explicit')
+    } finally { core.close() }
   })
 
   it('persists a stable structured scope for project review', async () => {
@@ -372,6 +407,7 @@ describe('WorkflowEngine', () => {
     expect(core.repository.getCard(projectCard.id)?.body).toBe(project.path)
     expect(core.repository.findCardsBySource(projectCard.id, 'bug')).toHaveLength(0)
     expect(core.repository.getTriggerByIdempotencyKey('failed-project-review')).toMatchObject({ status: 'failed' })
+    expect(core.projects.globalBoard().projects[0]?.lastReviewedAt).toBeUndefined()
     expect(core.workflow.executions(projectCard.id)[0]).toMatchObject({ status: 'failed', exitCode: 2 })
     core.close()
   })
@@ -383,14 +419,77 @@ describe('WorkflowEngine', () => {
     await core.workflow.waitForIdle()
     const acceptance = core.repository.findCardsBySource(task.id, 'acceptance')[0]!
 
+    await recordTestTrial(core.workflow, acceptance.id)
     core.workflow.approve(acceptance.id, 'accept')
 
     // 功能卡进待发布；验收卡是流程脚手架，通过即软归档，不再占用待发布列。
     expect(core.repository.getCard(task.id)?.columnKey).toBe('release')
     expect(core.repository.getCard(acceptance.id)?.archivedAt).not.toBeNull()
     // 结论沉淀到功能卡：动态 + 评论各一条，读单卡即可看到完整链路。
-    expect(core.repository.listCardChanges(task.id).some(change => change.action === 'acceptance.passed')).toBe(true)
+    expect(core.repository.listCardChanges(task.id, 'acceptance.passed')[0]?.after)
+      .toMatchObject({ acceptanceCardId:acceptance.id, method:'external' })
     expect(core.comments.list(task.id)[0]?.body).toContain('[验收通过]')
+    core.close()
+  })
+
+  it('invalidates trials on unversioned projects when content changes, including same-size writes', async () => {
+    const { core, project } = fixture()
+    const file = join(project.path, 'page.html')
+    writeFileSync(file,'draft')
+    const task = core.cards.create({ projectId: project.id, type:'bug', title:'Fix link', columnKey:'test' })
+    const { id } = core.cards.create({ projectId:project.id, sourceCardId:task.id, type:'acceptance', title:'Test link' })
+    const trial = async () => (await core.workflow.deliveryPlan(id))!.trial!
+    expect(await trial()).toMatchObject({ mode:'direct', branch:null, head:null, path:project.path })
+    await recordTestTrial(core.workflow,id)
+    expect((await trial()).receipt).toBeDefined()
+    writeFileSync(file,'final')
+    expect((await trial()).receipt).toBeUndefined()
+    expect(() => core.workflow.approve(id,'stale')).toThrow(/试用/)
+    core.close()
+  })
+
+  it('uses local edits from the original worktree and falls back to the source commit only after removal', async () => {
+    const { core, project } = fixture()
+    const cwd = project.path
+    execSync('git init -b main && git -c user.email=test@example.com -c user.name=test commit --allow-empty -m init', { cwd, stdio:'ignore' })
+    const task = core.cards.create({ projectId:project.id, type:'bug', title:'Fix UI', columnKey:'test' })
+    const { id } = core.cards.create({ projectId:project.id, sourceCardId:task.id, type:'acceptance', title:'Test UI' })
+    const tree = join(cwd,'.zephyr','worktrees','old')
+    execSync('git worktree add -b old .zephyr/worktrees/old main', { cwd, stdio:'ignore' })
+    core.repository.setCardGitBranch(task.id,'old',1001)
+    core.repository.setCardWorktreePath(task.id,tree,1002)
+    const trial = async () => (await core.workflow.deliveryPlan(id))!.trial!
+    const first = await trial()
+    expect(first).toMatchObject({ mode:'worktree', branch:'old', path:tree })
+    await recordTestTrial(core.workflow,id)
+    const draft = join(tree,'draft.txt')
+    writeFileSync(draft,'draft')
+    expect((await trial()).receipt).toBeUndefined()
+    rmSync(draft)
+    execSync('git worktree remove .zephyr/worktrees/old', { cwd, stdio:'ignore' })
+    expect(await trial()).toMatchObject({ mode:'branch', branch:'old', head:first.head })
+    expect((await trial()).receipt).toBeUndefined()
+    execSync('git init -b old .zephyr/worktrees/old', { cwd, stdio:'ignore' })
+    await expect(trial()).rejects.toThrow(/核对工作树/)
+    core.close()
+  })
+
+  it('only routes a source in test to its acceptance, including manual moves without orchestration', async () => {
+    const { core, project } = fixture()
+    const source = core.cards.create({ projectId: project.id, type:'bug', title:'Manual fix', columnKey:'dev' })
+    await core.workflow.move(source.id, { toColumnKey:'test', requestId:'test' })
+    await core.workflow.waitForIdle()
+    const review = core.repository.findCardsBySource(source.id, 'acceptance')[0]!
+    const link = () => core.repository.overviewCards(project.id).find(c => c.id === source.id)?.acceptanceId
+    expect(link()).toBe(review.id)
+    await core.workflow.move(source.id, { toColumnKey:'release', requestId:'release' })
+    expect(link()).toBeNull()
+    expect(core.repository.getCard(review.id)?.inactiveAcceptance).toBe(true)
+    await core.workflow.move(source.id, { toColumnKey:'test', requestId:'retest' })
+    expect(link()).toBe(review.id)
+    core.cards.archive(source.id)
+    expect(core.repository.getCard(review.id)?.inactiveAcceptance).toBe(true)
+    expect(() => core.workflow.approve(review.id, 'stale')).toThrow(/失效/)
     core.close()
   })
 
@@ -673,7 +772,9 @@ describe('WorkflowEngine', () => {
     await core.workflow.move(second.id, { toColumnKey: 'dev', requestId: 'dev-autocommit-on' })
     await core.workflow.waitForIdle()
     expect(gitLogCount(directory)).toBe(2)
-    expect(execSync('git status --porcelain', { cwd: directory, encoding: 'utf8' }).trim()).toBe('')
+    // 自动提交了 agent 的改动（implemented.txt），但 kanban 私有目录 .zephyr/ 保持未跟踪、不入提交。
+    expect(execSync('git status --porcelain', { cwd: directory, encoding: 'utf8' }).trim()).toBe('?? .zephyr/')
+    expect(execSync('git log --format=%s -1', { cwd: directory, encoding: 'utf8' }).trim()).toContain('Second change')
     core.close()
   })
 
@@ -944,6 +1045,7 @@ describe('WorkflowEngine', () => {
     execSync(`git -c user.email=test@example.com -c user.name=test add -A && git -c user.email=test@example.com -c user.name=test commit -m "feat: done"`, { cwd: worktreePath, stdio: 'ignore' })
 
     const acceptance = core.repository.findCardsBySource(task.id, 'acceptance')[0]!
+    await recordTestTrial(core.workflow, acceptance.id)
     core.workflow.approve(acceptance.id, 'approve-retention')
     await core.workflow.waitForIdle()
 
@@ -980,6 +1082,7 @@ describe('WorkflowEngine', () => {
     execSync('git -c user.email=test@example.com -c user.name=test commit -am "main"', { cwd: directory, stdio: 'ignore' })
 
     const acceptance = core.repository.findCardsBySource(task.id, 'acceptance')[0]!
+    await recordTestTrial(core.workflow, acceptance.id)
     core.workflow.approve(acceptance.id, 'approve-conflict')
     await core.workflow.waitForIdle()
 
@@ -1012,6 +1115,45 @@ describe('WorkflowEngine', () => {
     expect(alternate.runs).toBe(1)
     expect(core.workflow.executions(task.id)[0]?.status).toBe('succeeded')
     core.close()
+  })
+
+  it('develops a confirmed chat feature on demand, or just its tasks if split before launch', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'zephyr-chat-features-'))
+    directories.push(directory)
+    const core = createKanbanCore(':memory:', { defaultAdapter: 'fake' })
+    try {
+      const adapter = new FakeAdapter()
+      core.workflow.registerAdapter(adapter)
+      const project = core.projects.create({ name: 'Chat', path: directory })
+      core.knowledge.initialize(project.id)
+      const session = core.requirementSessions.create(project.id, '讨论')
+      const message = core.requirementSessions.addMessage(session.id, 'assistant', '1. 搜索\n2. 导出')
+      const { revision } = core.workflow.featureSource(session.id, message.id)
+      const { created } = core.workflow.createSessionFeatures(session.id, message.id, {
+        projectId: project.id, revision,
+        features: ['搜索', '导出'].map((title, i) => ({
+          key: 'row' + i, title, priority: 'none', body: '实现' + title, acceptanceCriteria: '验证' + title,
+        })),
+      })
+      const single = created[0]!, parent = created[1]!
+      const child = core.cards.create({ projectId: project.id, parentCardId: parent.id, type: 'task', title: '处理 CSV' })
+      expect(core.repository.listUnsettledTriggers()).toHaveLength(0)
+      const move = (id: string) => core.workflow.move(id, { toColumnKey: 'dev', gitIsolation: 'none', requestId: 'launch-' + id })
+      await move(single.id)
+      await core.workflow.waitForIdle()
+      expect(adapter.prompts[0]).toContain('实现搜索')
+      expect(adapter.prompts[0]).toContain('验证搜索')
+      expect(core.workflow.executions(single.id)[0]?.status).toBe('succeeded')
+      await move(parent.id)
+      await core.workflow.waitForIdle()
+      expect(core.workflow.executions(child.id)[0]?.status).toBe('succeeded')
+      expect(core.workflow.executions(parent.id)).toHaveLength(0)
+      await move(single.id)
+      await core.workflow.waitForIdle()
+      expect(adapter.cwds).toEqual([directory, directory])
+    } finally {
+      core.close()
+    }
   })
 
   it('batch-develops all feature tasks inside the feature worktree when the feature card moves to dev', async () => {
@@ -1379,6 +1521,7 @@ describe('WorkflowEngine', () => {
     const acceptance = core.repository.findCardsBySource(card.id, 'acceptance')[0]!
     expect(acceptance.columnKey).toBe('test')
 
+    await recordTestTrial(core.workflow, acceptance.id)
     const first = core.workflow.approve(acceptance.id, 'approve-once')
     expect(first.replayed).toBe(false)
     const second = core.workflow.approve(acceptance.id, 'approve-once')

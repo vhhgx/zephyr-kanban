@@ -4,21 +4,28 @@ import {
   COLUMN_KEYS,
   DomainError,
   GitService,
+  invariant, launchWorkspace, type TrialInput,
+  gitTrees,
+  assertGitIdle,
   type CardType,
   type ColumnKey,
   type KanbanCore,
   type ReviewKind,
+  type ReviewFixRequest,
   type CardPriority,
   type TransitionActor,
 } from '@zephyr-kanban/core'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { assertPermissionModeAllowed } from '../permissions.js'
+import type { ProjectLauncher } from '../launcher/processes.js'
+import { gitTarget } from './git.js'
 
 interface CardParams {
   id: string
 }
 
 interface CreateCardBody {
+  mode?: unknown
   projectId?: unknown
   type?: unknown
   title?: unknown
@@ -39,6 +46,7 @@ interface CreateCardBody {
 }
 
 interface UpdateCardBody {
+  expectedUpdatedAt?: number
   title?: unknown
   body?: unknown
   acceptanceCriteria?: unknown
@@ -114,7 +122,7 @@ function isColumnKey(value: string): value is ColumnKey {
   return (COLUMN_KEYS as readonly string[]).includes(value)
 }
 
-export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): void {
+export function registerCardRoutes(server: FastifyInstance, core: KanbanCore, launcher: ProjectLauncher): void {
   server.get<{ Querystring: { projectId?: string } }>('/api/v1/cards/archived', async request => ({
     cards: core.repository.listArchivedCards(request.query.projectId?.trim() || undefined),
   }))
@@ -123,9 +131,46 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     const card = core.repository.getCard(request.params.id)
     if (card === null) throw new DomainError('not_found', 'Card not found', { cardId: request.params.id })
     const review = card.reviewKind === 'document' ? core.repository.getDocumentReviewByCard(card.id) : null
+    const collaboration = core.workflow.collaboration.store.state(card.id)
+    const latestQuestion = collaboration?.phase === 'awaiting_answer'
+      ? core.workflow.collaboration.store.latest<{ question: string; options: string[] }>(card.id, 'QUESTION')
+      : undefined
+    const pending = latestQuestion && [latestQuestion.question, ...latestQuestion.options].join('\n') ===
+      (collaboration?.question ?? collaboration?.note) ? latestQuestion : undefined
     return {
-      card,
+      card: collaboration?.phase ? { ...card, phase: collaboration.phase,
+        ...(collaboration.directBranch ? { directBranch: collaboration.directBranch } : {}),
+        ...(core.workflow.canRecheckBlocked(card) ? { canRecheckBlocked: true } : {}) } : card,
+      ...(collaboration?.phase === 'awaiting_approval' && card.type !== 'integration' && {
+        pendingPlan: collaboration.plan ? {
+          since: collaboration.since,
+          mode: collaboration.plan.mode,
+          steps: collaboration.plan.steps,
+          sensitiveFiles: collaboration.plan.sensitiveFiles,
+          ...(collaboration.scopeReview && {
+            extraFiles: collaboration.plan.steps.flatMap(step => step.scope).filter(file => !collaboration.writeScope?.includes(file)),
+          }),
+          branch: collaboration.directBranch ?? collaboration.branch,
+          workspace: collaboration.directBranch ? '当前分支' : collaboration.inPlace || !collaboration.branch ? '项目目录' : '工作树',
+        } : null,
+      }),
+      ...(card.type === 'requirement' ? { sourceMemo: core.memos.source(card.id) } : {}),
+      canAssign: core.cards.canAssign(card),
+      canSetScope: core.cards.canSetScope(card),
       ...(card.repoScope?.length ? {moduleProgress:core.system.summary(card)} : {}),
+      collaborationState: collaboration === undefined
+        ? null
+        : {
+            phase: collaboration.phase,
+            ...(collaboration.manualChecks && { manualChecks: true }),
+            since: collaboration.since,
+            note: collaboration.note ?? null,
+            reason: collaboration.reason ?? null,
+            ...(collaboration.phase === 'awaiting_answer' && {
+              question: pending?.question ?? collaboration.question ?? collaboration.note,
+              options: pending?.options ?? [],
+            }),
+          },
       comments: core.comments.list(card.id),
       executions: core.workflow.executions(card.id),
       checklist: core.cards.checklist(card.id),
@@ -146,10 +191,16 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
   })
 
   server.post<{ Body: CreateCardBody }>('/api/v1/cards', async (request, reply) => {
-    const projectId = requiredString(request.body?.projectId, 'projectId')
+    const projectId = request.body?.projectId == null ? null : requiredString(request.body.projectId, 'projectId')
+    const mode = request.body?.mode ?? 'development'
+    if (mode !== 'development' && mode !== 'work') throw new DomainError('validation', '无效的看板模式')
+    if (request.body?.repoScope !== undefined && !Array.isArray(request.body.repoScope)) {
+      throw new DomainError('validation', '模块列表无效')
+    }
     const type = requiredString(request.body?.type, 'type')
     const title = requiredString(request.body?.title, 'title')
     if (!isCardType(type)) throw new DomainError('validation', 'Card type is invalid', { type })
+    if (type === 'memo') throw new DomainError('validation', '备忘已独立，请刷新后在顶栏「备忘」中保存')
     const rawColumn = request.body.columnKey
     if (rawColumn !== undefined && (typeof rawColumn !== 'string' || !isColumnKey(rawColumn))) {
       throw new DomainError('validation', 'Column key is invalid', { columnKey: rawColumn })
@@ -166,6 +217,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     }
     const card = core.cards.create({
       projectId,
+      mode,
       type,
       title,
       ...(typeof request.body.body === 'string' ? { body: request.body.body } : {}),
@@ -193,6 +245,27 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     return reply.status(201).send({ card })
   })
 
+  server.post<{ Params: CardParams; Body: { action: unknown; expectedUpdatedAt: unknown; adapterType?: unknown } }>(
+    '/api/v1/cards/:id/board-action', async request => {
+      const { action, expectedUpdatedAt, adapterType } = request.body ?? {}
+      if ((action !== 'draft' && action !== 'split' && action !== 'checklist' && action !== 'recheck') ||
+          typeof expectedUpdatedAt !== 'number' || (adapterType !== undefined && typeof adapterType !== 'string')) {
+        throw new DomainError('validation', '无效的看板操作')
+      }
+      return core.workflow.boardAction(request.params.id, action, expectedUpdatedAt, adapterType)
+    },
+  )
+
+  server.put<{ Params: CardParams; Body: { projectId: unknown; expectedUpdatedAt: unknown } }>(
+    '/api/v1/cards/:id/project', async request => {
+      const { projectId, expectedUpdatedAt } = request.body ?? {}
+      if ((projectId !== null && (typeof projectId !== 'string' || !projectId)) || typeof expectedUpdatedAt !== 'number') {
+        throw new DomainError('validation', '请指定项目或明确选择未分配，并提供卡片更新时间')
+      }
+      return { card: core.cards.assign(request.params.id, projectId, expectedUpdatedAt) }
+    },
+  )
+
   server.patch<{ Params: CardParams; Body: UpdateCardBody }>('/api/v1/cards/:id', async request => {
     const priority = request.body?.priority
     if (priority !== undefined && (typeof priority !== 'string' || !CARD_PRIORITIES.includes(priority as CardPriority))) {
@@ -209,6 +282,17 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     const versionCardId = request.body?.versionCardId
     if (versionCardId !== undefined && versionCardId !== null && typeof versionCardId !== 'string') {
       throw new DomainError('validation', 'Card version link is invalid')
+    }
+    if (request.body.repoScope !== undefined) {
+      if (!Array.isArray(request.body.repoScope)) throw new DomainError('validation', '模块列表无效')
+      const current = core.repository.getCard(request.params.id)
+      if (!current) throw new DomainError('not_found', '找不到卡片')
+      if (request.body.expectedUpdatedAt !== undefined && request.body.expectedUpdatedAt !== current.updatedAt) {
+        throw new DomainError('conflict', '卡片已变更，请刷新后重试')
+      }
+      if (current.type !== 'refactor' && !core.cards.canSetScope(current)) {
+        throw new DomainError('conflict', '已绑定任务、执行或开发资源的卡片不能更改模块')
+      }
     }
     return { card: core.cards.update(request.params.id, {
       ...(typeof request.body?.title === 'string' ? { title: request.body.title } : {}),
@@ -228,6 +312,7 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     const title = requiredString(request.body?.title, 'title')
     const card = core.cards.create({
       projectId: parent.projectId,
+      mode: parent.mode ?? 'development',
       type: 'task',
       title,
       parentCardId: parent.id,
@@ -256,6 +341,20 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
   server.delete<{ Params: CardParams & { itemId: string } }>('/api/v1/cards/:id/checklist/:itemId', async request => {
     core.cards.deleteChecklistItem(request.params.id, request.params.itemId)
     return { ok: true }
+  })
+
+  server.post<{ Params: CardParams; Body: ReviewFixRequest }>('/api/v1/projects/:id/review-fixes', async request => {
+    const body = request.body
+    const requestId = requiredString(body?.requestId, 'requestId')
+    const adapterType = requiredString(body?.adapterType, 'adapterType')
+    assertPermissionModeAllowed(request, body.permissionMode, adapterType)
+    return { card: core.workflow.startReviewFixes(request.params.id, {
+      requestId, adapterType, mode: body.mode, members: body.members,
+      ...(body.startFrom === undefined ? {} : { startFrom: body.startFrom }),
+      ...(body.permissionMode !== undefined ? { permissionMode: requiredString(body.permissionMode, 'permissionMode') } : {}),
+      ...(body.gitBase !== undefined ? { gitBase: requiredString(body.gitBase, 'gitBase') } : {}),
+      ...(body.currentBranch !== undefined ? { currentBranch: requiredString(body.currentBranch, 'currentBranch') } : {}),
+    }) }
   })
 
   server.post<{ Params: CardParams; Body: MoveCardBody }>(
@@ -290,8 +389,28 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     if (card.archivedAt !== null) throw new DomainError('conflict', 'Archived cards cannot join a worktree')
     if (card.gitBranch !== null) throw new DomainError('conflict', 'Card already belongs to a worktree', { branch: card.gitBranch })
     const branch = requiredString(request.body?.branch, 'branch')
-    new GitService().assertValidBranch(branch)
-    return { card: core.repository.setCardGitBranch(card.id, branch, Date.now()) }
+    const git = new GitService()
+    git.assertValidBranch(branch)
+    const project = core.repository.projectForCard(card)
+    if (!project) throw new DomainError('not_found', 'Project not found')
+    const trees = git.isRepo(project.path) ? await gitTrees(project.path) : []
+    const tree = trees.find(t => t.branch === branch && t.managed && !t.locked && t.dirty !== null)
+    assertGitIdle(project.path)
+    // The card may have been reassigned while Git inspected its worktrees.
+    return core.repository.transaction(() => {
+      const current = core.repository.getCard(card.id)
+      if (!current || current.updatedAt !== card.updatedAt || current.archivedAt !== null || current.gitBranch ||
+        current.projectId !== project.id || core.repository.projectForCard(current).path !== project.path) {
+        throw new DomainError('conflict', '卡片或仓库已变更，请刷新后重试')
+      }
+      if (core.repository.reviewFix(card.id) || current.parentCardId && core.repository.reviewFix(current.parentCardId)
+        || core.repository.hasActiveExecution(card.id) || core.workflow.collaboration.store.state(card.id)) {
+        throw new DomainError('conflict', '执行中或协同管理的卡片不能切换工作树')
+      }
+      const now = Date.now()
+      const updated = core.repository.setCardGitBranch(card.id, branch, now)
+      return { card: tree ? core.repository.setCardWorktreePath(card.id, tree.path, now) : updated }
+    })
   })
 
   server.post<{ Params: CardParams; Body: { beforeCardId?: unknown } }>('/api/v1/cards/:id/reorder', async request => ({
@@ -318,14 +437,56 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     return reply.status(201).send({ comment: core.comments.add(request.params.id, body) })
   })
 
-  server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/approve', async request => {
+  server.get<{ Params: CardParams }>('/api/v1/cards/:id/delivery', async request => ({
+    plan: await core.workflow.deliveryPlan(request.params.id),
+  }))
+
+  function requireDeliveryAccess(request: FastifyRequest) {
+    const scopes = request.zephyrPrincipal?.scopes ?? []
+    if (request.zephyrAuthKind !== 'loopback' && !scopes.includes('admin') &&
+        !(scopes.includes('write') && scopes.includes('approve'))) throw new DomainError('forbidden','合并需要审批和写权限')
+  }
+
+  server.post<{ Params: CardParams; Body: TrialInput }>('/api/v1/cards/:id/approve/trial', async request => {
+    requireDeliveryAccess(request)
+    const { id } = request.params
+    const input = request.body
+    invariant(input && typeof input.version === 'string', 'validation', '请从验收卡提交本次试用记录')
+    if (input.method === 'external') return { receipt: core.workflow.recordTrial(id, input) }
+    invariant(input.method === 'launcher' && typeof input.workspaceId === 'string' && typeof input.serviceId === 'string' &&
+      Number.isSafeInteger(input.startedAt), 'validation', '缺少验收服务信息')
+    const plan = await core.workflow.deliveryPlan(id)
+    invariant(plan?.trial && plan.launch && !plan.error, 'conflict', '验收状态已变化，请刷新')
+    const repo = gitTarget(core, plan.launch.id, plan.launch.repoId)
+    const live = await launchWorkspace(core, repo, input.workspaceId)
+    const service = launcher.list(repo.repoId, live.id).find(s => s.serviceId === input.serviceId)
+    invariant(service?.workspace && !live.blocked && !live.stale && service.workspace.head === live.head &&
+      service.workspace.path === live.path && service.workspace.branch === live.branch &&
+      JSON.stringify(live.selection) === JSON.stringify(service.workspace.selection) &&
+      (plan.trial.mode !== 'branch' || !live.dirty), 'conflict', '验收工作树或服务已变化，请重新启动')
+    return { receipt: core.workflow.recordTrial(id, input, service) }
+  })
+
+  server.post<{ Params: CardParams; Body: { previousOid?: unknown; sourceOid?: unknown } }>('/api/v1/cards/:id/approve/reopen', async request => {
+    requireDeliveryAccess(request)
+    await core.workflow.reopenAcceptance(request.params.id, request.body?.previousOid, request.body?.sourceOid)
+    return { ok: true }
+  })
+
+  server.post<{ Params: CardParams; Body: { merge?: unknown } }>('/api/v1/cards/:id/approve/merge', async request => {
+    requireDeliveryAccess(request)
+    core.workflow.confirmMerge(request.params.id, request.body?.merge)
+    return { ok: true }
+  })
+
+  server.post<{ Params: CardParams; Body: { requestId?: unknown; merge?: unknown } }>('/api/v1/cards/:id/approve', async request => {
     const card = core.repository.getCard(request.params.id)
     const scopes = request.zephyrPrincipal?.scopes ?? []
     if (request.zephyrAuthKind !== 'loopback' && !scopes.includes('admin')) {
       if (card && (card.tags.includes('team-conventions') || JSON.parse(core.repository.getSetting('convention-proposal:'+card.id) ?? 'null'))) throw new DomainError('forbidden','团队规范审批需要管理权限')
       if (card?.type === 'acceptance' && !scopes.includes('write')) throw new DomainError('forbidden','验收合并需要写权限')
     }
-    return core.workflow.approve(request.params.id, requiredString(request.body?.requestId, 'requestId'))
+    return core.workflow.approve(request.params.id, requiredString(request.body?.requestId, 'requestId'), request.body?.merge)
   })
 
   server.post<{ Params: CardParams; Body: { requestId?: unknown } }>('/api/v1/cards/:id/convert-document', async request => ({
@@ -336,12 +497,13 @@ export function registerCardRoutes(server: FastifyInstance, core: KanbanCore): v
     core.workflow.digestMemo(request.params.id, requiredString(request.body?.requestId, 'requestId'))
   ))
 
-  server.post<{ Params: CardParams; Body: { requestId?: unknown; feedback?: unknown } }>('/api/v1/cards/:id/reject', async request => (
+  server.post<{ Params: CardParams; Body: { requestId?: unknown; feedback?: unknown; targetCardId?: unknown } }>('/api/v1/cards/:id/reject', async request => (
     core.workflow.reject(
       request.params.id,
       requiredString(request.body?.requestId, 'requestId'),
       requiredString(request.body?.feedback, 'feedback'),
       {
+        ...(request.body?.targetCardId === undefined ? {} : { targetCardId: requiredString(request.body.targetCardId, 'targetCardId') }),
         resumeDevelopment: request.zephyrAuthKind === 'loopback'
           || request.zephyrPrincipal?.scopes.includes('write') === true
           || request.zephyrPrincipal?.scopes.includes('admin') === true,
