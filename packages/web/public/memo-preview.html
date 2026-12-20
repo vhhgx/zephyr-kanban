@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="robots" content="noindex">
+<title>备忘 · Zephyr 交互预览</title>
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; connect-src 'none'">
+<!-- Standalone demo. All edits remain in this document. Icons from Lucide.
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+<style>*{box-sizing:border-box} [hidden]{display:none!important}
+:root{--ink:#192321;--dim:#646f6c;--muted:#75807c;--canvas:#f4f5f7;--border:#e6e9e8;--accent:#286448;--mint:#e9f5ef;--top:56px;--shadow:0 6px 26px #1629210d,0 1px 3px #1629210d;--width:clamp(458px,35vw,640px);font-family:"Alibaba PuHuiTi 3.0","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;font-synthesis:none;text-rendering:optimizeLegibility;background:var(--canvas);color:var(--ink);font-size:14px;line-height:1.55}
+body{margin:0;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit;margin:0;background:transparent;border:0;min-width:0}
+button,select,input[type=checkbox]{cursor:pointer}
+input,textarea{padding:0;outline:none}
+button,select,.utility,.brand,.tools,.status,.status span,.pivot,nav,.topic,.board-head,footer,.row,.query,.query label,.editbar,.hint,h1,.category,.heading,.pane-head,.check,.meta,.box-meta,.top{display:flex;align-items:center;gap:7px}
+button,.utility,select,.status>span{font-size:13px;line-height:1.35;padding:7px 10px;min-height:32px;border-radius:8px;justify-content:center;white-space:nowrap}
+button:focus-visible,select:focus-visible,.check input:focus-visible{outline:2px solid #4eac7a;outline-offset:2px}
+button:not([disabled]):hover{background:#edf1ee}
+button:disabled{opacity:.5;cursor:default}
+select{max-width:100%;padding-inline:7px 5px;color:#35423d}
+select:hover{background-color:#f3f5f4}
+textarea{width:100%;resize:none;overflow:hidden;line-height:1.85}
+svg.ico{display:inline-block;width:16px;height:16px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round;flex:none;vertical-align:middle}
+.space{flex:1}
+em{font-style:normal}
+b,h1,h2,h3,strong{font-weight:600;margin:0}h1{font-size:17px;gap:9px}h1>.ico{width:20px;height:20px;color:var(--accent)}
+small{font-size:12px;color:var(--muted)}
+.icon-btn{width:33px;height:33px;padding:0;color:var(--dim)}
+button.active,.icon-btn[aria-pressed=true],#open[aria-expanded=true]{color:var(--accent);background:var(--mint)}
+button.green{background:#2a6b50;color:white;padding:8px 13px;font-weight:500}
+button.green:hover:not([disabled]){background:#1f563e}
+button.outline{border:1px solid #dbe2de;color:var(--accent)}
+button.quiet{color:var(--accent)}
+.top{height:var(--top);padding:0 19px;background:#ffffffea;border-bottom:1px solid var(--border);gap:10px;color:#34413e;position:relative;z-index:3}
+.brand{font-size:17px;font-weight:640;letter-spacing:-.4px;margin-right:9px;color:var(--ink)}
+.brand span{width:28px;height:28px;display:grid;place-items:center;border-radius:8px;color:#f9fffb;background:#367956}
+.brand .ico{width:19px;height:19px}
+.status{gap:6px;margin-left:7px}.status>span{min-height:29px;padding:5px 9px;color:#58605d;background:#f2f4f3;font-size:12px}
+.status b{font-variant-numeric:tabular-nums;font-size:13px}.status>span:nth-child(2){color:#335d9b;background:#eff4fc}.status>span:nth-child(3){color:#946015;background:#fbf4e6}
+.tools{gap:19px;padding:0 6px}.tools .ico{width:17px;height:17px}.utility{font-weight:500}.projects{min-width:144px;justify-content:space-between;box-shadow:inset 0 0 0 1px var(--border)}.divider{height:19px;width:1px;background:var(--border)}
+#board{height:calc(100dvh - var(--top));display:flex;gap:21px;overflow:auto;padding:21px 22px 100px;background:var(--canvas)}
+.lane{flex:1 0 clamp(276px,22.2vw,389px);min-width:0}.lane:first-child{margin-left:2px}
+.board-head{margin:0 4px 15px;font-size:15px;gap:9px}.board-head:before{content:'';border-radius:100%;width:8px;height:8px;background:var(--color)}
+.board-head strong{font-weight:550}.board-head .ico{color:#929997;margin-left:4px}.board-head small,h1 small{background:#e9ebed;color:#66706d;border-radius:12px;padding:1px 7px;font-variant-numeric:tabular-nums}
+.ticket{background:white;box-shadow:0 1px 2px #2637350c;border:1px solid #e7e9eb;border-radius:13px;padding:16px 17px 17px;margin-bottom:12px;line-height:1.65}
+.ticket .topic{gap:8px}.ticket h3{font-weight:500;font-size:16px;margin:9px 0;line-height:1.55;overflow-wrap:anywhere}
+.category{font-size:12px;gap:5px;border-radius:6px;background:#f3f5f6;color:#5e6866;padding:1px 7px;border:1px solid #e9edeb}.category .ico{width:13px;height:13px}
+.category.req{background:#f3f2fd;border-color:#e9e6f7;color:#6655a7}.category.urgent{background:#fff0f1;color:#b13648;border-color:#ffe0e1}
+.category.task{background:#edf7f0;color:var(--accent);border-color:#dceee2}.ticket p{font-size:13px;color:#606c68;line-height:1.75;margin:9px 0 0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:pre-wrap}
+.ticket .ref{font:12px ui-monospace,monospace;color:var(--muted)}.ticket .origin{font-size:12px;color:var(--dim);display:inline-block;background:#f4f5f6;padding:2px 8px;border-radius:5px}.ticket .row{padding-top:11px;border-top:1px dashed var(--border);margin-top:12px;color:var(--dim);font-size:12px}.ticket .row .ico{width:14px;height:14px}.ticket .link{padding:4px 7px;min-height:26px;font-size:12px;color:var(--accent);margin-left:auto}
+#notes{position:fixed;inset:var(--top) 0 0 auto;background:white;border-left:1px solid #dfe5e2;box-shadow:-9px 0 26px rgba(34,57,46,.055);width:var(--width);display:flex;flex-direction:column;min-height:0;z-index:2}
+.heading{padding:16px 21px;gap:9px;flex:none}
+.area{min-height:0;flex:1;display:flex;flex-direction:column}
+.query{padding:0 20px 12px;gap:8px}
+.query label{height:35px;border:1px solid #e1e5e3;border-radius:9px;flex:1;min-width:0;color:var(--muted);font-size:13px;padding:0 10px;background:#f9faf9}
+.query input{flex:1;color:var(--ink)}
+.query label:focus-within{background:white;border-color:#7bb897}
+.query select{max-width:140px}
+#browse{border-bottom:1px solid var(--border);flex:none}
+#results{max-height:clamp(114px,22vh,232px);overflow:auto;padding:0 12px 10px;scrollbar-width:thin}
+.note-row{display:flex;justify-content:flex-start;width:100%;text-align:left;padding:11px 13px;gap:11px;border-radius:9px;min-height:53px;white-space:normal;margin:1px 0}
+.note-row .title{width:100%;font-size:14px;font-weight:500;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.note-row .meta{font-size:11px;gap:9px;color:var(--muted);padding-top:2px;white-space:nowrap;overflow:hidden}.note-row .meta .ico{width:12px;height:12px;margin-right:-5px}
+.note-row>.ico{color:#85928b}.one-title{flex:1;min-width:0}
+.note-row.active{background:#edf6f0;color:#1e5039}.note-row.active>.ico{color:var(--accent)}
+.note-row.active .meta{color:#537861}.date{align-self:start;margin-top:3px;flex:none;color:#808a85;font-size:12px}
+.note-row:hover:not([disabled]){background:#f3f7f5}
+.note-row.active:hover:not([disabled]){background:#e8f2ec}
+#editor{display:flex;min-height:0;flex:1;flex-direction:column;overflow:auto;scrollbar-width:thin}
+.inner{padding:20px 25px 30px;max-width:100%;flex:1;min-width:0}
+.editbar{gap:5px;margin:0 -6px 13px;color:var(--muted)}
+.editbar select{font-size:12px;max-width:165px;padding-left:6px;background:#f5f7f6;min-height:29px}
+.editbar>.icon-btn{width:29px;height:29px}
+.editbar .hint{font-size:11px;gap:4px;margin-right:3px}
+.hint .ico{width:14px;height:14px;color:#589374}
+#title{font-size:21px;font-weight:610;line-height:1.45;display:block;margin:0 0 12px;letter-spacing:-.3px}
+#body{font-size:14px;color:#34413b;min-height:28px;display:block;line-height:1.85}
+::placeholder{color:#909b95;font-weight:400}
+.checks{margin-top:16px}
+.pane-head{font-size:12px;color:var(--muted);margin-bottom:8px;font-weight:500}
+.bar{height:4px;width:58px;border-radius:4px;background:#e9eeeb}
+.bar i{height:100%;display:block;border-radius:4px;background:#64aa82}
+.check{padding:5px 0;gap:9px;min-height:35px;align-items:flex-start}
+.check input[type=checkbox]{width:16px;height:16px;margin-top:4px;flex:none;accent-color:var(--accent)}
+.check textarea{flex:1;line-height:1.7;font-size:14px}.check.done textarea{text-decoration:line-through;color:#818b86}
+.check .icon-btn{width:22px;height:22px;min-height:22px;opacity:0}
+.check:focus-within .icon-btn,.check:hover .icon-btn{opacity:1}
+#addrow{align-self:start;color:#59836c;padding:4px 0;margin-top:3px;font-size:13px;gap:9px}
+#addrow:hover{background:none;color:#1f5239}
+#editor footer{position:sticky;bottom:0;flex:none;background:#fff;justify-content:space-between;gap:8px;padding:14px 23px;border-top:1px solid var(--border)}
+#editor footer small{font-size:12px}
+#editor footer button{flex:none}.placeholder{padding:2em;text-align:center;color:var(--muted);font-size:13px}
+#editor .placeholder{margin:auto}
+
+body:not([data-v=B]) .only-B,body[data-v=B] #notes .heading .icon-btn{display:none}
+body[data-v=B] #notes{inset:var(--top) 0 0;width:100%;border:0}
+body[data-v=B] .heading{padding:15px 28px 15px 14px;border-bottom:1px solid var(--border)}
+.back-board{margin-right:10px;border-right:1px solid #dde3df;border-radius:0;padding-right:20px}
+body[data-v=B] .area{display:grid;grid-template-columns:clamp(315px,26vw,415px) minmax(0,1fr)}
+body[data-v=B] #browse{display:flex;flex-direction:column;min-height:0;padding-top:22px;border-right:1px solid var(--border);background:#f9fbfa}
+body[data-v=B] #results{max-height:none;min-height:0}
+body[data-v=B] .note-row{padding:17px 14px;margin:2px 0;gap:13px}
+body[data-v=B] .note-row .title{font-size:15px}
+body[data-v=B] .note-row .meta{font-size:12px;margin-top:4px}
+body[data-v=B] .query{padding:0 14px 15px;gap:4px}
+body[data-v=B] .query label{background:white}
+body[data-v=B] .inner{width:min(100%,840px);margin:0 auto;padding:36px 56px 100px}
+body[data-v=B] .editbar{margin-bottom:36px}
+body[data-v=B] #title{font-size:29px;margin-bottom:20px}
+body[data-v=B] #body,body[data-v=B] .check textarea{font-size:16px}
+body[data-v=B] .checks{margin-top:32px}
+body[data-v=B] .check{padding:8px 0}
+body[data-v=B] .check input[type=checkbox]{margin-top:6px;width:17px;height:17px}
+body[data-v=B] #editor footer{padding:16px 32px;justify-content:flex-end;gap:30px}
+body[data-v=C] #notes{top:calc(var(--top) + 6px);width:402px;max-height:calc(100dvh - var(--top) - 78px);max-width:calc(100vw - 16px);right:clamp(12px,8.4vw,190px);bottom:auto;box-shadow:0 16px 54px #23322b20,0 2px 8px #23322b08;border-radius:15px;border:1px solid var(--border);overflow:hidden}
+body[data-v=C] .heading{padding:14px 16px 12px 20px}
+body[data-v=C] #results{max-height:min(30vh,266px)}
+body[data-v=C] .area{overflow:auto;flex:auto}
+body[data-v=C] .inner{padding:8px 20px 22px}
+body[data-v=C] #editor{min-height:0;flex:1 0 auto}
+body[data-v=C] #editor footer{padding-left:18px;padding-right:18px}
+body[data-v=C] #browse{border-top:1px solid var(--border);border-bottom:none;padding-top:17px}
+body[data-v=C] #title{font-size:18px}
+#quick{margin:1px 19px 17px;padding:13px 15px 12px;border-radius:11px;border:1px solid #dce6e0;background:#fafcfb}
+#quick:focus-within{border-color:#7bb897;box-shadow:0 0 0 3px #edf6f0}
+#quick select{font-size:12px;padding:3px 5px;min-height:25px;background:#eef1ef;margin:0 0 8px -3px}
+#quick footer{justify-content:space-between;gap:12px;margin-top:8px}
+dialog{padding:22px;border:none;box-shadow:var(--shadow);border-radius:16px;width:min(406px,92vw);color:var(--ink)}
+dialog::backdrop{background:#1e2c2861}
+dialog h2{font-size:17px}
+dialog h3{font-size:15px;overflow-wrap:anywhere;line-height:1.65;margin:14px 0 6px}
+dialog p{font-size:14px;color:#535d59;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
+dialog footer{margin-top:21px;justify-content:end}
+#switcher{position:fixed;bottom:max(15px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:#172922f7;color:#f9fffc;z-index:5;padding:5px;border-radius:29px;box-shadow:0 4px 18px #11261935;gap:6px;white-space:nowrap}
+#switcher button{height:32px;width:33px;padding:0;border-radius:25px;color:#ecfff3}
+#switcher button:hover{background:#ffffff29}
+#switcher span{font-size:11px;color:#becec5;border-right:1px solid #fff3;padding-right:11px}
+#switcher b{font-size:12px;min-width:78px;text-align:center;font-weight:450;letter-spacing:.1px}
+.pivot{gap:9px}
+#notices{position:fixed;bottom:82px;left:50%;transform:translateX(-50%);font-size:13px;padding:12px 18px;background:#153726;color:white;border-radius:10px;box-shadow:var(--shadow);z-index:6}
+#notices:empty{display:none}
+@media(min-width:823px){
+  body[data-v=A]:has(#notes:not([hidden])) #board{margin-right:var(--width);padding-right:19px;scroll-snap-type:x proximity}
+  body[data-v=A]:has(#notes:not([hidden])) .lane{flex:0 0 calc(100% - 2px);scroll-snap-align:start;scroll-margin:23px}
+  body[data-v=B] #body{min-height:32px}
+  body[data-v=B] .checks{margin-top:25px}
+}
+@media(min-width:1040px){body[data-v=A]:has(#notes:not([hidden])) .lane{flex-basis:calc((100% - 23px) / 2)}}
+@media(min-width:1350px){body[data-v=A]:has(#notes:not([hidden])) .lane{flex-basis:calc((100% - 44px) / 3)}}
+@media(min-width:1900px){body[data-v=A]:has(#notes:not([hidden])) .lane{flex-basis:calc((100% - 65px) / 4)}}
+@media(max-width:1240px){.status>span:nth-child(n+3){display:none}.projects{min-width:122px}}
+@media(max-width:1020px){.status{display:none}.top{padding-inline:13px;gap:5px}}
+@media(max-width:822px){.term,.overview,.projects,.divider{display:none}.top{gap:6px}.tools{gap:12px}.brand{margin-right:0}.utility{padding-inline:8px}body[data-v=B] .area{display:flex}body[data-v=B] #results{max-height:17dvh}body[data-v=B] #browse{padding-top:12px;border-right:0}body[data-v=B] .note-row{padding:9px 11px}body[data-v=B] .inner{padding:18px 22px 23px}body[data-v=B] .editbar{margin-bottom:14px}body[data-v=B] #title{font-size:21px;margin-bottom:12px}body[data-v=B] .check textarea,body[data-v=B] #body{font-size:14px}body[data-v=B] .checks{margin-top:16px}.back-board{padding-right:8px;margin-right:0}.heading,body[data-v=B] .heading{padding:11px 15px}.area{min-height:0}body[data-v=B] #editor footer,body[data-v=A] #editor footer{margin-bottom:65px;padding:12px 19px;gap:10px;justify-content:space-between}#notes{width:min(100vw,465px)}}
+@media(max-width:620px){:root{--top:50px}.tools{display:none}#notes{width:100%}body[data-v=C] #notes{right:8px}.inner{padding:14px 20px}.note-row{padding:8px 10px}.query{padding:0 16px 9px}#results{max-height:18dvh}.note-row .title{font-size:13px}.heading{padding:12px 16px}h1{font-size:16px}.check .icon-btn{opacity:1}#title{font-size:19px}#editor footer small{font-size:11px}.board-head{margin:0 2px 12px}#board{padding:17px;gap:12px}.lane{flex-basis:81vw}#quick{margin-bottom:12px}.date{font-size:11px}#editor footer{margin-bottom:0}body[data-v=B] #editor footer,body[data-v=A] #editor footer{margin:0;padding-bottom:70px;position:static}}
+@media(max-height:670px){#notes .area{overflow:auto}#notes #editor{flex:none;min-height:310px;overflow:visible}#notes footer{position:static}body[data-v=B] #notes .area{display:flex;flex-direction:column}body[data-v=B] #browse{flex:0 0 auto;max-height:185px}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol viewBox="0 0 24 24" id="i-Wind"><path d="M12.8 19.6A2 2 0 1 0 14 16H2"></path><path d="M17.5 8a2.5 2.5 0 1 1 2 4H2"></path><path d="M9.8 4.4A2 2 0 1 1 11 8H2"></path></symbol><symbol viewBox="0 0 24 24" id="i-Plus"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol><symbol viewBox="0 0 24 24" id="i-StickyNote"><path d="M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"></path><path d="M15 3v5a1 1 0 0 0 1 1h5"></path></symbol><symbol viewBox="0 0 24 24" id="i-PanelRightOpen"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path><path d="m10 15-3-3 3-3"></path></symbol><symbol viewBox="0 0 24 24" id="i-PanelLeft"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></symbol><symbol viewBox="0 0 24 24" id="i-X"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol><symbol viewBox="0 0 24 24" id="i-LayoutList"><rect width="7" height="7" x="3" y="3" rx="1"></rect><rect width="7" height="7" x="3" y="14" rx="1"></rect><path d="M14 4h7"></path><path d="M14 9h7"></path><path d="M14 15h7"></path><path d="M14 20h7"></path></symbol><symbol viewBox="0 0 24 24" id="i-NotebookPen"><path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"></path><path d="M2 6h4"></path><path d="M2 10h4"></path><path d="M2 14h4"></path><path d="M2 18h4"></path><path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"></path></symbol><symbol viewBox="0 0 24 24" id="i-FilePlus2"><path d="M11.35 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5.35"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M14 19h6"></path><path d="M17 16v6"></path></symbol><symbol viewBox="0 0 24 24" id="i-ArrowLeft"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></symbol><symbol viewBox="0 0 24 24" id="i-ArrowRight"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol><symbol viewBox="0 0 24 24" id="i-ArrowUpRight"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></symbol><symbol viewBox="0 0 24 24" id="i-Search"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></symbol><symbol viewBox="0 0 24 24" id="i-ListChecks"><path d="M13 5h8"></path><path d="M13 12h8"></path><path d="M13 19h8"></path><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path></symbol><symbol viewBox="0 0 24 24" id="i-BookOpen"><path d="M12 5v16"></path><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"></path></symbol><symbol viewBox="0 0 24 24" id="i-SquareTerminal"><path d="m7 11 2-2-2-2"></path><path d="M11 13h4"></path><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect></symbol><symbol viewBox="0 0 24 24" id="i-ChevronDown"><path d="m6 9 6 6 6-6"></path></symbol><symbol viewBox="0 0 24 24" id="i-ChevronLeft"><path d="m15 18-6-6 6-6"></path></symbol><symbol viewBox="0 0 24 24" id="i-ChevronRight"><path d="m9 18 6-6-6-6"></path></symbol><symbol viewBox="0 0 24 24" id="i-Settings"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></symbol><symbol viewBox="0 0 24 24" id="i-Bell"><path d="M10.268 21a2 2 0 0 0 3.464 0"></path><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"></path></symbol><symbol viewBox="0 0 24 24" id="i-Sparkles"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"></path><path d="M20 2v4"></path><path d="M22 4h-4"></path><circle cx="4" cy="20" r="2"></circle></symbol><symbol viewBox="0 0 24 24" id="i-Archive"><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path><path d="M10 12h4"></path></symbol><symbol viewBox="0 0 24 24" id="i-Pin"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></symbol><symbol viewBox="0 0 24 24" id="i-PinOff"><path d="M12 17v5"></path><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"></path><path d="m2 2 20 20"></path><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"></path></symbol><symbol viewBox="0 0 24 24" id="i-Ellipsis"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></symbol><symbol viewBox="0 0 24 24" id="i-PencilLine"><path d="M13 21h8"></path><path d="m15 5 4 4"></path><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path></symbol><symbol viewBox="0 0 24 24" id="i-PenLine"><path d="M13 21h8"></path><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path></symbol><symbol viewBox="0 0 24 24" id="i-Check"><path d="M20 6 9 17l-5-5"></path></symbol><symbol viewBox="0 0 24 24" id="i-CheckCheck"><path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path></symbol><symbol viewBox="0 0 24 24" id="i-Square"><rect width="18" height="18" x="3" y="3" rx="2"></rect></symbol><symbol viewBox="0 0 24 24" id="i-SquareCheckBig"><path d="M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344"></path><path d="m9 11 3 3L22 4"></path></symbol><symbol viewBox="0 0 24 24" id="i-Dot"><circle cx="12" cy="12" r="1"></circle></symbol><symbol viewBox="0 0 24 24" id="i-ClipboardList"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="M12 11h4"></path><path d="M12 16h4"></path><path d="M8 11h.01"></path><path d="M8 16h.01"></path></symbol><symbol viewBox="0 0 24 24" id="i-Layers2"><path d="M13 13.74a2 2 0 0 1-2 0L2.5 8.87a1 1 0 0 1 0-1.74L11 2.26a2 2 0 0 1 2 0l8.5 4.87a1 1 0 0 1 0 1.74z"></path><path d="m20 14.285 1.5.845a1 1 0 0 1 0 1.74L13 21.74a2 2 0 0 1-2 0l-8.5-4.87a1 1 0 0 1 0-1.74l1.5-.845"></path></symbol><symbol viewBox="0 0 24 24" id="i-Columns3"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path><path d="M15 3v18"></path></symbol><symbol viewBox="0 0 24 24" id="i-ChartNoAxesCombined"><path d="M12 16v5"></path><path d="M16 14.639V21"></path><path d="M20 10.656V21"></path><path d="m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"></path><path d="M4 18.463V21"></path><path d="M8 14.656V21"></path></symbol><symbol viewBox="0 0 24 24" id="i-Activity"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></symbol><symbol viewBox="0 0 24 24" id="i-MessageSquare"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path></symbol><symbol viewBox="0 0 24 24" id="i-Text"><path d="M21 5H3"></path><path d="M15 12H3"></path><path d="M17 19H3"></path></symbol><symbol viewBox="0 0 24 24" id="i-BadgeCheck"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z"></path><path d="m16 9-5.5 5.5L8 12"></path></symbol><symbol viewBox="0 0 24 24" id="i-ArchiveRestore"><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h2"></path><path d="M20 8v11a2 2 0 0 1-2 2h-2"></path><path d="m9 15 3-3 3 3"></path><path d="M12 12v9"></path></symbol><symbol viewBox="0 0 24 24" id="i-FileText"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></symbol><symbol viewBox="0 0 24 24" id="i-CornerDownLeft"><path d="M20 4v7a4 4 0 0 1-4 4H4"></path><path d="m9 10-5 5 5 5"></path></symbol><symbol viewBox="0 0 24 24" id="i-CircleCheck"><circle cx="12" cy="12" r="10"></circle><path d="m16 9-5.5 5.5L8 12"></path></symbol><symbol viewBox="0 0 24 24" id="i-DraftingCompass"><path d="m12.99 6.74 1.93 3.44"></path><path d="M19.136 12a10 10 0 0 1-14.271 0"></path><path d="m21 21-2.16-3.84"></path><path d="m3 21 8.02-14.26"></path><circle cx="12" cy="5" r="2"></circle></symbol><symbol viewBox="0 0 24 24" id="i-ListTodo"><path d="M13 5h8"></path><path d="M13 12h8"></path><path d="M13 19h8"></path><path d="m3 17 2 2 4-4"></path><rect x="3" y="4" width="6" height="6" rx="1"></rect></symbol><symbol viewBox="0 0 24 24" id="i-SlidersHorizontal"><path d="M10 5H3"></path><path d="M12 19H3"></path><path d="M14 3v4"></path><path d="M16 17v4"></path><path d="M21 12h-9"></path><path d="M21 19h-5"></path><path d="M21 5h-7"></path><path d="M8 10v4"></path><path d="M8 12H3"></path></symbol><symbol viewBox="0 0 24 24" id="i-NotepadText"><path d="M8 2v4"></path><path d="M12 2v4"></path><path d="M16 2v4"></path><rect width="16" height="18" x="4" y="4" rx="2"></rect><path d="M8 10h6"></path><path d="M8 14h8"></path><path d="M8 18h5"></path></symbol><symbol viewBox="0 0 24 24" id="i-FolderOpen"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></symbol><symbol viewBox="0 0 24 24" id="i-Paperclip"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"></path></symbol><symbol viewBox="0 0 24 24" id="i-GitBranch"><path d="M15 6a9 9 0 0 0-9 9V3"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle></symbol><symbol viewBox="0 0 24 24" id="i-Bug"><path d="M12 20v-9"></path><path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z"></path><path d="M14.12 3.88 16 2"></path><path d="M21 21a4 4 0 0 0-3.81-4"></path><path d="M21 5a4 4 0 0 1-3.55 3.97"></path><path d="M22 13h-4"></path><path d="M3 21a4 4 0 0 1 3.81-4"></path><path d="M3 5a4 4 0 0 0 3.55 3.97"></path><path d="M6 13H2"></path><path d="m8 2 1.88 1.88"></path><path d="M9 7.13V6a3 3 0 1 1 6 0v1.13"></path></symbol><symbol viewBox="0 0 24 24" id="i-Flag"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"></path></symbol><symbol viewBox="0 0 24 24" id="i-BookText"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"></path><path d="M8 11h8"></path><path d="M8 7h6"></path></symbol><symbol viewBox="0 0 24 24" id="i-PanelLeftClose"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path><path d="m16 15-3-3 3-3"></path></symbol><symbol viewBox="0 0 24 24" id="i-Inbox"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></symbol><symbol viewBox="0 0 24 24" id="i-Circle"><circle cx="12" cy="12" r="10"></circle></symbol><symbol viewBox="0 0 24 24" id="i-Bold"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"></path></symbol><symbol viewBox="0 0 24 24" id="i-Trash2"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></symbol><symbol viewBox="0 0 24 24" id="i-GripVertical"><circle cx="9" cy="12" r="1"></circle><circle cx="9" cy="5" r="1"></circle><circle cx="9" cy="19" r="1"></circle><circle cx="15" cy="12" r="1"></circle><circle cx="15" cy="5" r="1"></circle><circle cx="15" cy="19" r="1"></circle></symbol><symbol viewBox="0 0 24 24" id="i-Bot"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></symbol><symbol viewBox="0 0 24 24" id="i-CornerUpLeft"><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path><path d="M9 14 4 9l5-5"></path></symbol><symbol viewBox="0 0 24 24" id="i-ArrowUp"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol><symbol viewBox="0 0 24 24" id="i-Lightbulb"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></symbol><symbol viewBox="0 0 24 24" id="i-Folder"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></symbol><symbol viewBox="0 0 24 24" id="i-Clock3"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6h4"></path></symbol><symbol viewBox="0 0 24 24" id="i-Bookmark"><path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"></path></symbol><symbol viewBox="0 0 24 24" id="i-BookMarked"><path d="M10 2v8l3-3 3 3V2"></path><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"></path></symbol><symbol viewBox="0 0 24 24" id="i-PlusSquare"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M8 12h8"></path><path d="M12 8v8"></path></symbol></defs></svg>
+<header class="top">
+ <div class="brand"><span><svg aria-hidden="true" class="ico"><use href="#i-Wind"/></svg></span> zephyr</div>
+ <span class="utility overview"><svg aria-hidden="true" class="ico"><use href="#i-ChartNoAxesCombined"/></svg> 项目总览</span>
+ <div class="status"><span>待开发 <b>4</b></span><span><svg aria-hidden="true" class="ico"><use href="#i-Activity"/></svg> 执行中 <b>1</b></span><span>待审阅 <b>2</b></span><span>待回答 <b>0</b></span></div>
+ <div class="space"></div><span class="utility projects">全部项目 <svg aria-hidden="true" class="ico"><use href="#i-ChevronDown"/></svg></span><em class="divider"></em>
+ <span class="utility term"><svg aria-hidden="true" class="ico"><use href="#i-SquareTerminal"/></svg> 终端</span>
+ <button id="open" class="utility" aria-controls="notes" aria-expanded="true"><svg aria-hidden="true" class="ico"><use href="#i-StickyNote"/></svg> 备忘</button>
+ <span class="utility ai"><svg aria-hidden="true" class="ico"><use href="#i-Sparkles"/></svg> AI 助手</span>
+ <em class="divider"></em><div class="tools"><svg aria-hidden="true" class="ico"><use href="#i-Bell"/></svg><svg aria-hidden="true" class="ico"><use href="#i-Settings"/></svg></div>
+</header>
+<main id="board"></main>
+<aside id="notes" aria-label="备忘">
+ <header class="heading">
+  <button class="quiet back-board only-B" data-act="close"><svg aria-hidden="true" class="ico"><use href="#i-ArrowLeft"/></svg> 返回看板</button>
+  <h1><svg aria-hidden="true" class="ico"><use href="#i-NotebookPen"/></svg> 备忘 <small id="total">3</small></h1>
+  <div class="space"></div>
+  <button id="new" data-act="new" class="green"><svg aria-hidden="true" class="ico"><use href="#i-Plus"/></svg> 新建</button>
+  <button aria-label="关闭备忘" class="icon-btn" data-act="close"><svg aria-hidden="true" class="ico"><use href="#i-X"/></svg></button>
+ </header>
+ <div class="area">
+  <div id="quick" hidden>
+    <select class="plain" aria-label="速记所属项目" id="quickproj"></select>
+    <textarea id="thought" placeholder="记下此刻的想法…" aria-label="随手记内容" rows="3"></textarea>
+    <footer><small>⌘ / Ctrl + Enter 保存</small><button id="saveQuick" class="green" data-act="quick" disabled><svg aria-hidden="true" class="ico"><use href="#i-CornerDownLeft"/></svg> 记下</button></footer>
+  </div>
+  <div id="browse">
+   <div class="query">
+    <label><svg aria-hidden="true" class="ico"><use href="#i-Search"/></svg><input type="search" aria-label="搜索备忘" placeholder="搜索备忘" id="query"></label>
+    <select id="filter" aria-label="按项目筛选"></select>
+    <button class="icon-btn" id="archiveView" data-act="archiveView" aria-label="已归档" title="已归档" aria-pressed="false"><svg aria-hidden="true" class="ico"><use href="#i-Archive"/></svg></button>
+   </div>
+   <div id="results"></div>
+  </div>
+  <div id="editor"></div>
+ </div>
+</aside>
+<div id="notices" role="status" aria-live="polite"></div>
+<dialog id="confirm" aria-labelledby="confirmTitle"></dialog>
+<nav id="switcher" aria-label="方案切换">
+ <button id="prev" data-act="prev" aria-label="上个方案"><svg aria-hidden="true" class="ico"><use href="#i-ChevronLeft"/></svg></button>
+ <div class="pivot"><span>预览 · 刷新重置</span><b id="variant"></b></div>
+ <button id="next" data-act="next" aria-label="下个方案"><svg aria-hidden="true" class="ico"><use href="#i-ChevronRight"/></svg></button>
+</nav>
+<script>const $=s=>document.querySelector(s)
+const esc=value=>String(value??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))
+const ico=n=>'<svg class="ico" aria-hidden="true"><use href="#i-'+n+'"/></svg>'
+const notes=[
+ {id:1,title:'本周想试的做法',project:'每周菜谱',body:'从 AI 对话里记下想法，先放在这里。等内容确认后，再决定哪些需要安排开发。',todos:[['从对话保存一条备忘',true],['检查项目筛选和搜索结果',false],['转为需求后保留原始笔记',false]],date:'今天 10:24',pin:true},
+ {id:2,title:'下周的项目复盘',project:'全局',body:'整理本周的开发记录。把需要团队讨论的内容和个人想法分开，优先看重复出现的问题。',todos:[['回看本周的测试结果',false]],date:'昨天 17:05'},
+ {id:3,title:'阅读器的几个小想法',project:'书架',body:'切换书籍时记住阅读进度，目录滚动到当前章节。试试把常用操作收进阅读页底部。',todos:[],date:'周三 15:10'}
+]
+const projects=['全局','每周菜谱','团队对话','书架','zephyr-kanban']
+const opts=(items,value)=>items.map(p=>`<option ${value===p?'selected':''}>${esc(p)}</option>`).join('')
+const layouts={A:'侧栏备忘',B:'独立页面',C:'随手记'}
+const lanes=[
+ ['需求池','#9a88d4',[
+  ['REQ-01','需求','看板卡片支持紧凑模式','zephyr-kanban','当卡片较多时，只显示标题、优先级和状态等核心信息。'],
+  ['REQ-02','需求','收藏常做的菜谱','每周菜谱','从每周菜单里快速找到收藏的菜谱，减少重复搜索。'],
+  ['REQ-03','需求','按项目搜索对话历史','团队对话','输入关键词后，按最近一次会话更新时间排列结果。']
+ ]],
+ ['待开发','#d9a033',[
+  ['BUG-12','缺陷','修复阅读进度显示异常','书架','书签跳转后，进度条需要同步更新。','高'],
+  ['FEA-18','功能','支持从菜单生成购物清单','每周菜谱','合并重名食材，在清单中标出分量和单位。'],
+  ['FEA-22','功能','设置常用工作树','zephyr-kanban','进入项目总览时优先显示常用的分支和目录。'],
+  ['BUG-07','缺陷','重新打开窗口时恢复位置','团队对话','窗口大小变化后重新计算可见区域。']
+ ]],
+ ['开发中','#65b4a1',[
+  ['FEA-26','功能','会话执行过程实时展示','团队对话','在对话中逐步显示当前操作和已经完成的修改。'],
+  ['TSK-14','任务','整理跨项目搜索用例','zephyr-kanban','补充无结果、单结果和跨项目同名数据。']
+ ]],
+ ['待测试','#668ade',[
+  ['FEA-21','审查修复','每周菜谱 · 审查问题修复','每周菜谱','两项修复已通过自动验证，等待验收。'],
+  ['FEA-22','审查修复','阅读器 · 审查问题修复','书架','检查阅读进度、收藏和历史记录。']
+ ]]
+]
+function board(){
+ $('#board').innerHTML=lanes.map(([label,color,cards],col)=>`<section class="lane" style="--color:${color}"><div class="board-head"><strong>${label}</strong><span class="space"></span><small>${cards.length}</small><svg aria-hidden="true" class="ico"><use href="#i-Plus"/></svg></div>${cards.map(([id,kind,title,project,text,prio,memo])=>`<article class="ticket"><div class="topic"><span class="category ${col===0?'req':kind==='缺陷'?'':'task'}">${ico(col===0?'Lightbulb':kind==='缺陷'?'Bug':'Layers2')} ${kind}</span>${prio?'<span class="category urgent"><svg aria-hidden="true" class="ico"><use href="#i-Flag"/></svg> 高</span>':''}<span class="space"></span><span class="ref">${id}</span></div><h3>${esc(title)}</h3><span class="origin">${esc(project)}</span><p>${esc(text)}</p>${memo?`<div class="row"><svg aria-hidden="true" class="ico"><use href="#i-StickyNote"/></svg> 来自备忘<button class="link" data-act="viewCard" data-id="${memo}">查看需求 <svg aria-hidden="true" class="ico"><use href="#i-ArrowUpRight"/></svg></button></div>`:col>1?`<div class="row">${col===2?'<svg aria-hidden="true" class="ico"><use href="#i-Activity"/></svg> 执行中':'<svg aria-hidden="true" class="ico"><use href="#i-CircleCheck"/></svg> 待验收'}</div>`:''}</article>`).join('')}</section>`).join('')
+}
+let variant=new URL(location.href).searchParams.get('variant')?.toUpperCase() || 'A'
+if(!Object.hasOwn(layouts,variant)) variant='A'
+let current=1, nextId=4, archived=false, open=true, quickEditor=false, timer
+const selected=()=>notes.find(n=>n.id===current)
+const name=n=>n.title.trim()||n.body.trim().split('\n')[0]||'未命名备忘'
+const matches=()=>{
+ const q=$('#query').value.trim().toLowerCase()
+ return notes.filter(n=>Boolean(n.archive)===archived&&($('#filter').value==='全部项目'||n.project===$('#filter').value)&&[name(n),n.project,n.body,...n.todos.map(t=>t[0])].join('\n').toLowerCase().includes(q)).sort((a,b)=>Number(!!b.pin)-Number(!!a.pin))
+}
+function notify(text){
+ clearTimeout(timer);$('#notices').textContent=text
+ timer=setTimeout(()=>$('#notices').textContent='',2600)
+}
+function list(){
+ $('#total').textContent=notes.filter(n=>!n.archive).length
+ $('#archiveView').setAttribute('aria-pressed',archived)
+ $('#archiveView').title=archived?'返回全部备忘':'已归档'
+ const all=matches()
+ $('#results').innerHTML=(archived?'<div class="pane-head" style="margin:4px 13px">已归档</div>':'')+all.map(n=>`<button class="note-row ${current===n.id&&(variant!=='C'||quickEditor)?'active':''}" data-act="pick" data-id="${n.id}">
+  ${ico(n.pin?'Pin':n.todos.length?'ListChecks':'FileText')}<span class="one-title"><span class="title">${esc(name(n))}</span><span class="meta">${esc(n.project)}${n.todos.length?'<svg aria-hidden="true" class="ico"><use href="#i-ListChecks"/></svg> '+n.todos.filter(t=>t[1]).length+' / '+n.todos.length:''}${n.converted?'<svg aria-hidden="true" class="ico"><use href="#i-ArrowUpRight"/></svg> '+n.converted:''}</span></span><span class="date">${n.date}</span>
+ </button>`).join('') || '<div class="placeholder">'+(archived?'没有已归档备忘':'没有找到匹配的备忘')+'</div>'
+ if(!all.length) $('#results').innerHTML='<div class="placeholder">'+(archived?'没有已归档备忘':'没有找到匹配的备忘')+'</div>'
+}
+function resize(el){el.style.height='auto';el.style.height=(el.scrollHeight+1)+'px'}
+function layoutInputs(){if(open)document.querySelectorAll('#editor textarea').forEach(resize)}
+function rows(){
+ const n=selected()
+ if(!n)return
+ const k=n.todos.filter(t=>t[1]).length, total=n.todos.length
+ $('#rows').innerHTML=`${total?`<div class="pane-head">清单 <span class="space"></span><span class="bar"><i style="width:${k*100/total}%"></i></span>${k} / ${total}</div>`:''}${n.todos.map(([text,done],i)=>`<div class="check ${done?'done':''}"><input type="checkbox" aria-label="勾选第 ${i+1} 项" ${done?'checked':''} data-toggle="${i}"><textarea rows="1" data-row="${i}" placeholder="清单内容" aria-label="清单第 ${i+1} 项">${esc(text)}</textarea><button class="icon-btn" data-act="remove" data-id="${i}" aria-label="删除第 ${i+1} 项"><svg aria-hidden="true" class="ico"><use href="#i-X"/></svg></button></div>`).join('')}`
+ layoutInputs()
+}
+function edit(){
+ const n=selected()
+ const e=$('#editor')
+ if(!n){e.innerHTML='<div class="placeholder">选择一条备忘，或新建一条。</div>';return}
+ e.innerHTML=`<div class="inner">
+  <div class="editbar">
+   <select class="plain" aria-label="备忘所属项目" id="project">${opts(projects,n.project)}</select>
+   <div class="space"></div><span class="hint"><svg aria-hidden="true" class="ico"><use href="#i-Check"/></svg> 示例数据</span>
+   <button class="icon-btn ${n.pin?'active':''}" data-act="pin" title="${n.pin?'取消置顶':'置顶'}" aria-label="${n.pin?'取消置顶':'置顶'}"><svg aria-hidden="true" class="ico"><use href="#i-Pin"/></svg></button>
+   <button class="icon-btn" data-act="archive" title="${n.archive?'恢复备忘':'归档备忘'}" aria-label="${n.archive?'恢复备忘':'归档备忘'}">${ico(n.archive?'ArchiveRestore':'Archive')}</button>
+  </div>
+  <textarea rows="1" id="title" maxlength="120" aria-label="备忘标题" placeholder="备忘标题">${esc(n.title)}</textarea>
+  <textarea rows="1" id="body" aria-label="备忘正文" placeholder="记下想法、链接或一段待整理的内容…">${esc(n.body)}</textarea>
+  <section class="checks"><div id="rows"></div><button id="addrow" data-act="add"><svg aria-hidden="true" class="ico"><use href="#i-Plus"/></svg> 添加清单项</button></section>
+ </div>
+ <footer><small>${n.converted?'已转为需求，原文已保留':'创建需求后保留这条备忘'}</small>${n.converted?`<button class="outline" data-act="viewCard" data-id="${n.id}">查看 ${n.converted} <svg aria-hidden="true" class="ico"><use href="#i-ArrowUpRight"/></svg></button>`:'<button class="green" data-act="convert">转为需求 <svg aria-hidden="true" class="ico"><use href="#i-ArrowUpRight"/></svg></button>'}</footer>`
+ rows();valid();e.scrollTop=0
+}
+function valid(){
+ const n=selected(), b=$('[data-act=convert]')
+ if(b&&n)b.disabled=!(n.title.trim()||n.body.trim()||n.todos.some(t=>t[0].trim()))
+}
+function paint(){
+ document.body.dataset.v=variant
+ $('#variant').textContent=variant+'　'+layouts[variant]
+ $('#open').setAttribute('aria-expanded',open)
+ $('#notes').hidden=!open
+ const quick=variant==='C'
+ $('#quick').hidden=!quick||quickEditor
+ $('#browse').hidden=quick&&quickEditor
+ $('#editor').hidden=quick&&!quickEditor
+ $('#new').innerHTML=quick&&quickEditor?'<svg aria-hidden="true" class="ico"><use href="#i-ArrowLeft"/></svg> 返回列表':'<svg aria-hidden="true" class="ico"><use href="#i-Plus"/></svg> 新建'
+ $('#new').hidden=quick&&!quickEditor
+ if(open){list();if(!$('#editor').hidden)edit()}
+}
+function choose(v){
+ variant=v;open=true;quickEditor=false
+ const u=new URL(location.href)
+ u.searchParams.set('variant',v)
+ try{history.replaceState(null,'',u.href)}catch{}
+ paint()
+}
+function cycle(by){
+ const keys=Object.keys(layouts);choose(keys[(keys.indexOf(variant)+by+3)%3])
+}
+function reset(){
+ $('#query').value='';$('#filter').value='全部项目';archived=false
+}
+function addNote(brief=false){
+ const text=brief?$('#thought').value.trim():''
+ if(brief&&!text)return
+ const [title,...rest]=text.split('\n')
+ const project=brief?$('#quickproj').value:$('#filter').value==='全部项目'?'全局':$('#filter').value
+ current=nextId++;notes.unshift({id:current,title:title.slice(0,120),body:[title.slice(120),...rest].join('\n').trim(),todos:[],project,date:'刚刚'})
+ $('#thought').value='';$('#saveQuick').disabled=true
+ reset();quickEditor=false;paint()
+ if(brief)notify('已记下，需求池数量不变')
+ else $('#title').focus()
+}
+const modal=$('#confirm')
+function dialog(n,preview=false){
+ const card=lanes[0][2].find(c=>c[6]===n.id)
+ const title=preview?card[2]:name(n)
+ const body=preview?card[4]:n.body
+ const project=preview?card[3]:n.project
+ const tasks=preview?card[7]:n.todos.filter(t=>t[0].trim())
+ modal.innerHTML=`<h2 id="confirmTitle">${preview?card[0]+' · 需求池':'转为需求'}</h2><h3>${esc(title)}</h3><small>${esc(project)} · ${tasks.length} 项清单</small>
+ ${preview?`<p>${esc(body)}</p>${tasks.map(([t,done])=>`<p>${ico(done?'SquareCheckBig':'Square')}　${esc(t)}</p>`).join('')}`:'<p>在需求池新建一张需求卡，复制正文和清单。原备忘保留，之后的编辑各自保存。</p>'}
+ <footer>${preview?'':'<button data-act="dismiss">取消</button>'}<button class="green" data-act="${preview?'dismiss':'confirm'}">${preview?'关闭':'创建需求'}</button></footer>`
+ modal.showModal()
+}
+function convert(){
+ const n=selected()
+ if(!n||n.converted)return
+ n.converted='REQ-'+String(lanes[0][2].length+1).padStart(2,'0')
+ const todo=n.todos.filter(t=>t[0].trim()).map(t=>[...t])
+ lanes[0][2].unshift([n.converted,'需求',name(n),n.project,n.body,'',n.id,todo])
+ modal.close();board();paint();notify('已创建 '+n.converted+'，原备忘已保留')
+}
+function filters(){
+ const all=matches()
+ if(!all.some(n=>n.id===current))current=all[0]?.id||0
+ paint()
+}
+function touched(n){n.date='刚刚';list();valid()}
+document.addEventListener('click',ev=>{
+ const control=ev.target.closest('button')
+ if(!control)return
+ const id=Number(control.dataset.id)
+ const n=selected()
+ switch(control.dataset.act||control.id){
+ case 'prev':cycle(-1);break
+ case 'next':cycle(1);break
+ case 'open':open=!open;quickEditor=false;paint();break
+ case 'close':open=false;paint();$('#open').focus();break
+ case 'new':if(variant==='C'){quickEditor=false;paint()}else addNote();break
+ case 'pick':current=id;quickEditor=true;paint();break
+ case 'pin':n.pin=!n.pin;paint();break
+ case 'archive':n.archive=!n.archive;quickEditor=false;notify(n.archive?'已归档，可从归档列表恢复':'已恢复备忘');if(!n.archive)reset();filters();break
+ case 'archiveView':archived=!archived;$('#query').value='';filters();break
+ case 'add':n.todos.push(['',false]);rows();touched(n);$('[data-row="'+(n.todos.length-1)+'"]').focus();break
+ case 'remove':n.todos.splice(id,1);rows();touched(n);break
+ case 'quick':addNote(true);break
+ case 'convert':dialog(n);break
+ case 'dismiss':modal.close();break
+ case 'confirm':convert();break
+ case 'viewCard':dialog(notes.find(n=>n.id===id),true);break
+ }
+})
+document.addEventListener('input',ev=>{
+ const el=ev.target,n=selected()
+ if(el.id==='query'){filters();return}
+ if(el.id==='thought'){$('#saveQuick').disabled=!el.value.trim();return}
+ if(!n)return
+ if(el.id==='title'||el.id==='body')n[el.id]=el.value
+ else if(el.dataset.row!=null)n.todos[Number(el.dataset.row)][0]=el.value
+ else return
+ resize(el);touched(n)
+})
+document.addEventListener('change',ev=>{
+ const el=ev.target,n=selected()
+ if(el.id==='filter'){filters();return}
+ if(el.id==='project'){n.project=el.value;if($('#filter').value!==n.project)$('#filter').value='全部项目';touched(n)}
+ if(el.dataset.toggle!=null){n.todos[Number(el.dataset.toggle)][1]=el.checked;rows();touched(n);$('[data-toggle="'+el.dataset.toggle+'"]').focus({preventScroll:true})}
+})
+document.addEventListener('keydown',ev=>{
+ if(ev.isComposing||modal.open)return
+ if(ev.key==='Escape'&&open){if(variant==='C'&&quickEditor){quickEditor=false;paint()}else $('button[data-act=close]').click();return}
+ if(ev.target.id==='thought'&&ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();addNote(true);return}
+ if((ev.target.dataset.row!=null||ev.target.id==='title')&&ev.key==='Enter'&&!ev.shiftKey){
+  ev.preventDefault()
+  if(ev.target.id==='title')$('#body').focus();else $('#addrow').click()
+  return
+ }
+ if(ev.target.closest('input,textarea,select,[contenteditable]'))return
+ if(ev.key==='ArrowLeft'||ev.key==='ArrowRight'){ev.preventDefault();cycle(ev.key==='ArrowRight'?1:-1)}
+ if(ev.ctrlKey&&['1','2','3'].includes(ev.key)){ev.preventDefault();choose('ABC'[Number(ev.key)-1])}
+})
+window.addEventListener('resize',layoutInputs)
+$('#filter').innerHTML=opts(['全部项目',...projects],'全部项目')
+$('#quickproj').innerHTML=opts(projects,'全局')
+board();paint()
+</script>
+</body></html>

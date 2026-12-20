@@ -10,9 +10,11 @@ import { installErrorHandler } from './http-errors.js'
 import { registerRealtime } from './realtime.js'
 import { registerSystemRoutes } from './routes/system.js'
 import { registerCardRoutes } from './routes/cards.js'
+import { registerMemoRoutes } from './routes/memos.js'
 import { registerKnowledgeRoutes } from './routes/knowledge.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
 import { registerProjectRoutes } from './routes/projects.js'
+import { registerLaunchRoutes } from './routes/launcher.js'
 import { registerTokenRoutes } from './routes/tokens.js'
 import { registerRuntimeRoutes } from './routes/runtime.js'
 import { registerDocumentRoutes } from './routes/documents.js'
@@ -82,7 +84,9 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
 
   server.get('/api/v1/health', async () => ({ status: 'ok', service: 'zephyr-kanban' }))
   registerProjectRoutes(server, core)
-  registerCardRoutes(server, core)
+  const launcher = registerLaunchRoutes(server, core)
+  registerCardRoutes(server, core, launcher)
+  registerMemoRoutes(server, core)
   registerSystemRoutes(server,core)
   registerKnowledgeRoutes(server, core)
   registerNotificationRoutes(server, core)
@@ -92,7 +96,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   registerFilesystemRoutes(server)
   registerSettingsRoutes(server, core)
   registerWorktreeRoutes(server, core)
-  registerRequirementSessionRoutes(server, core)
+  registerRequirementSessionRoutes(server, core, options.databaseFile)
   registerRoutingRoutes(server, core)
   registerOrchestrationRoutes(server, core)
   registerCollaborationRoutes(server, core)

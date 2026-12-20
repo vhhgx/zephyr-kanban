@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import MarkdownRender from 'markstream-vue'
 import type { Card, Project } from '@zephyr-kanban/core'
+import { invalidateRuntime } from '../src/runtime-cache.ts'
+import { memos } from '../src/api/memos.ts'
 import type { RuntimeInfo } from '../src/api/client.ts'
 import AgentConsolePanel from '../src/components/AgentConsolePanel.vue'
 
@@ -72,7 +74,6 @@ const harness = vi.hoisted(() => {
       this.frame({ type: 'agent', cardId, payload: { type: 'stdout', text } })
     }
   }
-  let resolveRuntime: ((value: unknown) => void) | undefined
   return {
     FakeSocket,
     sockets: [] as InstanceType<typeof FakeSocket>[],
@@ -83,14 +84,15 @@ const harness = vi.hoisted(() => {
     },
     /** 需求会话历史：从卡片打开时 load() 会把它映射成流里的行。 */
     historyMessages: [] as Array<{ role: string; content: string }>,
-    runtimeGate: new Promise<unknown>(resolve => { resolveRuntime = resolve }),
-    resolveRuntime: (value: unknown) => { resolveRuntime?.(value) },
+    checkMemory: vi.fn(async (_type: string) => {}),
+    runtimeGate: Promise.withResolvers<RuntimeInfo>(),
   }
 })
 
 vi.mock('../src/api/client.ts', () => ({
   api: {
-    runtime: () => harness.runtimeGate,
+    runtime: () => harness.runtimeGate.promise,
+    checkAssistantMemory: harness.checkMemory,
     projectExecutions: async () => [],
     createRequirementSession: async () => ({ id: 'session-1' }),
     requirementSession: async () => ({ session: { id: 'session-1' }, messages: harness.historyMessages }),
@@ -177,6 +179,8 @@ async function switchSession(label: string): Promise<void> {
 
 describe('AgentConsolePanel', () => {
   beforeEach(() => {
+    invalidateRuntime()
+    harness.runtimeGate = Promise.withResolvers<RuntimeInfo>()
     // jsdom 没有实现 scrollIntoView，而 AppSelect 打开下拉时会调用它。
     Element.prototype.scrollIntoView = () => undefined
     harness.sockets.length = 0
@@ -191,6 +195,61 @@ describe('AgentConsolePanel', () => {
     document.body.innerHTML = ''
   })
 
+  it('内存不够时保留输入，重试后才创建需求讨论卡', async () => {
+    const wrapper = mountPanel()
+    harness.runtimeGate.resolve(runtimeInfo)
+    await flush()
+    harness.checkMemory.mockRejectedValueOnce(new Error('内存不足，暂未启动助手'))
+    await typeAndSend('项目需求')
+    await flush()
+    expect(document.body.textContent).toContain('内存不足')
+    expect(document.body.querySelector<HTMLTextAreaElement>('.agent-input-box textarea')?.value).toBe('项目需求')
+    expect(harness.calls.createCard).toHaveLength(0)
+    expect(harness.calls.continueCard).toHaveLength(0)
+    await typeAndSend('项目需求')
+    await flush()
+    expect(harness.calls.createCard).toHaveLength(1)
+    expect(harness.calls.continueCard).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('项目归档后关闭原窗口，不把会话转到项目列表第一项', async () => {
+    const wrapper = mountPanel()
+    harness.runtimeGate.resolve(runtimeInfo)
+    await flush()
+    await wrapper.setProps({ projects: [{ ...project, id: 'other' }, { ...project, status: 'archived' }] })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('projectChange')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('记下项目会话后仍可继续输入，并可跳转独立备忘', async () => {
+    const save = vi.spyOn(memos, 'create').mockImplementation(async draft => ({
+      ...draft, id: 'memo-id', version: 1, createdAt: 1, updatedAt: 1,
+      legacyCardId: null, archivedAt: null, convertedCard: null, analysis: null,
+    }))
+    harness.historyMessages.push({ role: 'user', content: '记录要点' }, { role: 'assistant', content: '明早核对' })
+    const wrapper = mountPanel({ initialCardId: requirementCard.id })
+    try {
+      harness.runtimeGate.resolve(runtimeInfo)
+      await flush()
+      const textarea = document.querySelector<HTMLTextAreaElement>('.agent-panel .agent-input-box textarea')!
+      textarea.value = '保留草稿'
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      const button = document.querySelector<HTMLButtonElement>('[title="将对话记为备忘"]')!
+      button.click()
+      await flush()
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ title: '记录要点', projectId: project.id, body: '记录要点\n\n明早核对' }), expect.any(String))
+      expect(textarea.value).toBe('保留草稿')
+      expect(harness.calls.createCard).toHaveLength(0)
+      expect(button.textContent).toContain('查看备忘')
+      button.click()
+      expect(wrapper.emitted('openMemo')).toEqual([['memo-id']])
+      expect(save).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount(); save.mockRestore() }
+  })
+
   it('首屏初始化没落地就发指令：等初始化完成再用所选 adapter 启动，会话绑定不被覆盖', async () => {
     const wrapper = mountPanel()
     await flush()
@@ -199,7 +258,7 @@ describe('AgentConsolePanel', () => {
     // runtime 还没回来，面板还不知道 adapter / 权限：不能带着空配置启动。
     expect(harness.calls.createCard).toHaveLength(0)
 
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
 
     expect(harness.calls.createCard).toHaveLength(1)
@@ -214,7 +273,7 @@ describe('AgentConsolePanel', () => {
 
   it('本轮输出不减淡，别的卡片的历史才减淡', async () => {
     const wrapper = mountPanel()
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     await typeAndSend('回复两个字：收到')
     await flush()
@@ -239,7 +298,7 @@ describe('AgentConsolePanel', () => {
 
   it('运行中在流内显示运行标记（正在启动 → 正在执行），运行时不显示空态', async () => {
     const wrapper = mountPanel()
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     expect(document.body.querySelector('.agent-stream-empty')).not.toBeNull()
 
@@ -260,6 +319,7 @@ describe('AgentConsolePanel', () => {
     const card = { ...requirementCard, tags: ['rs:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] }
     harness.historyMessages.push({ role: 'user', content: '给我一段代码' }, { role: 'assistant', content: '## 标题\n\n正文\n\n```ts\nconst a = 1\n```' })
     const wrapper = mountPanel({ initialCardId: card.id })
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     await settleRenderer()
 
@@ -279,7 +339,7 @@ describe('AgentConsolePanel', () => {
 
   it('流式行只挂一个渲染器：content 是不断变长的那一个字符串，DOM 节点原地更新', async () => {
     const wrapper = mountPanel()
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     await typeAndSend('回复两个字：收到')
     await flush()
@@ -319,7 +379,7 @@ describe('AgentConsolePanel', () => {
 
   it('思考帧折叠进「思考」区块：流上自动展开，正文接上后自动收起且不渗进气泡', async () => {
     const wrapper = mountPanel()
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     await typeAndSend('回复两个字：收到')
     await flush()
@@ -360,7 +420,7 @@ describe('AgentConsolePanel', () => {
 
   it('本轮结束（执行记录回流）后流式行定稿：:final 翻真，mode 不变', async () => {
     const wrapper = mountPanel()
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     await typeAndSend('回复两个字：收到')
     await flush()
@@ -391,7 +451,7 @@ describe('AgentConsolePanel', () => {
 
   it('记忆写入协议照旧折叠成芯片，不进入渲染内容', async () => {
     const wrapper = mountPanel()
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     await typeAndSend('写一条记忆')
     await flush()
@@ -415,8 +475,9 @@ describe('AgentConsolePanel', () => {
       ],
       updatedAt: 1,
     }))
-    harness.resolveRuntime(runtimeInfo)
+    harness.runtimeGate.resolve(runtimeInfo)
     const wrapper = mountPanel({ initialCardId: card.id })
+    harness.runtimeGate.resolve(runtimeInfo)
     await flush()
     await settleRenderer()
 

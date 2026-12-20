@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, BookMarked, Bot, ChevronDown, ChevronRight, FileText, History, ImagePlus, StickyNote, Trash2, X } from '@lucide/vue'
+import { ArrowUp, BookMarked, Bot, ChevronDown, Pencil, ChevronRight, FileText, History, ImagePlus, StickyNote, Trash2, X } from '@lucide/vue'
 import type { AgentEvent, Card, Execution, Project, DocumentFile } from '@zephyr-kanban/core'
 import MarkdownRender from 'markstream-vue'
 import { api, type ProjectAttachment, type RuntimeInfo } from '../api/client.ts'
+import { fromConversation } from '../api/memos.ts'
+import { uuid } from '../uuid.ts'
+import { showToast } from '../toast.ts'
 import { cachedRuntime, loadRuntime } from '../runtime-cache.ts'
 import { preferredPermissionMode } from '../agent-options.ts'
 import { useAgentSelection } from '../agent-selection.ts'
+import { agentOutput } from '../run-output.ts'
 import { MARKSTREAM_CUSTOM_ID } from '../markstream.ts'
 import { computeTokenMetrics, executionTokenMetrics } from '../token-metrics.ts'
 import { clampToolWindowSize } from '../stores/windows.ts'
@@ -17,6 +21,7 @@ const props = defineProps<{
   initialProjectId: string
   cards: readonly Card[]
   windowIndex: number
+  windowName?: string | undefined
   layer: number
   initialCardId?: string | undefined
   initialAdapterType?: string | undefined
@@ -29,6 +34,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
+  rename: []
+  sessionTitle: [title: string]
+  openMemo: [id: string]
   changed: []
   minimize: []
   focus: []
@@ -84,21 +92,6 @@ const PENDING_RUN_TIMEOUT_MS = 20_000
 const persistedMessages = new Map<number, { id: string | null; timer?: ReturnType<typeof setTimeout> | undefined }>()
 const draftStorageKey = computed(() => `zephyr.requirement-session.${projectId.value}`)
 function sessionTag(id: string): string { return `rs:${id.replaceAll('-', '')}` }
-// Agent 会把结构化协议写进 stdout；会话记录保留原文，但展示层折叠为记忆芯片。
-const MEMORY_WRITE_PATTERN = /<<<MEMORY_WRITE>>>([\s\S]*?)<<<END_MEMORY_WRITE>>>/g
-function memoryWriteTargets(text: string): string[] {
-  const targets: string[] = []
-  for (const match of text.matchAll(MEMORY_WRITE_PATTERN)) {
-    try {
-      const parsed = JSON.parse(match[1] ?? '') as { target_file?: unknown }
-      targets.push(typeof parsed.target_file === 'string' ? parsed.target_file : '项目记忆')
-    } catch { targets.push('项目记忆') }
-  }
-  return targets
-}
-function displayText(text: string): string {
-  return text.replace(MEMORY_WRITE_PATTERN, '').replace(/\n{3,}/g, '\n\n').trim()
-}
 function sessionIdFromTag(tag: string): string | null {
   const compact = tag.startsWith('rs:') ? tag.slice(3) : tag.startsWith('requirement-session:') ? tag.slice('requirement-session:'.length) : ''
   if (!/^[0-9a-f]{32}$/i.test(compact)) return tag.startsWith('requirement-session:') && compact.length <= 36 ? compact : null
@@ -146,11 +139,15 @@ function restoreDraft(): void {
 const project = computed(() => props.projects.find(item => item.id === projectId.value) ?? null)
 const panel = ref<HTMLElement | null>(null)
 const streamBody = ref<HTMLElement | null>(null)
-const availableCards = computed(() => props.cards.filter(card => card.projectId === projectId.value))
+const availableCards = computed(() => props.cards.filter(card => card.projectId === projectId.value && card.mode !== 'work'))
 const selectedCard = computed(() => availableCards.value.find(card => card.id === selectedCardId.value) ?? sessionCard.value)
 const activeExecution = computed(() => executions.value.find(item => item.cardId === selectedCardId.value
   && (item.status === 'pending' || item.status === 'running')) ?? null)
 const visibleLines = computed(() => lines.value.filter(item => item.stream === 'user' || item.stream === 'assistant'))
+const renderedLines = computed(() => visibleLines.value.map(line => ({
+  ...line,
+  output: line.stream === 'assistant' ? agentOutput(line.text) : { body: line.text, targets: [] },
+})))
 /** 正在流式输出、尚未定稿的那一行：只有它还吃 :final="false"，其余行按已完成行解析。 */
 const streamingLineId = computed(() => (runActive.value ? visibleLines.value.at(-1)?.id ?? null : null))
 /**
@@ -224,17 +221,19 @@ const runningLabel = computed(() => {
 })
 const activeProjects = computed(() => props.projects.filter(item => item.status !== 'archived'))
 const projectOptions = computed(() => activeProjects.value.map(item => ({ value: item.id, label: item.name })))
-watch(activeProjects, list => {
-  if (list.length > 0 && !list.some(item => item.id === projectId.value)) {
-    projectId.value = list[0]!.id
-  }
-}, { immediate: true })
+// A project-specific chat must never carry a draft into a different project.
+const projectAvailable = computed(() => activeProjects.value.some(item => item.id === projectId.value))
+watch(projectAvailable, available => {
+  if (!available) emit('close')
+})
 const sessionOptions = computed(() => [
   { value: '', label: '新任务会话（未绑定卡片）' },
   ...availableCards.value.map(card => ({ value: card.id, label: card.type === 'project' ? '项目审查' : card.title })),
 ])
 // 头部标题：当前会话卡（无绑定即新任务会话）。
-const sessionLabel = computed(() => selectedCard.value?.title ?? '新任务会话')
+const sessionTitle = computed(() => selectedCard.value?.title ?? '')
+watch(sessionTitle, title => emit('sessionTitle', title))
+const sessionLabel = computed(() => props.windowName || sessionTitle.value || '新任务会话')
 
 // 平铺尺寸：以容器下发的值为准，拖拽期间用本地值即时反馈。
 const size = ref({ width: props.tileWidth, height: props.tileHeight })
@@ -422,7 +421,12 @@ function connectEvents(): void {
     if (message.type === 'execution' && message.payload !== undefined) {
       const execution = message.payload as Execution
       upsertExecution(execution)
-      if (execution.cardId === liveCardId.value) endPendingRun()
+      if (execution.cardId === liveCardId.value) {
+        endPendingRun()
+        if (execution.status === 'failed' && execution.resultSummary?.includes('内存') && execution.cardId === selectedCardId.value) {
+          error.value = execution.resultSummary
+        }
+      }
       if (execution.status !== 'running' && execution.status !== 'pending') {
         liveUsage.value = null
         liveFirstTokenAt.value = null
@@ -659,6 +663,7 @@ async function run(): Promise<void> {
     // 面板一打开就能输入：等首屏初始化落地再发指令，否则会带着空的 adapter / 权限启动，
     // 并且随后返回的 load() 会覆盖掉这一轮刚建立的会话绑定。
     await initialLoad
+    await api.checkAssistantMemory(adapterType.value)
     const rawText = instruction.value.trim()
     const images = [...attachedImages.value]
     const text = buildInstructionWithImages(rawText, images)
@@ -730,26 +735,22 @@ async function formRequirement(): Promise<void> {
   } finally { busy.value = false }
 }
 
+const memoText = computed(() => renderedLines.value.filter(line => line.channel !== 'reasoning')
+  .map(line => line.output.body).join('\n\n').trim())
+const bookmark = ref<{ request: string; id?: string }>()
+watch([projectId, requirementSessionId, memoText], () => { bookmark.value = undefined })
 async function saveMemo(): Promise<void> {
-  if (busy.value || project.value === null) return
-  const content = visibleLines.value.map(line => line.text).join('\n\n').trim()
-  if (content === '') return
+  if (busy.value || project.value === null || !memoText.value) return
+  if (bookmark.value?.id) return emit('openMemo', bookmark.value.id)
+  const content = memoText.value
+  const request = bookmark.value?.request ?? uuid()
+  bookmark.value = { request }
   busy.value = true
   try {
     const title = (content.split('\n')[0] ?? '备忘').slice(0, 60)
-    const card = await api.createCard({
-      projectId: project.value.id,
-      type: 'memo',
-      title,
-      body: content,
-      columnKey: 'backlog',
-      tags: ['备忘'],
-    })
-    if (requirementSessionId.value) await api.updateRequirementSession(requirementSessionId.value, 'formed', content)
-    selectedCardId.value = card.id
-    sessionCard.value = card
-    append('system', `已记为备忘「${title}」，AI 分析中`)
-    localStorage.removeItem(draftStorageKey.value)
+    const note = await fromConversation(project.value.id, title, content, request)
+    if (bookmark.value?.request === request) bookmark.value.id = note.id
+    showToast('已存入备忘 · ' + note.title, 'success')
     emit('changed')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '记为备忘失败'
@@ -848,6 +849,7 @@ function observeStreamRows(): void {
 }
 
 onMounted(() => {
+  if (!projectAvailable.value) return emit('close')
   window.addEventListener('keydown', handleKeydown, true)
   document.addEventListener('pointerdown', handleDocumentPickerOutside)
   if (typeof ResizeObserver !== 'undefined') {
@@ -925,6 +927,7 @@ watch(projectId, async () => {
           <span class="agent-status-pill" :class="{ offline: !connected }">{{ connected ? '在线' : '重连中' }}</span>
         </div>
         <div class="window-actions">
+          <button class="agent-header-btn" type="button" aria-label="重命名窗口" title="重命名窗口" @click="emit('rename')"><Pencil :size="14" /></button>
           <button
             class="agent-header-btn"
             :class="{ active: historyOpen }"
@@ -968,7 +971,7 @@ watch(projectId, async () => {
             <span>向本地 CLI 下发指令，或选择一张看板卡片继续推进</span>
           </div>
           <article
-            v-for="line in visibleLines"
+            v-for="line in renderedLines"
             :key="line.id"
             class="agent-message"
             :data-role="line.stream"
@@ -992,7 +995,7 @@ watch(projectId, async () => {
                   mode="chat"
                   html-policy="escape"
                   :custom-id="MARKSTREAM_CUSTOM_ID"
-                  :content="displayText(line.text)"
+                  :content="line.output.body"
                   :final="line.id !== streamingLineId"
                   :fade="false"
                   :max-live-nodes="0"
@@ -1015,7 +1018,7 @@ watch(projectId, async () => {
                 mode="chat"
                 html-policy="escape"
                 :custom-id="MARKSTREAM_CUSTOM_ID"
-                :content="displayText(line.text)"
+                :content="line.output.body"
                 :final="line.id !== streamingLineId"
                 :fade="false"
                 :max-live-nodes="0"
@@ -1026,17 +1029,18 @@ watch(projectId, async () => {
                 :render-code-blocks-as-pre="true"
                 :typewriter="false"
               />
-              <!-- 用户气泡是自己的指令，不是要渲染的 Markdown：维持纯文本（displayText）。 -->
+              <!-- 用户气泡是自己的指令，不是要渲染的 Markdown：维持纯文本。 -->
               <template v-else>
                 <div v-if="line.images && line.images.length > 0" class="chat-bubble-images">
                   <a v-for="img in line.images" :key="img.filename" :href="img.url" target="_blank" rel="noopener noreferrer" :title="img.originalName">
                     <img :src="img.url" :alt="img.originalName" />
                   </a>
                 </div>
-                <p>{{ displayText(line.text) }}</p>
+                <p>{{ line.output.body }}</p>
               </template>
-              <div v-if="line.stream === 'assistant' && memoryWriteTargets(line.text).length" class="memory-chips">
-                <span v-for="target in memoryWriteTargets(line.text)" :key="target"><BookMarked :size="12" /> 已写入 {{ target }}</span>
+              <div v-if="line.stream === 'assistant' && line.output.targets.length" class="memory-chips">
+                <BookMarked :size="13" />项目记忆
+                <code v-for="target in line.output.targets" :key="target">{{ target }}</code>
               </div>
             </div>
           </article>
@@ -1139,7 +1143,7 @@ watch(projectId, async () => {
           </div>
           <div v-if="lines.length > 0" class="agent-foot-actions">
             <button class="composer-ghost" type="button" title="从对话生成需求卡" :disabled="busy || project === null" @click="formRequirement">形成需求卡</button>
-            <button class="composer-ghost" type="button" title="将对话记为备忘" :disabled="busy || project === null" @click="saveMemo"><StickyNote :size="13" /><span>记为备忘</span></button>
+            <button class="composer-ghost" type="button" :title="bookmark?.id ? '打开这条备忘' : '将对话记为备忘'" :disabled="busy || runActive || project === null || !memoText" @click="saveMemo"><StickyNote :size="13" /><span>{{ bookmark?.id ? '查看备忘' : '记为备忘' }}</span></button>
           </div>
         </div>
       </section>

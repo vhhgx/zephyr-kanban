@@ -19,7 +19,7 @@ const PURPOSES = [
   { value: 'task-split', label: '拆任务', hint: '把功能拆成任务卡' },
   { value: 'project-audit', label: '项目审计', hint: '多模型审查的 audit 角色' },
   { value: 'audit-arbiter', label: '审查仲裁', hint: '多模型审查的 arbiter 角色' },
-  { value: 'memo-digest', label: '备忘分析', hint: '备忘卡的内容分析' },
+  { value: 'memo-digest', label: '备忘整理', hint: '点击「AI 整理」时生成摘要和清单' },
   // 编排角色不是「可配置用途」：adapter 由主 agent 计划决定，这里只供日志筛选。
   { value: 'orchestration', label: '编排角色', hint: 'master / worker 分派（日志筛选用）' },
   { value: 'orchestration-synth', label: '编排汇总', hint: 'synth 汇总（日志筛选用）' },
